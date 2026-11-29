@@ -10,6 +10,19 @@ request_timeout = 120
 max_retries = 6
 max_iters = 500
 # default_model = "<id d'un modèle>"
+# Son dossier est la racine des données : sessions sous <dossier>/sessions (CFG-05).
+history_path = "var/conversation.json"
+# Défauts du chargeur de Loom (`loom/config.py`), absents de son defaults.toml.
+identity_max_tokens = 1200
+project_memory_max_tokens = 600
+learned_skills_dir = "var/skills_learned"
+reflect_enabled = true
+reflect_min_actions = 1
+
+[memory]
+soul_path = "var/identity/SOUL.md"
+user_path = "var/identity/USER.md"
+memory_md_path = "var/identity/MEMORY.md"
 
 [tools]
 enabled = ["list_dir", "read_file"]

@@ -28,6 +28,25 @@ func TestDefaultsWithoutLocalFile(t *testing.T) {
 	}
 }
 
+// CFG-05 et clés des sessions, de l'identité et de la réflexion.
+func TestSessionKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HistoryPath != "var/conversation.json" || c.IdentityMaxTokens != 1200 || c.ProjectMaxTokens != 600 ||
+		c.LearnedSkillsDir != "var/skills_learned" || !c.ReflectEnabled || c.ReflectMinActions != 1 ||
+		c.SoulPath != "var/identity/SOUL.md" || c.UserPath != "var/identity/USER.md" || c.MemoryPath != "var/identity/MEMORY.md" {
+		t.Fatalf("défauts : %+v", c)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nhistory_path = \"D:/data/conv.json\"\nreflect_enabled = false\n")
+	c, _ = Load(root)
+	if c.HistoryPath != "D:/data/conv.json" || c.ReflectEnabled {
+		t.Fatalf("surcharge : %+v", c)
+	}
+}
+
 func TestLocalOverridesKeyByKeyAndReplacesArrays(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nweb_port = 8100\n[tools]\nenabled = [\"read_file\"]\n")

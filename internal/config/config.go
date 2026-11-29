@@ -35,6 +35,15 @@ type Config struct {
 	ReadFileMax         int
 	Enabled             []string
 	Remotes             []Remote // triés par id
+
+	// Sessions, identité et réflexion (CFG-05, 05-configuration.md) ; chemins relatifs
+	// à la racine de données.
+	HistoryPath                         string
+	IdentityMaxTokens, ProjectMaxTokens int
+	LearnedSkillsDir                    string
+	ReflectEnabled                      bool
+	ReflectMinActions                   int
+	SoulPath, UserPath, MemoryPath      string
 }
 
 // Load lit config/local.toml sous la racine de données, par-dessus les défauts
@@ -62,7 +71,16 @@ func Load(root string) (*Config, error) {
 		Workspace:      text(tools["workspace_dir"]),
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
+
+		HistoryPath:       text(chat["history_path"]),
+		IdentityMaxTokens: integer(chat["identity_max_tokens"]),
+		ProjectMaxTokens:  integer(chat["project_memory_max_tokens"]),
+		LearnedSkillsDir:  text(chat["learned_skills_dir"]),
+		ReflectEnabled:    chat["reflect_enabled"] == true,
+		ReflectMinActions: integer(chat["reflect_min_actions"]),
 	}
+	memory := table(merged, "memory")
+	c.SoulPath, c.UserPath, c.MemoryPath = text(memory["soul_path"]), text(memory["user_path"]), text(memory["memory_md_path"])
 	c.Remotes = discoverRemotes(root, strs(table(merged, "storage")["models_root"]), table(merged, "remote"))
 	return c, nil
 }
