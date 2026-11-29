@@ -164,12 +164,35 @@ func (s *server) configDescribe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sections": out})
 }
 
-// coerce convertit la valeur reçue selon le type du paramètre (CFG-15) ; nil, ou une
-// chaîne vide sur un entier, vaut réinitialisation.
+// intBounds : bornes des entiers (inclusives) ; les autres entiers vont de 0 à l'infini. Une
+// valeur hors bornes empêcherait go-loom de redémarrer (port) ou serait absurde.
+var intBounds = map[string][2]int64{
+	"server.port": {1, 65535}, "chat.web_port": {1, 65535}, "server.context": {512, math.MaxInt32},
+	"server.n_parallel": {1, 64}, "chat.max_tokens": {1, math.MaxInt32}, "chat.request_timeout": {1, math.MaxInt32},
+	"chat.keepwarm_interval": {15, math.MaxInt32}, "tools.read_file_max_bytes": {1, math.MaxInt32},
+	"tools.shell_timeout": {1, math.MaxInt32}, "web_search.max_results": {1, 100}, "web_search.http_timeout": {1, math.MaxInt32},
+}
+
+// coerce convertit la valeur reçue selon le type du paramètre (CFG-15) ; nil ou une
+// chaîne vide vaut réinitialisation (un `bin = ""` écraserait le défaut embarqué).
 func (p param) coerce(raw any) (any, error) {
-	if s, ok := raw.(string); raw == nil || ok && p.typ == "int" && strings.TrimSpace(s) == "" {
+	if s, ok := raw.(string); raw == nil || ok && strings.TrimSpace(s) == "" {
 		return nil, nil
 	}
+	v, err := p.convert(raw)
+	if n, ok := v.(int64); ok && err == nil {
+		b, has := intBounds[p.section+"."+p.key]
+		if !has {
+			b = [2]int64{0, math.MaxInt64}
+		}
+		if n < b[0] || n > b[1] {
+			return nil, fmt.Errorf("valeur hors bornes pour %s.%s : %d (de %d à %d)", p.section, p.key, n, b[0], b[1])
+		}
+	}
+	return v, err
+}
+
+func (p param) convert(raw any) (any, error) {
 	bad := fmt.Errorf("valeur invalide pour %s.%s : %v", p.section, p.key, raw)
 	switch x := raw.(type) {
 	case float64:
@@ -186,7 +209,7 @@ func (p param) coerce(raw any) (any, error) {
 	case string:
 		switch p.typ {
 		case "int":
-			if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
+			if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); err == nil {
 				return n, nil
 			}
 		case "bool":

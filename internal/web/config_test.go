@@ -195,14 +195,15 @@ func TestConfigHotReload(t *testing.T) {
 	}
 }
 
-// MOD-21 : une écriture de [server] reconfigure le serveur local sans redémarrage.
+// MOD-21 : une écriture de [server] reconfigure le serveur local sans redémarrage (la
+// config rechargée est celle que reload passe à Manager.Configure).
 func TestConfigServerSectionReconfigures(t *testing.T) {
 	h, _ := adminServer(t, nil, nil)
-	if r := postJSON(h, "/config/set", `{"section": "server", "key": "port", "value": 2}`); r.Code != 200 {
+	if r := postJSON(h, "/config/set", `{"section": "server", "key": "context", "value": 16384}`); r.Code != 200 {
 		t.Fatalf("set : %d %s", r.Code, r.Body.String())
 	}
-	if u := h.(*server).o.Admin.Manager.URL(); u != "http://127.0.0.1:2/v1" {
-		t.Fatalf("serveur local non reconfiguré : %s", u)
+	if c := h.(*server).cfg().Server.Context; c != 16384 {
+		t.Fatalf("serveur local non reconfiguré : context %d", c)
 	}
 }
 
@@ -222,5 +223,50 @@ func TestConfigWritesGuarded(t *testing.T) {
 	}
 	if readFile(t, config.LocalPath(root)) != before {
 		t.Fatal("local.toml modifié malgré la garde")
+	}
+}
+
+// CFG-15 : une valeur qui empêcherait go-loom de redémarrer, ou absurde, est refusée
+// sans rien écrire ; une chaîne vide vaut réinitialisation, quel que soit le type.
+func TestConfigSetBoundsAndEmpty(t *testing.T) {
+	h, root := adminServer(t, nil, nil)
+	before := readFile(t, config.LocalPath(root))
+	for _, body := range []string{
+		`{"section": "chat", "key": "web_port", "value": 70000}`,
+		`{"section": "server", "key": "port", "value": 0}`,
+		`{"section": "chat", "key": "max_tokens", "value": 0}`,
+		`{"section": "chat", "key": "keepwarm_interval", "value": 5}`,
+		`{"section": "override", "key": "threads", "value": -2}`,
+	} {
+		if rec := postJSON(h, "/config/set", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s : %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if readFile(t, config.LocalPath(root)) != before {
+		t.Fatal("local.toml modifié par une valeur refusée")
+	}
+	postJSON(h, "/config/set", `{"section": "server", "key": "bin", "value": "C:/x/llama-server.exe"}`)
+	if rec := postJSON(h, "/config/set", `{"section": "server", "key": "bin", "value": "  "}`); rec.Code != 200 {
+		t.Fatalf("bin vide : %d %s", rec.Code, rec.Body.String())
+	}
+	if p, _ := described(t, h); p["server.bin"]["source"] != "commun" || p["server.bin"]["value"] != "llama-server" {
+		t.Fatalf("bin vide non réinitialisé : %v", p["server.bin"])
+	}
+}
+
+// server.port est `restart` : écrit dans local.toml, mais le processus garde le port du
+// démarrage (clients locaux et cache KV le visent jusqu'au redémarrage).
+func TestConfigServerPortWaitsRestart(t *testing.T) {
+	h, root := adminServer(t, nil, nil)
+	srv := h.(*server)
+	url0 := srv.o.Admin.Manager.URL()
+	if rec := postJSON(h, "/config/set", `{"section": "server", "key": "port", "value": 18999}`); rec.Code != 200 {
+		t.Fatalf("set : %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(readFile(t, config.LocalPath(root)), "18999") {
+		t.Fatal("port non écrit dans local.toml")
+	}
+	if got := srv.o.Admin.Manager.URL(); got != url0 || srv.cfg().Server.Port == 18999 {
+		t.Fatalf("port appliqué à chaud : %s (avant %s)", got, url0)
 	}
 }
