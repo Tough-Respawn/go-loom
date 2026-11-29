@@ -61,6 +61,9 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "setup" {
 		os.Exit(setup(len(os.Args) > 2 && os.Args[2] == "--yes"))
 	}
+	for _, line := range config.MigrateLegacy(root) { // distants hérités de Loom (MOD-31)
+		fmt.Fprintln(os.Stderr, line)
+	}
 	cfg, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("[loom] config illisible : %w", err)

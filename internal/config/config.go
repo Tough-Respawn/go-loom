@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -214,7 +215,20 @@ func Load(root string) (*Config, error) {
 		c.ModelsRoots = append(c.ModelsRoots, filepath.Clean(r))
 	}
 	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
-	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
+	base := remoteBase(table(merged, "remote"))
+	c.Remotes = discoverRemotes(c.ModelsRoots, base)
+	// Entrées héritées encore dans leur source (non migrées) : montées en mémoire pour ce
+	// démarrage, sans écraser un dossier (MOD-31).
+	for _, e := range legacyEntries(root, merged, c.HistoryPath) {
+		id := text(e["id"])
+		if id == "" || slices.ContainsFunc(c.Remotes, func(r Remote) bool { return r.ID == id }) {
+			continue
+		}
+		if rm, ok := parseRemote(id, base, e); ok {
+			c.Remotes = append(c.Remotes, rm)
+		}
+	}
+	sort.Slice(c.Remotes, func(i, j int) bool { return c.Remotes[i].ID < c.Remotes[j].ID })
 	var mediaIgnored []string
 	c.Media, mediaIgnored = DiscoverMedia(c.ModelsRoots)
 	c.Ignored = append(c.Ignored, mediaIgnored...)
@@ -298,15 +312,51 @@ func merge(base, over map[string]any) {
 var remoteBaseKeys = []string{"base_url", "model", "api_key", "context", "max_tokens", "vision", "strong",
 	"enable_thinking_param", "price_in", "price_out", "price_cached", "description"}
 
-// discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en
-// cas d'id en double (MOD-01, MOD-30).
-func discoverRemotes(roots []string, remote map[string]any) []Remote {
+// remoteBase garde de [remote] les clés retenues (CFG-04).
+func remoteBase(remote map[string]any) map[string]any {
 	base := map[string]any{}
 	for _, k := range remoteBaseKeys {
 		if v, ok := remote[k]; ok {
 			base[k] = v
 		}
 	}
+	return base
+}
+
+// parseRemote applique m sur la base commune ; faux sans base_url ou model (MOD-30).
+func parseRemote(id string, base, m map[string]any) (Remote, bool) {
+	fields := map[string]any{}
+	merge(fields, base)
+	merge(fields, m)
+	rm := Remote{
+		ID:        id,
+		BaseURL:   strings.TrimRight(text(fields["base_url"]), "/"),
+		Model:     text(fields["model"]),
+		APIKey:    text(fields["api_key"]),
+		MaxTokens: integer(fields["max_tokens"]),
+		Strong:    true,
+		Context:   integer(fields["context"]),
+		Vision:    fields["vision"] == true,
+		// Extensions natives acceptées par l'endpoint (MOD-33).
+		ThinkingParam: fields["enable_thinking_param"] == true,
+		PriceIn:       number(fields["price_in"]),
+		PriceOut:      number(fields["price_out"]),
+		PriceCached:   number(fields["price_cached"]),
+	}
+	if s, ok := fields["strong"].(bool); ok {
+		rm.Strong = s
+	}
+	if rm.APIKey == "" {
+		if env := text(fields["api_key_env"]); env != "" {
+			rm.APIKey = os.Getenv(env)
+		}
+	}
+	return rm, rm.BaseURL != "" && rm.Model != ""
+}
+
+// discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en
+// cas d'id en double (MOD-01, MOD-30).
+func discoverRemotes(roots []string, base map[string]any) []Remote {
 	seen := map[string]bool{}
 	var out []Remote
 	for _, r := range roots {
@@ -320,40 +370,12 @@ func discoverRemotes(roots []string, remote map[string]any) []Remote {
 			if _, err := toml.DecodeFile(filepath.Join(r, "remote", id, "model.toml"), &m); err != nil {
 				continue
 			}
-			fields := map[string]any{}
-			merge(fields, base)
-			merge(fields, m)
-			rm := Remote{
-				ID:        id,
-				BaseURL:   strings.TrimRight(text(fields["base_url"]), "/"),
-				Model:     text(fields["model"]),
-				APIKey:    text(fields["api_key"]),
-				MaxTokens: integer(fields["max_tokens"]),
-				Strong:    true,
-				Context:   integer(fields["context"]),
-				Vision:    fields["vision"] == true,
-				// Extensions natives acceptées par l'endpoint (MOD-33).
-				ThinkingParam: fields["enable_thinking_param"] == true,
-				PriceIn:       number(fields["price_in"]),
-				PriceOut:      number(fields["price_out"]),
-				PriceCached:   number(fields["price_cached"]),
+			if rm, ok := parseRemote(id, base, m); ok {
+				seen[id] = true
+				out = append(out, rm)
 			}
-			if s, ok := fields["strong"].(bool); ok {
-				rm.Strong = s
-			}
-			if rm.APIKey == "" {
-				if env := text(fields["api_key_env"]); env != "" {
-					rm.APIKey = os.Getenv(env)
-				}
-			}
-			if rm.BaseURL == "" || rm.Model == "" {
-				continue
-			}
-			seen[id] = true
-			out = append(out, rm)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 

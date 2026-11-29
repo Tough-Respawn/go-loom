@@ -96,7 +96,9 @@ terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent u
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
-Sinon, déclare au moins un modèle distant dans `models/remote/<id>/model.toml` :
+Au démarrage, les distants des anciens emplacements de Loom (`[[remote_models]]` de
+`config/local.toml`, `remote_models.json` à côté de `history_path`) sont migrés en dossiers
+`remote/<id>/` sur la première racine, puis retirés de leur source. Sinon, déclare au moins un modèle distant dans `models/remote/<id>/model.toml` :
 
 ```toml
 base_url = "http://127.0.0.1:8080/v1"  # tout serveur OpenAI-compatible
