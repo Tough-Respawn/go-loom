@@ -69,6 +69,22 @@ func TestMigrateLegacyTOML(t *testing.T) {
 	}
 }
 
+// MOD-31 : un dossier existant ne fait foi que s'il se charge ; sinon l'entrée héritée
+// reste dans sa source (sa clé API n'est jamais perdue) et la console le dit.
+func TestMigrateLegacyKeepsEntryOverInvalidFolder(t *testing.T) {
+	root := t.TempDir()
+	local := LocalPath(root)
+	writeFile(t, local, "[[remote_models]]\nid = \"glm\"\nbase_url = \"https://x/v1\"\nmodel = \"m\"\napi_key = \"sk-garde\"\n")
+	writeFile(t, filepath.Join(root, "models", "remote", "glm", "model.toml"), "description = \"sans model ni base_url\"\n")
+	lines := MigrateLegacy(root)
+	if got := read(t, local); !strings.Contains(got, "sk-garde") || !strings.Contains(got, "remote_models") {
+		t.Fatalf("entrée héritée retirée malgré un dossier invalide :\n%s", got)
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "« glm »") || !strings.Contains(lines[0], "invalide") {
+		t.Fatalf("console : %q", lines)
+	}
+}
+
 // MOD-31 : store JSON hérité ; un dossier existant fait foi ; JSON supprimé quand tout
 // est replié ; un JSON illisible n'est jamais touché.
 func TestMigrateLegacyJSON(t *testing.T) {

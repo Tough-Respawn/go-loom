@@ -143,9 +143,19 @@ func migrateOne(roots []string, e map[string]any, src string) (string, bool) {
 		return left("id invalide")
 	}
 	for _, r := range roots {
-		if isFile(filepath.Join(r, "remote", id, "model.toml")) {
-			return "", true // le dossier fait foi
+		p := filepath.Join(r, "remote", id, "model.toml")
+		if !isFile(p) {
+			continue
 		}
+		// Le dossier fait foi s'il se charge ; sinon retirer l'entrée perdrait le distant et
+		// sa clé (MOD-30 : base_url et model requis).
+		var m map[string]any
+		if _, err := toml.DecodeFile(p, &m); err == nil {
+			if _, ok := parseRemote(id, nil, m); ok {
+				return "", true
+			}
+		}
+		return left("dossier remote/" + id + " existant mais invalide (base_url et model requis) : corrige-le ou supprime-le")
 	}
 	// Champs connus d'abord, puis le reste par ordre alphabétique : rien n'est perdu,
 	// api_key_env compris (Loom l'oubliait).

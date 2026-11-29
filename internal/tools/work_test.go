@@ -61,6 +61,25 @@ func TestManageTodos(t *testing.T) {
 	}
 }
 
+// EXT-30 : un ouvrier écrit dans les notes de la session parente en ajout seul ; il ne
+// peut pas les remplacer (replace absent du schéma et refusé).
+func TestAppendOnlyNotes(t *testing.T) {
+	w := &Work{Notes: []string{"a", "b"}}
+	s := AppendOnlyNotes(WriteNote(w.Edit))
+	if _, ok := s.Parameters["properties"].(map[string]any)["replace"]; ok {
+		t.Fatal("replace encore dans le schéma de l'ouvrier")
+	}
+	if _, ok := WriteNote(w.Edit).Parameters["properties"].(map[string]any)["replace"]; !ok {
+		t.Fatal("schéma du fil principal modifié")
+	}
+	if _, err := s.Run(map[string]any{"note": "seule", "replace": true}); err == nil || len(w.Notes) != 2 {
+		t.Fatalf("replace accepté : err=%v notes=%v", err, w.Notes)
+	}
+	if out, err := s.Run(map[string]any{"note": "c"}); err != nil || len(w.Notes) != 3 {
+		t.Fatalf("ajout : %q %v", out, err)
+	}
+}
+
 func TestNotes(t *testing.T) {
 	w := &Work{}
 	r := NewRegistry(WriteNote(w.Edit), ReadNote(w.Edit))

@@ -393,7 +393,11 @@ func run() error {
 					case makers[name] != nil:
 						specs = append(specs, makers[name](env))
 					case work[name] != nil && env.Work != nil: // notes de la session, sous son verrou (MEM-06)
-						specs = append(specs, work[name](env.Work))
+						s := work[name](env.Work)
+						if name == "write_note" {
+							s = tools.AppendOnlyNotes(s) // jamais d'effacement des notes du parent
+						}
+						specs = append(specs, s)
 					}
 				}
 				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi

@@ -25,6 +25,9 @@ import (
 var (
 	readyPoll    = 400 * time.Millisecond
 	readyTimeout = 90 * time.Second
+	// appMinLife : un lanceur sorti plus tôt a délégué (instance déjà ouverte, navigateur
+	// non Chromium) : la fenêtre vit ailleurs, go-loom continue.
+	appMinLife = 2 * time.Second
 )
 
 var winVar = regexp.MustCompile(`%([^%]+)%`)
@@ -72,7 +75,7 @@ func browserPath(pref string) string {
 func openAppWindow(exe, url, profile string, out io.Writer, onClose func()) {
 	const tag = "[loom] fenêtre d'application : "
 	if exe == "" {
-		fmt.Fprintf(out, "%saucun navigateur trouvé (Chrome, Chromium, Edge ; [chat] browser pour un autre), ouvre %s\n", tag, url)
+		fmt.Fprintf(out, "%saucun navigateur trouvé (Brave, Edge, Chrome ; [chat] browser pour un autre), ouvre %s\n", tag, url)
 		return
 	}
 	cl := http.Client{Timeout: 2 * time.Second}
@@ -93,7 +96,14 @@ func openAppWindow(exe, url, profile string, out io.Writer, onClose func()) {
 	os.MkdirAll(profile, 0o755)
 	cmd := exec.Command(exe, "--app="+url, "--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check",
 		"--disable-background-mode", "--disable-session-crashed-bubble")
-	child, err := runtime.Spawn(cmd, onClose)
+	started := time.Now()
+	child, err := runtime.Spawn(cmd, func() {
+		if time.Since(started) < appMinLife {
+			fmt.Fprintf(out, "%sle navigateur a rendu la main aussitôt (instance déjà ouverte ?) : go-loom continue, ouvre %s\n", tag, url)
+			return
+		}
+		onClose()
+	})
 	if err != nil {
 		fmt.Fprintf(out, "%slancement impossible (%v), ouvre %s\n", tag, err, url)
 		return

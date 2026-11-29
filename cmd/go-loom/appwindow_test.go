@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -88,6 +89,40 @@ func TestAppWindowWaitsForUI(t *testing.T) {
 	openAppWindow(notExe, url, t.TempDir(), &out, func() { t.Error("arrêt demandé") })
 	if !strings.Contains(out.String(), "l'UI n'a pas répondu") || strings.Contains(out.String(), "lancement") || time.Since(start) > 5*time.Second {
 		t.Fatalf("message : %q (%v)", out.String(), time.Since(start))
+	}
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// Un lanceur qui rend la main aussitôt (instance déjà ouverte, navigateur qui délègue)
+// n'arrête pas go-loom : seule la fermeture d'une fenêtre qui a vécu le fait.
+func TestAppWindowQuickExitKeepsRunning(t *testing.T) {
+	old := appMinLife
+	appMinLife = 30 * time.Second // large : la machine peut être chargée
+	defer func() { appMinLife = old }()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	exe, _ := os.Executable() // le binaire de test refuse --app et sort tout de suite
+	var out syncBuf
+	closed := make(chan struct{}, 1)
+	openAppWindow(exe, srv.URL+"/", t.TempDir(), &out, func() { closed <- struct{}{} })
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(out.String(), "rendu la main") && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case <-closed:
+		t.Fatal("go-loom arrêté par un lanceur sorti aussitôt")
+	default:
+	}
+	if !strings.Contains(out.String(), "rendu la main") || !strings.Contains(out.String(), srv.URL+"/") {
+		t.Fatalf("message : %q", out.String())
 	}
 }
 
