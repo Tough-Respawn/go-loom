@@ -1,6 +1,6 @@
 # go-loom
 
-> *go-loom*, à prononcer « Gollum ». Mon précieux.
+> Un binaire pour les gouverner tous… mon précieux.
 
 Réécriture en Go de [Loom](https://github.com/Tough-Respawn/loom) : un agent IA qui agit
 sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles locaux
