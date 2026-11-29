@@ -25,6 +25,7 @@ type Request struct {
 	Tools     []map[string]any
 	MaxTokens int            // 0 = aucun plafond envoyé
 	Extra     map[string]any // champs ajoutés au premier niveau du corps (extra_body)
+	LoopGuard bool           // coupe le flux sur une ligne répétée (AGT-16)
 }
 
 // ToolCall est un appel d'outil reconstitué.
@@ -50,6 +51,7 @@ type Result struct {
 	ToolCalls       []ToolCall
 	FinishReason    string
 	Usage           Usage
+	Looped          string // ligne répétée qui a coupé le flux (80 car.), "" sinon
 }
 
 // StatusError est une réponse HTTP d'erreur du serveur modèle.
@@ -59,6 +61,11 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d : %s", e.Status, e.Body) }
+
+// ProviderError est un fragment `{"error": ...}` reçu en plein flux (sans statut HTTP).
+type ProviderError struct{ Message string }
+
+func (e *ProviderError) Error() string { return "erreur du fournisseur : " + e.Message }
 
 // Client est un client chat completions.
 type Client struct {
@@ -71,8 +78,8 @@ type Client struct {
 	hc       *http.Client // transport partagé : connexions réutilisées d'un appel à l'autre
 }
 
-// errReadTimeout : aucune donnée reçue pendant ReadTimeout.
-var errReadTimeout = errors.New("délai de lecture dépassé")
+// ErrReadTimeout : aucune donnée reçue pendant ReadTimeout.
+var ErrReadTimeout = errors.New("délai de lecture dépassé")
 
 func (c *Client) httpClient() *http.Client {
 	c.initOnce.Do(func() {
@@ -98,7 +105,7 @@ func (c *Client) Stream(ctx context.Context, req Request, onEvent func(Event)) (
 		return Result{}, err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := c.once(ctx, body, req.Messages, onEvent)
+		res, err := c.once(ctx, body, req, onEvent)
 		if err == nil || attempt >= c.MaxRetries || !retryable(err) || ctx.Err() != nil {
 			return res, err
 		}
@@ -150,26 +157,19 @@ func backoff(attempt int) time.Duration {
 	return min(d, 8*time.Second)
 }
 
-func (c *Client) once(parent context.Context, body []byte, messages []map[string]any, onEvent func(Event)) (Result, error) {
-	read := c.ReadTimeout
-	if read == 0 {
-		read = 600 * time.Second
+func (c *Client) readTimeout() time.Duration {
+	if c.ReadTimeout == 0 {
+		return 600 * time.Second
 	}
-	ctx, cancel := context.WithCancelCause(parent)
-	defer cancel(nil)
-	idle := time.AfterFunc(read, func() { cancel(errReadTimeout) })
-	defer idle.Stop()
-	timedOut := func() error {
-		if errors.Is(context.Cause(ctx), errReadTimeout) {
-			return fmt.Errorf("%w (%s sans donnée)", errReadTimeout, read)
-		}
-		return nil
-	}
+	return c.ReadTimeout
+}
 
+// post envoie le corps JSON ; une réponse hors 2xx devient une *StatusError.
+func (c *Client) post(ctx context.Context, body []byte) (*http.Response, error) {
 	url := strings.TrimRight(c.BaseURL, "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if c.APIKey != "" {
@@ -177,18 +177,78 @@ func (c *Client) once(parent context.Context, body []byte, messages []map[string
 	}
 	resp, err := c.httpClient().Do(httpReq)
 	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		return nil, &StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+	}
+	return resp, nil
+}
+
+// Complete envoie une requête non streamée et rend le texte de la réponse (résumé,
+// CTX-07). ponytail: une seule tentative, l'appelant est tolérant à l'échec.
+func (c *Client) Complete(ctx context.Context, req Request, temperature float64) (string, error) {
+	b := map[string]any{}
+	for k, v := range req.Extra {
+		b[k] = v
+	}
+	b["model"], b["messages"], b["temperature"] = req.Model, req.Messages, temperature
+	if req.MaxTokens > 0 {
+		b["max_tokens"] = req.MaxTokens
+	}
+	body, err := json.Marshal(b)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.readTimeout())
+	defer cancel()
+	resp, err := c.post(ctx, body)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	if len(out.Choices) == 0 {
+		return "", errors.New("réponse sans choix")
+	}
+	return out.Choices[0].Message.Content, nil
+}
+
+func (c *Client) once(parent context.Context, body []byte, req Request, onEvent func(Event)) (Result, error) {
+	read := c.readTimeout()
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	idle := time.AfterFunc(read, func() { cancel(ErrReadTimeout) })
+	defer idle.Stop()
+	timedOut := func() error {
+		if errors.Is(context.Cause(ctx), ErrReadTimeout) {
+			return fmt.Errorf("%w (%s sans donnée)", ErrReadTimeout, read)
+		}
+		return nil
+	}
+
+	resp, err := c.post(ctx, body)
+	if err != nil {
 		if te := timedOut(); te != nil {
 			return Result{}, te // rien reçu : on peut rejouer
 		}
 		return Result{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return Result{}, &StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
-	}
 
 	var res Result
+	repBuf, repCounts := "", map[string]int{}
 	type slot struct {
 		id, name, args string
 		announced      bool
@@ -212,7 +272,7 @@ func (c *Client) once(parent context.Context, body []byte, messages []map[string
 			continue
 		}
 		if ch.Error != nil {
-			return res, errStarted{fmt.Errorf("erreur du fournisseur : %s", ch.Error.Message)}
+			return res, errStarted{&ProviderError{Message: ch.Error.Message}}
 		}
 		if ch.Usage != nil {
 			gotUsage = true
@@ -224,11 +284,20 @@ func (c *Client) once(parent context.Context, body []byte, messages []map[string
 		choice := ch.Choices[0]
 		if t := choice.Delta.ReasoningContent; t != "" {
 			res.Reasoning += t
+			repBuf += t
 			onEvent(Event{Kind: "reasoning", Text: t})
 		}
 		if t := choice.Delta.Content; t != "" {
 			res.Text += t
+			repBuf += t
 			onEvent(Event{Kind: "text", Text: t})
+		}
+		if req.LoopGuard {
+			var looped string
+			if repBuf, looped = scanRepeat(repBuf, repCounts); looped != "" {
+				res.Looped = string([]rune(looped)[:min(80, utf8.RuneCountInString(looped))])
+				break
+			}
 		}
 		for _, tc := range choice.Delta.ToolCalls {
 			s := slots[tc.Index]
@@ -273,9 +342,35 @@ func (c *Client) once(parent context.Context, body []byte, messages []map[string
 		res.ToolCalls = append(res.ToolCalls, ToolCall{ID: s.id, Name: s.name, Arguments: s.args})
 	}
 	if !gotUsage {
-		res.Usage = estimate(messages, res)
+		res.Usage = estimate(req.Messages, res)
 	}
 	return res, nil
+}
+
+// Seules les longues lignes comptent, pour ignorer les motifs courts du code (AGT-16,
+// `loom/agent/streaming.py:133-151`).
+const (
+	loopThreshold = 10
+	loopMinLen    = 24
+)
+
+// scanRepeat compte les lignes closes de buf et rend le reste incomplet, plus la ligne
+// qui atteint loopThreshold occurrences.
+func scanRepeat(buf string, counts map[string]int) (string, string) {
+	i := strings.LastIndexByte(buf, '\n')
+	if i < 0 {
+		return buf, ""
+	}
+	for _, ln := range strings.Split(buf[:i], "\n") {
+		norm := strings.TrimSpace(ln)
+		if utf8.RuneCountInString(norm) < loopMinLen {
+			continue
+		}
+		if counts[norm]++; counts[norm] >= loopThreshold {
+			return buf[i+1:], norm
+		}
+	}
+	return buf[i+1:], ""
 }
 
 type chunk struct {
@@ -325,7 +420,7 @@ func (u *rawUsage) normalize() Usage {
 func estimate(messages []map[string]any, res Result) Usage {
 	in := 0
 	for _, m := range messages {
-		in += messageChars(m)
+		in += MessageChars(m)
 	}
 	out := utf8.RuneCountInString(res.Text) + utf8.RuneCountInString(res.Reasoning)
 	for _, tc := range res.ToolCalls {
@@ -335,13 +430,15 @@ func estimate(messages []map[string]any, res Result) Usage {
 	return Usage{Prompt: p, Completion: c, Total: p + c, Estimated: true}
 }
 
-func messageChars(m map[string]any) int {
+// ContentChars est la taille d'un contenu : texte, ou parts texte d'un contenu
+// multimodal (CTX-01).
+func ContentChars(content any) int {
 	n := 0
-	switch content := m["content"].(type) {
+	switch c := content.(type) {
 	case string:
-		n += utf8.RuneCountInString(content)
+		n = utf8.RuneCountInString(c)
 	case []any:
-		for _, part := range content {
+		for _, part := range c {
 			if p, ok := part.(map[string]any); ok {
 				if t, ok := p["text"].(string); ok {
 					n += utf8.RuneCountInString(t)
@@ -349,14 +446,24 @@ func messageChars(m map[string]any) int {
 			}
 		}
 	}
-	if calls, ok := m["tool_calls"].([]any); ok {
-		for _, c := range calls {
-			if fn, ok := c.(map[string]any)["function"].(map[string]any); ok {
-				if a, ok := fn["arguments"].(string); ok {
-					n += utf8.RuneCountInString(a)
-				}
-			}
+	return n
+}
+
+// ToolArgsChars est la taille des appels d'outils d'un message : noms et arguments.
+func ToolArgsChars(m map[string]any) int {
+	n := 0
+	calls, _ := m["tool_calls"].([]any)
+	for _, c := range calls {
+		cm, _ := c.(map[string]any)
+		if fn, ok := cm["function"].(map[string]any); ok {
+			name, _ := fn["name"].(string)
+			args, _ := fn["arguments"].(string)
+			n += utf8.RuneCountInString(name) + utf8.RuneCountInString(args)
 		}
 	}
 	return n
 }
+
+// MessageChars est la taille d'un message, appels d'outils compris (CTX-01,
+// `loom/agent/compaction.py:20-42`).
+func MessageChars(m map[string]any) int { return ContentChars(m["content"]) + ToolArgsChars(m) }

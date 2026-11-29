@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"time"
 )
@@ -67,7 +68,8 @@ func Start(replies ...Reply) *Server {
 // Close arrête le serveur.
 func (s *Server) Close() { s.srv.Close() }
 
-// Requests rend une copie des requêtes reçues sur /v1/chat/completions.
+// Requests rend une copie des requêtes reçues sur /v1/chat/completions, streamées ou
+// non (une requête non streamée reçoit le texte de sa réponse en un bloc JSON).
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -112,6 +114,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if rep.Status != 0 {
 		http.Error(w, rep.Body, rep.Status)
+		return
+	}
+	if body["stream"] != true { // requête non streamée (résumé) : texte en un bloc
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"object": "chat.completion", "choices": []any{map[string]any{
+			"index": 0, "finish_reason": "stop",
+			"message": map[string]any{"role": "assistant", "content": strings.Join(rep.Text, "")},
+		}}})
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

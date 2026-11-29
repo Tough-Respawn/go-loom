@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -148,12 +149,79 @@ func TestStreamRetriesTransientStatus(t *testing.T) {
 	}
 }
 
+// AGT-16 : une ligne longue répétée 10 fois coupe le flux.
+func TestStreamLoopGuardCutsRepeatedLine(t *testing.T) {
+	line := "Je vais maintenant analyser le fichier source.\n"
+	frags := make([]string, 12)
+	for i := range frags {
+		frags[i] = line
+	}
+	fake := fakellm.Start(fakellm.Reply{Text: frags})
+	defer fake.Close()
+	texts := 0
+	res, err := (&Client{BaseURL: fake.URL}).Stream(context.Background(), Request{Model: "m", Messages: sys("S"), LoopGuard: true},
+		func(e Event) {
+			if e.Kind == "text" {
+				texts++
+			}
+		})
+	if err != nil || res.Looped != strings.TrimSpace(line) || texts != 10 || !res.Usage.Estimated {
+		t.Fatalf("err=%v looped=%q fragments=%d usage=%+v", err, res.Looped, texts, res.Usage)
+	}
+	// Sans garde ou avec des lignes courtes : rien n'est coupé.
+	short := fakellm.Start(fakellm.Reply{Text: []string{"x\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n"}})
+	defer short.Close()
+	res, _ = (&Client{BaseURL: short.URL}).Stream(context.Background(), Request{Model: "m", Messages: sys("S"), LoopGuard: true}, nil)
+	if res.Looped != "" {
+		t.Fatalf("ligne courte comptée : %q", res.Looped)
+	}
+}
+
+func TestStreamProviderErrorIsTyped(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{ErrorMsg: "upstream command exited prematurely"})
+	defer fake.Close()
+	_, err := (&Client{BaseURL: fake.URL}).Stream(context.Background(), Request{Model: "m", Messages: sys("S")}, nil)
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.Message != "upstream command exited prematurely" {
+		t.Fatalf("erreur : %v", err)
+	}
+}
+
+func TestCompleteNonStreamed(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"<think>x</think>", "RESUME"}})
+	defer fake.Close()
+	out, err := (&Client{BaseURL: fake.URL}).Complete(context.Background(), Request{Model: "m", Messages: sys("S"), MaxTokens: 700}, 0.2)
+	b := fake.Requests()[0].Body
+	if err != nil || out != "<think>x</think>RESUME" || b["stream"] != nil || b["max_tokens"] != 700.0 || b["temperature"] != 0.2 {
+		t.Fatalf("out=%q err=%v corps=%v", out, err, b)
+	}
+	bad := fakellm.Start(fakellm.Reply{Status: 500, Body: "boom"})
+	defer bad.Close()
+	if _, err := (&Client{BaseURL: bad.URL}).Complete(context.Background(), Request{Model: "m", Messages: sys("S")}, 0.2); err == nil {
+		t.Fatal("erreur 500 avalée")
+	}
+}
+
+// CTX-01 : la taille d'un message compte le texte, les noms et les arguments d'outils.
+func TestMessageCharsCountsToolNamesAndArguments(t *testing.T) {
+	m := map[string]any{"role": "assistant", "content": "éé", "tool_calls": []any{
+		map[string]any{"function": map[string]any{"name": "read_file", "arguments": `{"a":1}`}},
+	}}
+	if n := MessageChars(m); n != 2+9+7 {
+		t.Fatalf("taille : %d", n)
+	}
+	parts := map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "abc"}, map[string]any{"type": "image_url"}}}
+	if n := MessageChars(parts); n != 3 {
+		t.Fatalf("multimodal : %d", n)
+	}
+}
+
 func TestStreamReadTimeoutBeforeFirstByte(t *testing.T) {
 	fake := fakellm.Start(fakellm.Reply{Delay: 2 * time.Second}, fakellm.Reply{Text: []string{"ok"}})
 	defer fake.Close()
 	c := &Client{BaseURL: fake.URL, ReadTimeout: 200 * time.Millisecond}
 	_, err := c.Stream(context.Background(), Request{Model: "m", Messages: sys("S")}, nil)
-	if err == nil || !strings.Contains(err.Error(), "délai de lecture dépassé") {
+	if !errors.Is(err, ErrReadTimeout) || !strings.Contains(err.Error(), "délai de lecture dépassé") {
 		t.Fatalf("sans reprise : err=%v", err)
 	}
 	c.MaxRetries = 1
