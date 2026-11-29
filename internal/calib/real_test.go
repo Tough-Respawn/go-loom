@@ -42,13 +42,19 @@ func TestRealCalibration(t *testing.T) {
 	srv := cfg.Server
 	srv.Bin = bin
 	hw := runtime.Detect(bin)
+	// Installeur : llama-bench d'abord (CAL-32), puis la séquence de /rebench.
 	o := Options{Root: root, Model: m, Server: srv, HW: hw, LoadMode: runtime.LoadMode(bin), RAMTotalMB: runtime.RAMTotalMB(),
-		Port: port, Source: "go-loom setup", TimeBudget: 600 * time.Second,
+		Port: port, Source: "go-loom setup", TimeBudget: 600 * time.Second, LlamaBench: FindLlamaBench(bin),
 		Say: func(s string) { t.Logf("%s %s", time.Now().Format("15:04:05"), s) }}
-	t.Logf("matériel %+v, RAM %d Mo", hw, o.RAMTotalMB)
+	t.Logf("matériel %+v, RAM %d Mo, cœurs physiques %d, llama-bench %q", hw, o.RAMTotalMB, physicalCores(), o.LlamaBench)
+	t0 := time.Now()
 	out := Run(o)
+	t.Logf("durée installeur : %s ; llama-bench %+v", time.Since(t0).Round(time.Second), out.Bench)
 	if out.Err != "" {
 		t.Fatalf("échec : %s", out.Err)
+	}
+	if out.Bench == nil || out.Bench.Err != "" || out.Bench.TG <= 0 {
+		t.Fatalf("llama-bench : %+v", out.Bench)
 	}
 	for _, p := range out.Calib.Rungs {
 		t.Logf("pente : ctx %d -> %d Mo", p.Ctx, p.MemMB)
@@ -67,6 +73,38 @@ func TestRealCalibration(t *testing.T) {
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "model.toml"))
 	t.Logf("model.toml après application :\n%s", b)
+
+	// /rebench sur le model.toml appliqué (sans llama-bench, CAL-49) : les mêmes réglages
+	// remesurés ; « déjà au top » si toutes les preuves sont réunies (CAL-50).
+	cfg, err = config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m2 *config.Local
+	for i := range cfg.Locals {
+		if cfg.Locals[i].ID == "ministral" {
+			m2 = &cfg.Locals[i]
+		}
+	}
+	if m2 == nil {
+		t.Fatalf("modèle introuvable après application : %v", cfg.Ignored)
+	}
+	o2 := o
+	o2.Model, o2.Source, o2.LlamaBench = *m2, "/rebench", ""
+	t0 = time.Now()
+	out2 := Run(o2)
+	t.Logf("durée /rebench : %s", time.Since(t0).Round(time.Second))
+	t.Logf("verdict /rebench :\n%s", strings.Join(out2.Verdict, "\n"))
+	if out2.Err != "" {
+		t.Fatalf("/rebench en échec : %s", out2.Err)
+	}
+	if len(out2.Changes) > 0 {
+		if err := Apply(o2, out2); err != nil {
+			t.Fatal(err)
+		}
+		b, _ = os.ReadFile(filepath.Join(dir, "model.toml"))
+		t.Logf("model.toml après le second /rebench :\n%s", b)
+	}
 	if left, _ := filepath.Glob(filepath.Join(tmp, "loom-sonde-*.log")); len(left) != 0 {
 		t.Fatalf("journaux de sonde restés : %v", left)
 	}

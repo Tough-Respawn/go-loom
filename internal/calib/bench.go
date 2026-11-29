@@ -259,7 +259,9 @@ func (o Options) llamaBench(m config.Local, f *gguf.File, incertain bool, say fu
 		floor := planPlacements(o.planInput(f, m, floorCtx, max(1, o.Server.NParallel), kvBPE(o.HW), checkpointsPerSlot(m), nil))
 		var note string
 		ngl, ncmoe, r.Removed, note = filterBench(orig, ncmoe, o.HW.GPU, judge, floor.Cands, layers)
-		r.Note = strings.TrimPrefix(r.Note+" ; "+note, " ; ")
+		if note != "" {
+			r.Note = strings.TrimPrefix(r.Note+" ; "+note, " ; ")
+		}
 	}
 	r.NGLTried, r.NCMoE = ngl, ncmoe
 	for _, s := range r.Removed {
