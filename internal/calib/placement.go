@@ -188,17 +188,21 @@ func batchCouples(ub, b int) [][2]int {
 	return out
 }
 
-// threadOptions : l'actuel d'abord, puis deux au plus de {physiques/2, physiques,
-// logiques}.
-//
-// ponytail: cœurs physiques non lus (aucune lecture de topologie CPU) : physiques =
-// logiques, comme Loom sans psutil ; à lire si une machine hybride P+E le réclame.
-func threadOptions(cur, logical int) []int {
-	phys := logical
-	cands := []int{max(1, phys/2), phys, logical}
+// threadCandidates : {physiques/2, physiques, logiques}, triés, sans doublon ;
+// physiques inconnus (0) : les logiques (CAL-32, CAL-35).
+func threadCandidates(logical, physical int) []int {
+	if physical <= 0 {
+		physical = logical
+	}
+	cands := []int{max(1, physical/2), physical, logical}
 	slices.Sort(cands)
+	return slices.Compact(cands)
+}
+
+// threadOptions : l'actuel d'abord, puis deux au plus des candidats.
+func threadOptions(cur, logical, physical int) []int {
 	out := []int{cur}
-	for _, c := range slices.Compact(cands) {
+	for _, c := range threadCandidates(logical, physical) {
 		if c != cur && len(out) < 3 {
 			out = append(out, c)
 		}
@@ -944,7 +948,7 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 	}
 	var th []int
 	if o.HW.Threads > 0 {
-		th = threadOptions(threads, o.HW.Threads)
+		th = threadOptions(threads, o.HW.Threads, physicalCores())
 	}
 	r := compare(compareIn{Cands: pl.Cands, Skipped: pl.Skipped, Useful: useful,
 		Couples: batchCouples(cmp.Or(m.UBatch, o.Server.UBatch), cmp.Or(m.Batch, o.Server.Batch)), Threads: th,
