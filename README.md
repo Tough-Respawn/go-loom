@@ -8,21 +8,32 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 
 ## État
 
-Première tranche : un squelette qui marche de bout en bout, loin de la parité. Pour un
-usage quotidien, utilise [Loom](https://github.com/Tough-Respawn/loom).
+Deuxième vague : le cœur de Loom est porté, l'interface et les extensions arrivent. Pour un
+usage quotidien complet, Loom reste la référence.
 
-Ce qui fonctionne (vérifié le 2026-11-29 avec un vrai modèle, Ministral 3B servi par
-llama-server, et dans un navigateur) :
+Vérifié le 2026-11-29 en exécution réelle (modèle local Ministral 3B démarré par go-loom,
+modèle distant glm-5.2, navigateur) :
 
-- un binaire unique qui sert l'interface sur `127.0.0.1` ;
-- une conversation avec un modèle OpenAI-compatible déclaré comme distant ;
-- la boucle d'outils (appels streamés, exécution, réinjection, plafond de tours) ;
-- les outils `list_dir` et `read_file` (texte, encodages Windows, lecture par fenêtre) ;
-- le flux SSE de `POST /chat` et une page minimale qui l'affiche.
+- **modèles** : locaux découverts dans `<racine>/local/text/<id>/model.toml`, serveur
+  llama.cpp démarré à la demande depuis le chat, bascule, arrêt sans processus orphelin ;
+  distants OpenAI-compatibles (`remote/<id>/model.toml`, mêmes fichiers que Loom) ;
+- **boucle** : gardes de Loom (non-progrès, répétition, réponse vide, audits, erreurs du
+  serveur), compaction multi-étages, exécution parallèle sur les distants, notes en vol,
+  STOP, permissions et confirmation (`allow`, `ask`, `allowlist`, `deny_all`) ;
+- **outils** : `find_files`, `search_text`, `list_dir`, `read_file` (texte, PDF, Excel,
+  Word), `write_file`, `append_file`, `edit_file`, `format_code`, `run_shell` (Git Bash ou
+  PowerShell, arbre tué au délai), `calculate`, `current_date`, `web_search`, `fetch_url`,
+  `watch_video` (sous-titres), `manage_todos`, `write_note`, `read_note`, `recall`,
+  `remember`, `code_outline` et `code_diagnostics` (différés) ;
+- **sessions** sur disque (`var/sessions`), prompt système complet de Loom, titre inféré,
+  session privée, export et import, commandes `/goal` et `/init` ;
+- **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
+  garde CSRF, deny-list, anti-SSRF, frontière de confiance.
 
-Pas encore là : le serveur llama.cpp géré par go-loom, la persistance des sessions, les
-autres outils, la composition complète du prompt système, le rendu markdown, et le reste
-de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
+En cours (vague 3) : interface complète, installation et calibration, skills, plugins, MCP,
+sous-agents et workflows, outils navigateur et `monitor`, image et vidéo, transcription,
+Âme et cache KV. `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué
+par son anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
 
 ## Démarrer
@@ -33,8 +44,9 @@ Prérequis : Go 1.27 pour compiler.
 go build -o go-loom.exe ./cmd/go-loom
 ```
 
-go-loom lit ses fichiers dans le dossier courant. Déclare au moins un modèle dans
-`models/remote/<id>/model.toml` :
+go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
+pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
+Sinon, déclare au moins un modèle distant dans `models/remote/<id>/model.toml` :
 
 ```toml
 base_url = "http://127.0.0.1:8080/v1"  # tout serveur OpenAI-compatible
@@ -43,11 +55,25 @@ api_key_env = "MA_CLE"                 # facultatif : variable qui porte la clé
 strong = false                         # petit modèle : prompt complet de Loom
 ```
 
+Un modèle local se déclare dans `models/local/text/<id>/model.toml` (schéma complet :
+[MOD-03](docs/spec/03-modeles.md)) ; il est servi par `llama-server` sur
+`127.0.0.1:<[server] port>`, que go-loom lance au premier message et arrête avec lui
+(binaire : `[server] bin`, nom sur le PATH ou chemin absolu) :
+
+```toml
+repo = "org/modele-GGUF"
+filename = "modele-Q4_K_M.gguf"        # relatif au dossier du modèle, ou chemin absolu
+n_layers = 26
+size_mb = 2048
+```
+
 Réglages facultatifs dans `config/local.toml`, par exemple :
 
 ```toml
 [chat]
 web_port = 8123
+[server]
+bin = "C:/chemin/llama-server.exe"     # si llama-server n'est pas sur le PATH
 [tools]
 workspace_dir = "C:/chemin/du/projet"
 ```
@@ -57,7 +83,9 @@ défaut).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
 serveur modèle). Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire
-déjà compilé.
+déjà compilé. Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA`
+(binaire), `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par
+défaut), puis `go test -run TestRealLlamaServer -v ./internal/runtime/`.
 
 Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le test `e2e`
 et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.

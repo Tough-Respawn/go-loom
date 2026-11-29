@@ -2,21 +2,78 @@
 # mêmes valeurs. Surchargé clé par clé par config/local.toml (CFG-01).
 
 [server]
+# Contexte par slot de REPLI, neutre : la vraie valeur se calibre par machine
+# (config/local.toml ou `context` du model.toml). Avertissement au démarrage (CFG-06).
+context = 8192
+# Slots de base ; 2 au moins pour un modèle `cache_isolation = true` (MOD-17).
+n_parallel = 1
+# Journal par modèle var/logs/llama/<id>.log : 4 = décisions de cache, 0 = aucun fichier.
+log_verbosity = 4
+# Marge VRAM hors couches GPU de la reco -ngl (MOD-12).
+gpu_kv_headroom_mb = 640
+# Port du serveur modèle (llama-server, sur 127.0.0.1).
 port = 8080
+# Binaire : nom sur le PATH ou chemin ; chemin absolu dans local.toml s'il est hors PATH.
+bin = "llama-server"
+# Attente maximale du démarrage d'un modèle, en secondes (WEB-13, CFG-19).
+start_timeout = 600
+# Défauts machine mesurés (CFG-12), absents par défaut : ubatch, batch, checkpoint_min_step.
+
+[override]
+# Décommenter dans local.toml pour forcer l'offload ou les threads de tous les locaux.
+# n_gpu_layers = 35
+# threads = 8
 
 [chat]
 web_port = 8000
+max_tokens = 8192
 request_timeout = 120
 max_retries = 6
 max_iters = 500
 # default_model = "<id d'un modèle>"
+# Outils longue traîne via tool_search : coupé tant que non validé par A/B.
+deferred_tools = false
+# Son dossier est la racine des données : sessions sous <dossier>/sessions (CFG-05).
+history_path = "var/conversation.json"
+# Défauts du chargeur de Loom (`loom/config.py`), absents de son defaults.toml.
+identity_max_tokens = 1200
+project_memory_max_tokens = 600
+learned_skills_dir = "var/skills_learned"
+reflect_enabled = true
+reflect_min_actions = 1
+
+[memory]
+soul_path = "var/identity/SOUL.md"
+user_path = "var/identity/USER.md"
+memory_md_path = "var/identity/MEMORY.md"
 
 [tools]
-enabled = ["list_dir", "read_file"]
+enabled = [
+    "find_files", "search_text", "list_dir",
+    "read_file", "read_image", "calculate", "current_date",
+    "code_outline", "code_diagnostics",
+    "web_search", "fetch_url", "watch_video",
+    "dispatch_agent", "run_workflow", "manage_todos", "write_note", "read_note",
+    "recall", "remember",
+    "write_file", "append_file", "edit_file",
+    "format_code", "run_shell", "monitor",
+    "check_page", "serve_and_check",
+    "use_skill",
+]
 workspace_dir = "."
 read_file_max_bytes = 40000
+shell_timeout = 180
+
+[permissions]
+# allow = écritures et shell sans confirmation ; la deny-list dure reste active.
+mode = "allow"
+allow_commands = []
+allow_paths = []
+deny_commands = []
+deny_paths = []
 
 [storage]
 # Chaîne ou liste de racines ; relative à la racine de données (dossier courant).
-# Les modèles distants vivent dans <racine>/remote/<id>/model.toml (MOD-30).
+# Arborescence : <racine>/local/text/<id>/model.toml (locaux, MOD-03) et
+# <racine>/remote/<id>/model.toml (distants, MOD-30). La première racine gagne.
 models_root = "models"

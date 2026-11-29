@@ -2,9 +2,8 @@ package web
 
 import (
 	"bytes"
-	"crypto/rand"
+	"context"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,37 +12,104 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
-	"unicode/utf8"
+	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
-	"github.com/Tough-Respawn/go-loom/internal/tools"
+	"github.com/Tough-Respawn/go-loom/internal/session"
 )
 
 //go:embed static
 var staticFS embed.FS
 
-// onlyThought est émis quand le tour n'a produit aucun texte de réponse (WEB-12).
-const onlyThought = "(le modèle a seulement réfléchi \u2014 augmente max_tokens)"
+// live est une session chargée en mémoire : une seule instance par id.
+type live struct {
+	id  string
+	gen chan struct{} // verrou de génération, une place (WEB-22)
 
-// session est une conversation en mémoire. Ses champs hors busy ne sont touchés que
-// par la requête qui a pris busy.
-type session struct {
-	id      string
-	modelID string
-	tools   *tools.Registry
-	history []map[string]any
-	busy    bool
+	mu     sync.Mutex // protège les champs ci-dessous et toute écriture de s
+	s      *session.Session
+	notes  []session.Note
+	stop   bool               // STOP demandé pour la génération en cours (WEB-25)
+	cancel context.CancelFunc // coupe l'appel modèle en cours
+	active bool               // un flux est ouvert (WEB-32)
+	// refocus : la note de recentrage a été traitée (CTX-10, état de session de la boucle).
+	refocus bool
+}
+
+func (l *live) tryLock() bool {
+	select {
+	case l.gen <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *live) lockWithin(d time.Duration) bool {
+	select {
+	case l.gen <- struct{}{}:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+func (l *live) unlock() { <-l.gen }
+
+// push met une note en file ; rend la taille de la file, ou -1 si elle est pleine.
+func (l *live) push(n session.Note, limit int) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.notes) >= limit {
+		return -1
+	}
+	l.notes = append(l.notes, n)
+	return len(l.notes)
+}
+
+// drain vide la file de notes.
+func (l *live) drain() []session.Note {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.notes
+	l.notes = nil
+	return n
+}
+
+func (l *live) stopped() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stop
+}
+
+// setCancel enregistre la coupure de l'appel en cours ; un STOP déjà demandé coupe
+// aussitôt.
+func (l *live) setCancel(c context.CancelFunc) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cancel = c
+	if l.stop {
+		c()
+	}
 }
 
 type server struct {
-	o   Options
-	mux *http.ServeMux
+	o     Options
+	mux   *http.ServeMux
+	store *session.Store
+	bg    sync.WaitGroup // tâches de fond (titre, réflexion)
+	logMu sync.Mutex
 
-	mu       sync.Mutex
-	sessions map[string]*session
-	focus    string
+	mu      sync.Mutex
+	live    map[string]*live
+	focus   string
+	pending map[string]chan bool // confirmations d'outil en attente (WEB-18)
+	thinks  map[string]bool      // modèles qui raisonnent malgré la consigne (AGT-35)
+
+	machine machine
 }
 
 // New construit le serveur HTTP (07-api-web.md).
@@ -51,10 +117,33 @@ func New(o Options) http.Handler {
 	if o.Log == nil {
 		o.Log = os.Stderr
 	}
-	s := &server{o: o, mux: http.NewServeMux(), sessions: map[string]*session{}}
-	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serveStatic(w, r, "index.html") })
-	s.mux.HandleFunc("GET /static/{path...}", func(w http.ResponseWriter, r *http.Request) { serveStatic(w, r, r.PathValue("path")) })
-	s.mux.HandleFunc("POST /chat", s.chat)
+	if o.NotesCap == 0 {
+		o.NotesCap = 10
+	}
+	if o.InterruptWait == 0 {
+		o.InterruptWait = 15 * time.Second
+	}
+	if o.ConfirmTimeout == 0 {
+		o.ConfirmTimeout = 300 * time.Second
+	}
+	if o.IdentityMaxTokens == 0 {
+		o.IdentityMaxTokens = 1200
+	}
+	if o.ProjectMaxTokens == 0 {
+		o.ProjectMaxTokens = 600
+	}
+	if o.SessionsDir == "" {
+		o.SessionsDir = filepath.Join("var", "sessions")
+	}
+	if abs, err := filepath.Abs(o.SessionsDir); err == nil {
+		o.SessionsDir = abs
+	}
+	if o.Workspace == "" {
+		o.Workspace = "."
+	}
+	s := &server{o: o, mux: http.NewServeMux(), store: &session.Store{Root: o.SessionsDir},
+		live: map[string]*live{}, pending: map[string]chan bool{}, thinks: map[string]bool{}}
+	s.routes()
 	return s
 }
 
@@ -72,87 +161,114 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// chat joue un tour et le diffuse en SSE (WEB-09, WEB-10, WEB-12).
-func (s *server) chat(w http.ResponseWriter, r *http.Request) {
-	msg := strings.TrimSpace(r.PostFormValue("message"))
-	if msg == "" || utf8.RuneCountInString(msg) > 5000 {
-		plain(w, http.StatusBadRequest, "message invalide")
-		return
-	}
-	sess, code, why := s.acquire(r.PostFormValue("session_id"))
-	if sess == nil {
-		plain(w, code, why)
-		return
-	}
-	defer s.release(sess)
-
-	m := s.model(sess.modelID)
-	sess.modelID = m.ID
-	system := s.o.PromptLocal
-	if m.Strong {
-		system = s.o.PromptStrong
-	}
-	a := &agent.Agent{Client: m.Client, Model: m.Name, MaxTokens: m.MaxTokens, Extra: m.Extra,
-		Tools: sess.tools, System: system, MaxIters: s.o.MaxIters}
-
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
-	rc.Flush()
-	sawText := false
-	send := func(e agent.Event) {
-		sawText = sawText || e.Type == "text"
-		w.Write(frame(e))
-		rc.Flush()
-	}
-
-	history, _, err := a.Turn(r.Context(), sess.history, msg, send)
-	sess.history = history
-	switch {
-	case r.Context().Err() != nil:
-		// client parti : le tour est annulé, rien à émettre
-	case err != nil:
-		fmt.Fprintf(s.o.Log, "chat: session %s, modèle %s : %v\n", sess.id, m.ID, err)
-		send(agent.Event{Type: "error", Fields: map[string]any{"message": "erreur interne"}})
-	default:
-		if !sawText {
-			send(agent.Event{Type: "text", Fields: map[string]any{"text": onlyThought}})
-		}
-		send(agent.Event{Type: "done"})
-	}
+func (s *server) logf(format string, a ...any) {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	fmt.Fprintf(s.o.Log, format+"\n", a...)
 }
 
-// acquire résout la session cible, la rend focus et la réserve (WEB-28).
-func (s *server) acquire(id string) (*session, int, string) {
+// get rend la session d'id donné, chargée au besoin ; nil si l'id est invalide ou la
+// session absente.
+func (s *server) get(id string) *live {
+	if !session.ValidID(id) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var sess *session
-	switch {
-	case id != "":
-		if sess = s.sessions[id]; sess == nil {
-			return nil, http.StatusNotFound, "session introuvable"
-		}
-	case s.focus != "":
-		sess = s.sessions[s.focus]
-	default:
-		b := make([]byte, 6)
-		rand.Read(b)
-		sess = &session{id: hex.EncodeToString(b), modelID: s.o.DefaultModel, tools: s.o.NewTools()}
-		s.sessions[sess.id] = sess
+	if l := s.live[id]; l != nil {
+		return l
 	}
-	s.focus = sess.id
-	if sess.busy {
-		// ponytail: 429 direct ; la file de notes (WEB-24, 202 puis 429 si pleine) viendra plus tard.
-		return nil, http.StatusTooManyRequests, "session occupée"
+	sess := s.store.Load(id)
+	if sess == nil {
+		return nil
 	}
-	sess.busy = true
-	return sess, 0, ""
+	l := &live{id: id, gen: make(chan struct{}, 1), s: sess}
+	s.live[id] = l
+	return l
 }
 
-func (s *server) release(sess *session) {
+func (s *server) forget(id string) {
 	s.mu.Lock()
-	sess.busy = false
+	defer s.mu.Unlock()
+	delete(s.live, id)
+	if s.focus == id {
+		s.focus = ""
+	}
+}
+
+func (s *server) setFocus(id string) {
+	s.mu.Lock()
+	s.focus = id
 	s.mu.Unlock()
+}
+
+// focused rend la session focus : en mémoire, sinon pointée par `<sessions>/active`.
+// Sans elle, create en crée une (WEB-28) ; un GET ne crée jamais rien (« GET avec
+// effets de bord », À ne pas reproduire).
+func (s *server) focused(create bool) *live {
+	s.mu.Lock()
+	id := s.focus
+	s.mu.Unlock()
+	if id == "" {
+		id = s.store.Active()
+	}
+	if l := s.get(id); l != nil {
+		s.setFocus(l.id)
+		return l
+	}
+	if !create {
+		return nil
+	}
+	l, err := s.create(s.o.Workspace, "", "")
+	if err != nil {
+		s.logf("session: création impossible : %v", err)
+		return nil
+	}
+	return l
+}
+
+// create crée une session et la rend focus (WEB-29).
+func (s *server) create(workspace, title, model string) (*live, error) {
+	c := session.NewConversation()
+	c.SystemPrompt = s.o.PromptLocal
+	c.ActiveTools = append([]string{}, s.o.Enabled...)
+	c.Model = s.defaultModel()
+	if model != "" && s.known(model) {
+		c.Model = model
+	}
+	sess, err := s.store.Create(workspace, title, c)
+	if err != nil {
+		return nil, err
+	}
+	l := &live{id: sess.ID, gen: make(chan struct{}, 1), s: sess}
+	s.mu.Lock()
+	s.live[sess.ID] = l
+	s.focus = sess.ID
+	s.mu.Unlock()
+	return l, nil
+}
+
+func (s *server) known(id string) bool {
+	for _, m := range s.o.Models {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultModel : dernier modèle choisi s'il est encore connu, sinon `[chat]
+// default_model`, sinon le premier du catalogue (WEB-29).
+func (s *server) defaultModel() string {
+	for _, id := range []string{s.store.LastModel(), s.o.DefaultModel} {
+		if id != "" && s.known(id) {
+			return id
+		}
+	}
+	if len(s.o.Models) > 0 {
+		return s.o.Models[0].ID
+	}
+	return ""
 }
 
 // model rend le modèle d'id donné, sinon le premier du catalogue (WEB-09).
@@ -162,7 +278,130 @@ func (s *server) model(id string) Model {
 			return m
 		}
 	}
+	if len(s.o.Models) == 0 {
+		return Model{}
+	}
 	return s.o.Models[0]
+}
+
+// kind rend le type d'un modèle pour l'interface (WEB-29).
+func (s *server) kind(id string) string {
+	for _, m := range s.o.Models {
+		if m.ID == id && !m.Local {
+			return "remote"
+		}
+	}
+	return "local"
+}
+
+// save écrit la session ; l.mu doit être tenu. Une session supprimée n'est jamais
+// recréée.
+func (s *server) save(l *live) {
+	if err := s.store.Save(l.s); err != nil && s.store.Exists(l.id) {
+		s.logf("session %s : sauvegarde impossible : %v", l.id, err)
+	}
+}
+
+// update applique fn à la session et la sauvegarde, sous son verrou de données.
+func (s *server) update(l *live, fn func(*session.Session)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fn(l.s)
+	s.save(l)
+}
+
+func (s *server) row(l *live) map[string]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return map[string]any{"id": l.id, "title": l.s.Title, "workspace": l.s.Workspace, "model": l.s.Conv.Model,
+		"kind": s.kind(l.s.Conv.Model), "updated_at": l.s.UpdatedAt}
+}
+
+// totals rend les compteurs d'une conversation et la fenêtre de son modèle (WEB-11) ;
+// le verrou de données de sa session doit être tenu.
+func (s *server) totals(c *session.Conversation) map[string]any {
+	pct := 0
+	if c.TokensIn > 0 {
+		pct = int(float64(c.TokensCached)/float64(c.TokensIn)*100 + 0.5)
+	}
+	m := s.model(c.Model)
+	source := "config"
+	if m.Local {
+		source = "local"
+	}
+	// ponytail: fenêtre déclarée seulement ; la fenêtre publiée par le fournisseur
+	// (context_source "provider") viendra avec les modèles distants complets (MOD-31).
+	return map[string]any{
+		"tokens_in": c.TokensIn, "tokens_out": c.TokensOut, "tokens_cached": c.TokensCached, "cache_pct": pct,
+		"cost_usd": float64(int64(c.CostUSD*1e4+0.5)) / 1e4, "api_calls": c.APICalls, "context_tokens": c.ContextTokens,
+		"context_window": m.Context, "context_source": source,
+	}
+}
+
+// machine est le verrou du modèle local, toutes sessions confondues (WEB-23).
+type machine struct {
+	mu     sync.Mutex
+	held   bool
+	reason string
+	abort  func() // préemption d'un amorçage ou d'une maintenance
+}
+
+func (m *machine) try(reason string, abort func()) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.held {
+		return false
+	}
+	m.held, m.reason, m.abort = true, reason, abort
+	return true
+}
+
+func (m *machine) release() {
+	m.mu.Lock()
+	m.held, m.reason, m.abort = false, "", nil
+	m.mu.Unlock()
+}
+
+func (m *machine) state() (string, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reason, m.abort
+}
+
+// acquireMachine prend le verrou local pour une génération ; un amorçage ou une
+// maintenance en cours est préempté, une vraie génération est attendue et le flux le
+// dit une fois (WEB-23). Faux si ctx se termine avant.
+func (s *server) acquireMachine(ctx context.Context, write func(agent.Event)) bool {
+	toldAbort, toldBusy := false, false
+	for !s.machine.try("génération", nil) {
+		reason, abort := s.machine.state()
+		switch {
+		case (reason == "prime" || reason == "keepwarm" || reason == "maintenance") && abort != nil:
+			abort()
+			if !toldAbort {
+				toldAbort = true
+				write(agent.Event{Type: "notice", Fields: map[string]any{"text": "préparation du contexte déjà commencée : ta réponse reprend là où elle en était."}})
+			}
+		case reason != "" && !toldBusy && !toldAbort:
+			toldBusy = true
+			write(agent.Event{Type: "notice", Fields: map[string]any{"text": busyNotice(reason)}})
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// busyNotice dit la vraie raison de l'attente (`loom/web/routes/helpers.py:227`).
+func busyNotice(reason string) string {
+	if reason == "image" {
+		return "machine occupée par une génération d'image — mise en file derrière elle."
+	}
+	return "modèle local occupé : une autre session génère déjà sur la machine — " +
+		"mise en file (le parallèle réel n'existe qu'avec un modèle distant)."
 }
 
 // frame rend la trame SSE d'un événement, `type` en tête (WEB-10).
@@ -202,6 +441,16 @@ func plain(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(code)
 	io.WriteString(w, msg)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	w.Write(encode(v))
+}
+
+func jsonError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg})
 }
 
 // serveStatic sert un fichier embarqué, charset forcé (WEB-07, WEB-59).

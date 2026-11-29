@@ -23,6 +23,12 @@ import (
 
 // buildBinary compile le binaire, ou prend celui que désigne GOLOOM_BIN (machine de
 // test sans Go, par exemple un Linux qui reçoit un binaire compilé ailleurs).
+// armedTools : outils annoncés au modèle par défaut, dans l'ordre de Loom (CFG-10), réduits
+// aux outils déjà portés ; code_outline et code_diagnostics sont différés (tool_search).
+const armedTools = "find_files,search_text,list_dir,read_file,calculate,current_date," +
+	"web_search,fetch_url,watch_video,manage_todos,write_note,read_note,recall,remember," +
+	"write_file,append_file,edit_file,format_code,run_shell,tool_search"
+
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	if bin := os.Getenv("GOLOOM_BIN"); bin != "" {
@@ -167,9 +173,187 @@ func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
 	for _, tl := range first["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_dir,read_file" {
+	if strings.Join(names, ",") != armedTools {
 		t.Fatalf("outils annoncés : %v", names)
 	}
+}
+
+// TestBinaryFileAndShellTools : écriture, édition, shell, recherche et outil différé
+// joués par le faux modèle à travers le vrai binaire.
+func TestBinaryFileAndShellTools(t *testing.T) {
+	calls := []fakellm.Call{
+		{ID: "c1", Name: "write_file", Args: []string{`{"path":"src/hello.py",`, `"content":"print('bonjour')\n"}`}},
+		{ID: "c2", Name: "edit_file", Args: []string{`{"path":"src/hello.py","old_string":"bonjour","new_string":"salut"}`}},
+		{ID: "c3", Name: "run_shell", Args: []string{`{"command":"cat src/hello.py"}`}},
+		{ID: "c4", Name: "find_files", Args: []string{`{"pattern":"*.py"}`}},
+		{ID: "c5", Name: "search_text", Args: []string{`{"pattern":"salut"}`}},
+		{ID: "c6", Name: "code_outline", Args: []string{`{"path":"src/hello.py"}`}},
+		{ID: "c7", Name: "tool_search", Args: []string{`{"names":["code_outline"]}`}},
+		{ID: "c8", Name: "code_outline", Args: []string{`{"path":"src/hello.py"}`}},
+		{ID: "c9", Name: "run_shell", Args: []string{`{"command":"git reset --hard"}`}},
+	}
+	var replies []fakellm.Reply
+	for _, c := range calls {
+		replies = append(replies, fakellm.Reply{Calls: []fakellm.Call{c}})
+	}
+	fake := fakellm.Start(append(replies, fakellm.Reply{Text: []string{"fini"}})...)
+	defer fake.Close()
+	root, workspace := t.TempDir(), t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(workspace)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	base := start(t, buildBinary(t), root)
+
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"crée hello.py"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	reqs := fake.Requests()
+	if len(reqs) != len(calls)+1 {
+		t.Fatalf("%d requêtes au modèle", len(reqs))
+	}
+	results := map[string]string{}
+	for _, m := range reqs[len(reqs)-1].Body["messages"].([]any) {
+		if msg := m.(map[string]any); msg["role"] == "tool" {
+			results[msg["tool_call_id"].(string)] = msg["content"].(string)
+		}
+	}
+	want := map[string]string{
+		"c1": "écrit : src/hello.py (17 caractères)",
+		"c2": "modifié : src/hello.py",
+		"c3": "print('salut')",
+		"c4": "src/hello.py",
+		"c5": "src/hello.py:1: print('salut')",
+		"c6": "erreur: outil différé 'code_outline' — charge d'abord son schéma : tool_search(names=[\"code_outline\"]).",
+		"c8": "src/hello.py : aucun symbole de niveau module.",
+		// Refusée par la permission avant l'outil (SEC-03, SEC-07), comme dans Loom.
+		"c9": "refusé par la politique de sécurité: commande interdite par la politique de sécurité",
+	}
+	for id, w := range want {
+		if results[id] != w {
+			t.Errorf("%s : %q, attendu %q", id, results[id], w)
+		}
+	}
+	if !strings.Contains(results["c7"], `"name": "code_outline"`) {
+		t.Errorf("tool_search : %q", results["c7"])
+	}
+	first, last := reqs[0].Body["tools"], reqs[len(reqs)-1].Body["tools"]
+	if fmt.Sprint(first) != fmt.Sprint(last) {
+		t.Error("liste tools modifiée en cours de session")
+	}
+	if got, _ := os.ReadFile(filepath.Join(workspace, "src", "hello.py")); string(got) != "print('salut')\n" {
+		t.Fatalf("disque : %q", got)
+	}
+}
+
+// WEB-35, WEB-30, AGT-35 : sessions persistées sous var/sessions, relues après
+// redémarrage, titre inféré par le modèle distant après le tour.
+func TestBinaryPersistsSessionsAcrossRestart(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"Bonjour !"}}, fakellm.Reply{Text: []string{"Salutations"}})
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf("[chat]\nweb_port = %d\n", port))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	bin := buildBinary(t)
+
+	stop := startCmd(t, bin, root)
+	base := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"dis bonjour"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(raw), `"type":"session_title"`) || !strings.HasSuffix(strings.TrimSpace(string(raw)), `{"type":"done"}`) {
+		t.Fatalf("flux : %s", raw)
+	}
+	entries, _ := os.ReadDir(filepath.Join(root, "var", "sessions"))
+	var id string
+	for _, e := range entries {
+		if e.IsDir() {
+			id = e.Name()
+		}
+	}
+	if len(id) != 12 {
+		t.Fatalf("dossier de session : %v", entries)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(filepath.Join(root, "var", "sessions", id, "session.json"))
+		if strings.Contains(string(b), `"title": "Salutations"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("titre inféré absent : %s", b)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+
+	startCmd(t, bin, root)
+	list, err := http.Get(base + "sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Sessions []map[string]any `json:"sessions"`
+		Active   string           `json:"active"`
+	}
+	json.NewDecoder(list.Body).Decode(&got)
+	list.Body.Close()
+	if len(got.Sessions) != 1 || got.Sessions[0]["id"] != id || got.Sessions[0]["title"] != "Salutations" || got.Active != id {
+		t.Fatalf("après redémarrage : %+v", got)
+	}
+	tl, _ := http.Get(base + "session/" + id + "/timeline")
+	body, _ := io.ReadAll(tl.Body)
+	tl.Body.Close()
+	if !strings.Contains(string(body), `"content":"dis bonjour"`) || !strings.Contains(string(body), `"text":"Bonjour !"`) {
+		t.Fatalf("timeline : %s", body)
+	}
+	exp, _ := http.Get(base + "session/" + id + "/export")
+	exp.Body.Close()
+	if exp.StatusCode != 200 || exp.Header.Get("Content-Type") != "application/zip" {
+		t.Fatalf("export : %d %s", exp.StatusCode, exp.Header.Get("Content-Type"))
+	}
+}
+
+// startCmd lance le binaire, attend sa ligne d'URL et rend de quoi l'arrêter.
+func startCmd(t *testing.T, bin, root string) func() {
+	t.Helper()
+	cmd := exec.Command(bin)
+	cmd.Dir = root
+	stdout, _ := cmd.StdoutPipe()
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() { cmd.Process.Kill(); cmd.Wait() }
+	t.Cleanup(stop)
+	line := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		if sc.Scan() {
+			line <- sc.Text()
+		}
+		for sc.Scan() {
+		}
+	}()
+	select {
+	case l := <-line:
+		if !strings.HasPrefix(l, "[loom-chat] http://127.0.0.1:") {
+			t.Fatalf("ligne de démarrage : %q", l)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("le binaire n'a pas affiché son URL en 15 s")
+	}
+	return stop
 }
 
 func TestBinaryWithoutModelExitsWithMessage(t *testing.T) {

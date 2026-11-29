@@ -23,8 +23,46 @@ func TestDefaultsWithoutLocalFile(t *testing.T) {
 		c.ReadFileMax != 40000 || c.Workspace != "." || c.RequestTimeout != 120 || c.MaxRetries != 6 {
 		t.Fatalf("défauts : %+v", c)
 	}
-	if len(c.Enabled) != 2 || c.Enabled[0] != "list_dir" || c.Enabled[1] != "read_file" {
+	if len(c.Enabled) != 28 || c.Enabled[0] != "find_files" || c.Enabled[27] != "use_skill" {
 		t.Fatalf("outils : %v", c.Enabled)
+	}
+	if c.MaxTokens != 8192 || c.DeferredTools || c.ShellTimeout != 180 || c.Permissions.Mode != "allow" || len(c.Permissions.AllowPaths) != 0 {
+		t.Fatalf("défauts outils et permissions : %+v", c)
+	}
+}
+
+func TestPermissionsAndToolKeys(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nmax_tokens = 4096\ndeferred_tools = true\n"+
+		"[tools]\nshell_timeout = 2\n[permissions]\nmode = \"allowlist\"\nallow_paths = [\"src\"]\nallow_commands = [\"git status\"]\n"+
+		"deny_commands = [\"curl\"]\ndeny_paths = [\"secrets\"]\n")
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Permissions
+	if c.MaxTokens != 4096 || !c.DeferredTools || c.ShellTimeout != 2 || p.Mode != "allowlist" ||
+		p.AllowPaths[0] != "src" || p.AllowCommands[0] != "git status" || p.DenyCommands[0] != "curl" || p.DenyPaths[0] != "secrets" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// CFG-05 et clés des sessions, de l'identité et de la réflexion.
+func TestSessionKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HistoryPath != "var/conversation.json" || c.IdentityMaxTokens != 1200 || c.ProjectMaxTokens != 600 ||
+		c.LearnedSkillsDir != "var/skills_learned" || !c.ReflectEnabled || c.ReflectMinActions != 1 ||
+		c.Memory.SoulPath != "var/identity/SOUL.md" || c.Memory.UserPath != "var/identity/USER.md" || c.Memory.MemoryMDPath != "var/identity/MEMORY.md" {
+		t.Fatalf("défauts : %+v", c)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nhistory_path = \"D:/data/conv.json\"\nreflect_enabled = false\n")
+	c, _ = Load(root)
+	if c.HistoryPath != "D:/data/conv.json" || c.ReflectEnabled {
+		t.Fatalf("surcharge : %+v", c)
 	}
 }
 
@@ -62,6 +100,33 @@ func TestRemoteModelsDiscovered(t *testing.T) {
 	}
 	if faible.ID != "faible" || faible.Strong || faible.MaxTokens != 1000 || faible.APIKey != "clair" {
 		t.Fatalf("faible : %+v", faible)
+	}
+}
+
+func TestWebSearchAndMemoryKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, me := c.WebSearch, c.Memory
+	if ws.Backend != "auto" || ws.SearxngURL != "" || ws.MaxResults != 5 || ws.HTTPTimeout != 6 || ws.FetchPages ||
+		ws.MaxCharsPerPage != 4000 || ws.FetchMaxBytes != 5000000 || ws.FetchTotalTimeout != 60 {
+		t.Fatalf("[web_search] défauts : %+v", ws)
+	}
+	if me.Provider != "local" || me.DBPath != "var/memory/memory.db" || me.SoulPath != "var/identity/SOUL.md" ||
+		me.UserPath != "var/identity/USER.md" || me.MemoryMDPath != "var/identity/MEMORY.md" ||
+		!me.RecallSummarize || me.RecallSummarizeThreshold != 5 {
+		t.Fatalf("[memory] défauts : %+v", me)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[web_search]\nsearxng_url = \"http://127.0.0.1:8890\"\n"+
+		"fetch_pages = true\nfetch_max_bytes = 1000\nmax_results = 3\n[memory]\nrecall_summarize = false\ndb_path = \"m.db\"\n")
+	if c, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if c.WebSearch.SearxngURL != "http://127.0.0.1:8890" || !c.WebSearch.FetchPages || c.WebSearch.FetchMaxBytes != 1000 ||
+		c.WebSearch.MaxResults != 3 || c.WebSearch.HTTPTimeout != 6 || c.Memory.RecallSummarize || c.Memory.DBPath != "m.db" {
+		t.Fatalf("surcharge : %+v %+v", c.WebSearch, c.Memory)
 	}
 }
 

@@ -22,7 +22,69 @@ func newAgent(t *testing.T, fake *fakellm.Server) (*Agent, string) {
 		System:   "SYSTEM",
 		Tools:    tools.NewRegistry(tools.ListDir(root), tools.ReadFile(root, 40000)),
 		MaxIters: 500,
+		Limits:   DefaultLimits(),
 	}, root
+}
+
+// fakeTool est un outil de test sans schéma contraignant.
+func fakeTool(name string, run func(args map[string]any) (string, error)) tools.Spec {
+	return tools.Spec{Name: name, Description: name, Parameters: map[string]any{"type": "object", "properties": map[string]any{}}, Run: run}
+}
+
+// withTools remplace les outils de l'agent (list_dir et read_file réels en tête).
+func withTools(a *Agent, root string, specs ...tools.Spec) {
+	a.Tools = tools.NewRegistry(append([]tools.Spec{tools.ListDir(root), tools.ReadFile(root, 40000)}, specs...)...)
+}
+
+func call(id, name, args string) fakellm.Reply {
+	return fakellm.Reply{Calls: []fakellm.Call{{ID: id, Name: name, Args: []string{args}}}}
+}
+
+func text(s ...string) fakellm.Reply { return fakellm.Reply{Text: s} }
+
+// harness compte les événements harness d'un kind donné.
+func harness(events []Event, kind string) int {
+	n := 0
+	for _, e := range events {
+		if e.Type == "harness" && e.Fields["kind"] == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func lastText(events []Event) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == "text" {
+			return events[i].Fields["text"].(string)
+		}
+	}
+	return ""
+}
+
+// msgs rend les messages de la requête i (prompt système compris).
+func msgs(fake *fakellm.Server, i int) []map[string]any {
+	var out []map[string]any
+	for _, m := range fake.Requests()[i].Body["messages"].([]any) {
+		out = append(out, m.(map[string]any))
+	}
+	return out
+}
+
+// indexOf rend la position du premier événement qui satisfait f, -1 sinon.
+func indexOf(events []Event, f func(Event) bool) int {
+	for i, e := range events {
+		if f(e) {
+			return i
+		}
+	}
+	return -1
+}
+
+func synthetic(name string) func(Event) bool {
+	return func(e Event) bool {
+		return e.Type == "tool_result" && e.Fields["name"] == name && e.Fields["id"] == nil
+	}
 }
 
 func collect(events *[]Event) func(Event) {
@@ -182,5 +244,24 @@ func TestToolArgumentsCoercedFromRealJSON(t *testing.T) {
 	got := fake.Requests()[1].Body["messages"].([]any)[3].(map[string]any)["content"].(string)
 	if !strings.HasPrefix(got, " 3→l3\n 4→l4\n[affiché lignes 3") {
 		t.Fatalf("contenu : %q", got)
+	}
+}
+
+// WEB-14 : le message user part tel quel, contenu multimodal compris.
+func TestTurnMessageKeepsMultimodalContent(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"vu"}})
+	defer fake.Close()
+	a, _ := newAgent(t, fake)
+	msg := map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "text", "text": "regarde"},
+		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AAAA"}},
+	}}
+	if _, _, err := a.TurnMessage(context.Background(), nil, msg, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := fake.Requests()[0].Body["messages"].([]any)
+	parts, ok := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
+	if !ok || len(parts) != 2 || parts[1].(map[string]any)["type"] != "image_url" {
+		t.Fatalf("dernier message : %v", msgs[len(msgs)-1])
 	}
 }

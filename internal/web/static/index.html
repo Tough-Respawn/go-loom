@@ -5,15 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>go-loom</title>
 <link rel="stylesheet" href="/static/style.css">
+<script id="loom-init" type="application/json">{{INIT}}</script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header><span class="brand">go-loom</span><span id="usage" class="usage"></span></header>
-<main id="thread"></main>
-<form id="composer">
-  <textarea id="input" rows="3" aria-label="Message" autofocus
-    placeholder="Message (Entrée pour envoyer, Maj+Entrée pour aller à la ligne)"></textarea>
-  <button id="send" type="submit">Envoyer</button>
-</form>
+<aside id="sidebar">
+  <button id="new-session" type="button">Nouvelle session</button>
+  <ul id="sessions" aria-label="Sessions"></ul>
+</aside>
+<div id="main">
+  <header><span id="title" class="brand">go-loom</span><span id="usage" class="usage"></span></header>
+  <main id="thread"></main>
+  <form id="composer">
+    <textarea id="input" rows="3" aria-label="Message" autofocus
+      placeholder="Message (Entrée pour envoyer, Maj+Entrée pour aller à la ligne)"></textarea>
+    <button id="send" type="submit">Envoyer</button>
+  </form>
+</div>
 </body>
 </html>

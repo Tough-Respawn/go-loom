@@ -1,11 +1,16 @@
 'use strict';
-// Page minimale : POST /chat (FormData) puis lecture du flux SSE via fetch.
+// Page minimale : sessions (liste, création, ouverture, suppression), POST /chat
+// (FormData) puis lecture du flux SSE via fetch.
 // Tout contenu reçu passe par textContent / append(string), jamais innerHTML.
 const thread = document.getElementById('thread');
 const form = document.getElementById('composer');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
 const usage = document.getElementById('usage');
+const titleEl = document.getElementById('title');
+const list = document.getElementById('sessions');
+const init = JSON.parse(document.getElementById('loom-init').textContent || '{}');
+let current = init.active_session || '';
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -27,6 +32,12 @@ function setBusy(busy) {
   input.disabled = busy;
   send.disabled = busy;
   if (!busy) input.focus();
+}
+
+function post(url, fields) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields || {})) fd.append(k, v);
+  return fetch(url, { method: 'POST', body: fd });
 }
 
 // Gestionnaire d'événements d'un tour. Renvoie true quand le tour est fini.
@@ -93,6 +104,18 @@ function turn(box) {
         if (ev.out_full) t.card.append(el('pre', '', ev.out_full));
         break;
       }
+      case 'note':
+        box.append(el('div', 'note', ev.text || ''));
+        curKind = 'note';
+        break;
+      case 'notice':
+        box.append(el('div', 'notice', ev.text || ''));
+        curKind = 'notice';
+        break;
+      case 'session_title':
+        titleEl.textContent = ev.title || 'go-loom';
+        refresh();
+        break;
       case 'usage':
         usage.textContent = `Tokens : ${ev.total_tokens ?? 0} (entrée ${ev.prompt_tokens ?? 0}, `
           + `sortie ${ev.completion_tokens ?? 0}, cache ${ev.cached_tokens ?? 0})`;
@@ -109,16 +132,97 @@ function turn(box) {
   };
 }
 
+// Rejoue le journal d'affichage d'une session (GET /session/<id>/timeline).
+async function replay(id) {
+  thread.replaceChildren();
+  usage.textContent = '';
+  if (!id) return;
+  const res = await fetch(`/session/${id}/timeline`);
+  if (!res.ok) return;
+  let handle = null;
+  for (const { event, data } of (await res.json()).events) {
+    if (event === 'user') {
+      addMsg('user', data.content || '');
+      handle = null;
+      continue;
+    }
+    if (!handle) handle = turn(addMsg('assistant'));
+    handle({ type: event, ...data });
+  }
+}
+
+async function refresh() {
+  const res = await fetch('/sessions');
+  if (!res.ok) return;
+  const { sessions } = await res.json();
+  list.replaceChildren(...sessions.map((s) => {
+    const li = el('li', s.id === current ? 'current' : '');
+    const open = el('button', 'open', s.title || 'Session');
+    open.type = 'button';
+    open.title = s.workspace || '';
+    open.addEventListener('click', () => activate(s.id));
+    const del = el('button', 'delete', '×');
+    del.type = 'button';
+    del.setAttribute('aria-label', `Supprimer « ${s.title || 'Session'} »`);
+    del.addEventListener('click', () => remove(s.id, s.title));
+    li.append(open, del);
+    if (s.id === current) titleEl.textContent = s.title || 'go-loom';
+    return li;
+  }));
+}
+
+async function activate(id) {
+  const res = await post('/session/activate', { id });
+  if (!res.ok) return;
+  current = id;
+  await replay(id);
+  refresh();
+}
+
+async function remove(id, title) {
+  if (!confirm(`Supprimer la session « ${title || 'Session'} » ?`)) return;
+  const res = await post('/session/delete', { id });
+  if (!res.ok) {
+    addMsg('error', (await res.text()).trim() || `Erreur ${res.status}`);
+    return;
+  }
+  if (id === current) {
+    const { active } = await (await fetch('/sessions')).json();
+    current = active || '';
+    await replay(current);
+  }
+  refresh();
+}
+
+document.getElementById('new-session').addEventListener('click', async () => {
+  const res = await post('/session/new');
+  if (!res.ok) return;
+  current = (await res.json()).id;
+  titleEl.textContent = 'Nouvelle session';
+  await replay('');
+  refresh();
+  input.focus();
+});
+
 async function sendMessage(text) {
   addMsg('user', text);
   setBusy(true);
   try {
-    const fd = new FormData();
-    fd.append('message', text);
-    const res = await fetch('/chat', { method: 'POST', body: fd });
+    const fields = { message: text };
+    if (current) fields.session_id = current;
+    const res = await post('/chat', fields);
+    if (res.status === 202) {
+      addMsg('notice', (await res.text()).trim());
+      return;
+    }
     if (!res.ok) {
       const body = (await res.text()).trim();
-      addMsg('error', body || (res.status === 429 ? 'Session occupée' : `Erreur ${res.status}`));
+      addMsg('error', body || `Erreur ${res.status}`);
+      return;
+    }
+    if (!(res.headers.get('Content-Type') || '').startsWith('text/event-stream')) {
+      const data = await res.json();
+      addMsg('notice', data.message || data.ui_action || JSON.stringify(data));
       return;
     }
     const handle = turn(addMsg('assistant'));
@@ -141,6 +245,11 @@ async function sendMessage(text) {
     addMsg('error', 'Erreur : ' + e.message);
   } finally {
     setBusy(false);
+    if (!current) {
+      const { active } = await (await fetch('/sessions')).json();
+      current = active || '';
+    }
+    refresh();
   }
 }
 
@@ -158,3 +267,6 @@ form.addEventListener('submit', (e) => {
   input.value = '';
   sendMessage(text);
 });
+
+replay(current);
+refresh();

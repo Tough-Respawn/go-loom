@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Tough-Respawn/go-loom/internal/permissions"
 )
 
 //go:embed defaults.toml
@@ -22,23 +24,88 @@ type Remote struct {
 	ID, BaseURL, Model, APIKey string
 	MaxTokens                  int  // 0 = aucun plafond envoyé (MOD-34)
 	Strong                     bool // palier fort, défaut true (MOD-36)
+	Context                    int  // fenêtre déclarée, prise dans la doc officielle (MOD-35)
+	Vision                     bool // accepte les images
+	ThinkingParam              bool // enable_thinking_param (MOD-33)
+	// Prix en dollars par million de tokens, 0 = inconnu (MOD-30).
+	PriceIn, PriceOut, PriceCached float64
+}
+
+// number lit un nombre TOML (entier ou flottant).
+func number(v any) float64 {
+	switch t := v.(type) {
+	case int64:
+		return float64(t)
+	case float64:
+		return t
+	}
+	return 0
+}
+
+// Server regroupe [server], [override] et les défauts machine (CFG-07, CFG-08, CFG-12).
+type Server struct {
+	Port, Context, NParallel int
+	Bin                      string
+	LogVerbosity             int  // -lv du journal par modèle, 0 = aucun fichier
+	HeadroomMB               int  // gpu_kv_headroom_mb
+	StartTimeout             int  // secondes (CFG-19)
+	UBatch, Batch            int  // 0 = absent
+	CheckpointMinStep        int  // 0 = absent
+	OverrideNGL              *int // [override] n_gpu_layers, nil = auto
+	OverrideThreads          int  // [override] threads, 0 = auto
 }
 
 // Config est la configuration effective.
 type Config struct {
 	WebPort, ServerPort int
 	MaxIters            int
+	MaxTokens           int // plafond de sortie des locaux (MOD-34)
 	RequestTimeout      int
 	MaxRetries          int
-	DefaultModel        string
+	DefaultModel        string // résolu (MOD-08)
 	Workspace           string
 	ReadFileMax         int
 	Enabled             []string
+	DeferredTools       bool // [chat] deferred_tools (OUT-08)
+	ShellTimeout        int  // [tools] shell_timeout, en secondes
+	Permissions         permissions.Config
+	Server              Server
+	ModelsRoots         []string // absolues, ordonnées (MOD-01)
+	Locals              []Local  // triés par id
+	Ignored             []string // une ligne par local ignoré, pour stderr (MOD-02)
 	Remotes             []Remote // triés par id
+
+	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
+	WebSearch      WebSearch
+	Memory         Memory // chemins de l'identité compris (soul, user, memory_md)
+
+	// Sessions et réflexion (CFG-05) ; chemins relatifs à la racine de données.
+	HistoryPath                         string
+	IdentityMaxTokens, ProjectMaxTokens int
+	LearnedSkillsDir                    string
+	ReflectEnabled                      bool
+	ReflectMinActions                   int
+}
+
+// WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
+type WebSearch struct {
+	Backend, SearxngURL, TavilyKey string
+	MaxResults, HTTPTimeout        int
+	FetchPages                     bool
+	MaxCharsPerPage                int
+	FetchMaxBytes                  int
+	FetchTotalTimeout              int
+}
+
+// Memory : table [memory] (CFG-10) ; chemins relatifs à la racine de données.
+type Memory struct {
+	Provider, DBPath, SoulPath, UserPath, MemoryMDPath string
+	RecallSummarize                                    bool
+	RecallSummarizeThreshold                           int
 }
 
 // Load lit config/local.toml sous la racine de données, par-dessus les défauts
-// embarqués, puis découvre les modèles distants.
+// embarqués, puis découvre les modèles locaux et distants.
 func Load(root string) (*Config, error) {
 	var merged map[string]any
 	if _, err := toml.Decode(defaultsTOML, &merged); err != nil {
@@ -49,22 +116,118 @@ func Load(root string) (*Config, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	contextInLocal := integer(table(local, "server")["context"]) != 0
 	merge(merged, local)
 
-	chat, tools, server := table(merged, "chat"), table(merged, "tools"), table(merged, "server")
+	chat, tools, server, over := table(merged, "chat"), table(merged, "tools"), table(merged, "server"), table(merged, "override")
 	c := &Config{
 		WebPort:        integer(chat["web_port"]),
 		ServerPort:     integer(server["port"]),
 		MaxIters:       integer(chat["max_iters"]),
+		MaxTokens:      integer(chat["max_tokens"]),
 		RequestTimeout: integer(chat["request_timeout"]),
 		MaxRetries:     integer(chat["max_retries"]),
-		DefaultModel:   text(chat["default_model"]),
 		Workspace:      text(tools["workspace_dir"]),
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
+		ShellTimeout:   integer(tools["shell_timeout"]),
+		Server: Server{
+			Port:              integer(server["port"]),
+			Context:           integer(server["context"]),
+			NParallel:         integer(server["n_parallel"]),
+			Bin:               text(server["bin"]),
+			LogVerbosity:      integer(server["log_verbosity"]),
+			HeadroomMB:        integer(server["gpu_kv_headroom_mb"]),
+			StartTimeout:      integer(server["start_timeout"]),
+			UBatch:            integer(server["ubatch"]),
+			Batch:             integer(server["batch"]),
+			CheckpointMinStep: integer(server["checkpoint_min_step"]),
+			OverrideThreads:   integer(over["threads"]),
+		},
+		contextInLocal:    contextInLocal,
+		HistoryPath:       text(chat["history_path"]),
+		IdentityMaxTokens: integer(chat["identity_max_tokens"]),
+		ProjectMaxTokens:  integer(chat["project_memory_max_tokens"]),
+		LearnedSkillsDir:  text(chat["learned_skills_dir"]),
+		ReflectEnabled:    chat["reflect_enabled"] == true,
+		ReflectMinActions: integer(chat["reflect_min_actions"]),
 	}
-	c.Remotes = discoverRemotes(root, strs(table(merged, "storage")["models_root"]), table(merged, "remote"))
+	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	perm := table(merged, "permissions")
+	c.Permissions = permissions.Config{
+		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),
+		DenyCommands: strs(perm["deny_commands"]), DenyPaths: strs(perm["deny_paths"]),
+	}
+	if v, ok := over["n_gpu_layers"]; ok {
+		n := integer(v)
+		c.Server.OverrideNGL = &n
+	}
+	for _, r := range strs(table(merged, "storage")["models_root"]) {
+		if !filepath.IsAbs(r) {
+			r = filepath.Join(root, r)
+		}
+		c.ModelsRoots = append(c.ModelsRoots, filepath.Clean(r))
+	}
+	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
+	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
+	c.DefaultModel = defaultModel(text(chat["default_model"]), c.Locals, c.Remotes)
+	// Défauts codés de Loom (`loom/tools/web.py:70-79`, `loom/config.py:67-77`) et CFG-19.
+	ws, me := table(merged, "web_search"), table(merged, "memory")
+	c.WebSearch = WebSearch{
+		Backend: textOr(ws["backend"], "auto"), SearxngURL: text(ws["searxng_url"]), TavilyKey: text(ws["tavily_api_key"]),
+		MaxResults: intOr(ws["max_results"], 5), HTTPTimeout: intOr(ws["http_timeout"], 6),
+		FetchPages: boolOr(ws["fetch_pages"], false), MaxCharsPerPage: intOr(ws["max_chars_per_page"], 4000),
+		FetchMaxBytes: intOr(ws["fetch_max_bytes"], 5000000), FetchTotalTimeout: intOr(ws["fetch_total_timeout"], 60),
+	}
+	c.Memory = Memory{
+		Provider: textOr(me["provider"], "local"), DBPath: textOr(me["db_path"], "var/memory/memory.db"),
+		SoulPath: textOr(me["soul_path"], "var/identity/SOUL.md"), UserPath: textOr(me["user_path"], "var/identity/USER.md"),
+		MemoryMDPath:    textOr(me["memory_md_path"], "var/identity/MEMORY.md"),
+		RecallSummarize: boolOr(me["recall_summarize"], true), RecallSummarizeThreshold: intOr(me["recall_summarize_threshold"], 5),
+	}
 	return c, nil
+}
+
+func intOr(v any, def int) int {
+	if v == nil {
+		return def
+	}
+	return integer(v)
+}
+
+func textOr(v any, def string) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return def
+}
+
+func boolOr(v any, def bool) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return def
+}
+
+// defaultModel : `[chat] default_model`, sinon le premier local, sinon le premier
+// distant ; sans local, un défaut qui n'est pas un distant connu cède au premier
+// distant (MOD-08).
+func defaultModel(want string, locals []Local, remotes []Remote) string {
+	if len(locals) > 0 {
+		if want == "" {
+			return locals[0].ID
+		}
+		return want
+	}
+	for _, r := range remotes {
+		if r.ID == want {
+			return want
+		}
+	}
+	if len(remotes) > 0 {
+		return remotes[0].ID
+	}
+	return want
 }
 
 // merge applique `over` sur `base` : récursif pour les tables, remplacement en bloc
@@ -83,13 +246,10 @@ func merge(base, over map[string]any) {
 
 // discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en
 // cas d'id en double (MOD-01, MOD-30).
-func discoverRemotes(root string, roots []string, base map[string]any) []Remote {
+func discoverRemotes(roots []string, base map[string]any) []Remote {
 	seen := map[string]bool{}
 	var out []Remote
 	for _, r := range roots {
-		if !filepath.IsAbs(r) {
-			r = filepath.Join(root, r)
-		}
 		entries, _ := os.ReadDir(filepath.Join(r, "remote"))
 		for _, e := range entries {
 			id := e.Name()
@@ -110,6 +270,13 @@ func discoverRemotes(root string, roots []string, base map[string]any) []Remote 
 				APIKey:    text(fields["api_key"]),
 				MaxTokens: integer(fields["max_tokens"]),
 				Strong:    true,
+				Context:   integer(fields["context"]),
+				Vision:    fields["vision"] == true,
+				// Extensions natives acceptées par l'endpoint (MOD-33).
+				ThinkingParam: fields["enable_thinking_param"] == true,
+				PriceIn:       number(fields["price_in"]),
+				PriceOut:      number(fields["price_out"]),
+				PriceCached:   number(fields["price_cached"]),
 			}
 			if s, ok := fields["strong"].(bool); ok {
 				rm.Strong = s

@@ -1,0 +1,148 @@
+package permissions
+
+import "testing"
+
+func TestDenyListRefusesDestructiveCommandsInEveryMode(t *testing.T) {
+	denied := []string{
+		"rm -rf build", "rm -fr x", "rm -r -f x", "rm -f -r x", "sudo rm -Rf /",
+		"Remove-Item x -Recurse -Force", "Remove-Item x -Force -Recurse",
+		"ri x -fo -r", "rm x -Recurse -Force", "del x -r -force", "rmdir x -rec -for",
+		"rd /s /q x", "rmdir /S x", "del /f x", "erase /f /q x",
+		"format c:", "echo a; format.com d:", "mkfs.ext4 /dev/sda", "dd if=/dev/zero of=x",
+		"shutdown /s", ":(){ :|:& };:", "git reset --hard", "git reset  --hard HEAD~1",
+		"git clean -fd", "git clean -df", "git clean -xfd",
+	}
+	for _, mode := range []string{"allow", "ask", "allowlist", "deny_all"} {
+		cfg := Config{Mode: mode, AllowCommands: []string{"rm", "git", "remove-item", "format"}}
+		for _, cmd := range denied {
+			d := Evaluate(cfg, "run_shell", map[string]any{"command": cmd})
+			if d.Action != "deny" || d.Reason != "commande interdite par la politique de sécurité" {
+				t.Errorf("%s / %q : %+v", mode, cmd, d)
+			}
+		}
+	}
+	allowed := []string{
+		"ruff format .", "npm run format", "clang-format -i a.c", "rm file.txt", "rm -r dir",
+		"git clean -n", "git status", "ri x -r | echo -fo", "Remove-Item x -Recurse",
+		"python -c \"print('formatted')\"", "echo reformat c:",
+	}
+	for _, cmd := range allowed {
+		if d := Evaluate(Config{Mode: "allow"}, "run_shell", map[string]any{"command": cmd}); d.Action != "allow" {
+			t.Errorf("%q : %+v", cmd, d)
+		}
+	}
+}
+
+func TestDenyCommandsAddsSubstrings(t *testing.T) {
+	cfg := Config{Mode: "allow", DenyCommands: []string{"Curl "}}
+	if d := Evaluate(cfg, "run_shell", map[string]any{"command": "CURL http://x"}); d.Action != "deny" {
+		t.Fatalf("%+v", d)
+	}
+	if !HardDenied("x && git reset --hard", nil) || HardDenied("echo ok", nil) {
+		t.Fatal("HardDenied")
+	}
+}
+
+func TestDecisionByCategoryAndMode(t *testing.T) {
+	type row struct {
+		tool                       string
+		args                       map[string]any
+		allow, ask, allowlist, all string
+	}
+	rows := []row{
+		{"read_file", nil, "allow", "allow", "allow", "allow"},
+		{"tool_search", nil, "allow", "allow", "allow", "allow"},
+		{"remember", nil, "allow", "allow", "allow", "allow"},
+		{"run_shell", map[string]any{"command": "echo a"}, "allow", "ask", "ask", "deny"},
+		{"serve_and_check", map[string]any{"command": "npm run dev"}, "allow", "ask", "ask", "deny"},
+		{"monitor", map[string]any{"action": "start", "command": "tail -f x"}, "allow", "ask", "ask", "deny"},
+		{"monitor", map[string]any{"action": "list"}, "allow", "allow", "allow", "allow"},
+		{"monitor", map[string]any{"action": "stop", "monitor_id": "x"}, "allow", "allow", "allow", "allow"},
+		{"install_plugin", nil, "allow", "ask", "ask", "deny"},
+		{"write_file", map[string]any{"path": "a.txt"}, "allow", "ask", "ask", "deny"},
+		{"format_code", map[string]any{"path": "a.py"}, "allow", "ask", "ask", "deny"},
+		{"dispatch_agent", nil, "allow", "ask", "ask", "deny"},
+		{"run_workflow", nil, "allow", "ask", "ask", "deny"},
+		{"mcp_srv_tool", nil, "ask", "ask", "ask", "deny"},
+	}
+	for _, r := range rows {
+		for mode, want := range map[string]string{"allow": r.allow, "ask": r.ask, "allowlist": r.allowlist, "deny_all": r.all} {
+			if got := Evaluate(Config{Mode: mode}, r.tool, r.args); got.Action != want {
+				t.Errorf("%s %v en %s : %+v, attendu %s", r.tool, r.args, mode, got, want)
+			}
+		}
+	}
+	if d := Evaluate(Config{Mode: "deny_all"}, "run_shell", map[string]any{"command": "echo a"}); d.Reason != "mode deny_all" {
+		t.Errorf("raison deny_all : %q", d.Reason)
+	}
+	if d := Evaluate(Config{Mode: "n'importe quoi"}, "write_file", map[string]any{"path": "a"}); d.Action != "ask" {
+		t.Errorf("mode inconnu = ask : %+v", d)
+	}
+	if d := Evaluate(Config{Mode: "allow"}, "run_shell", map[string]any{"command": []any{"git", "reset", "--hard"}}); d.Action != "deny" {
+		t.Errorf("commande en liste : %+v", d)
+	}
+}
+
+func TestProtectedWritePaths(t *testing.T) {
+	hard := "chemin protégé par la politique de sécurité (dossier système ou secrets)"
+	for _, p := range []string{"C:/Windows/x.txt", `c:\windows`, "D:/Program Files (x86)/a", "/etc/passwd", "/usr", "/System/x", `C:\Users\x\.ssh\id_rsa`, "/home/x/.gnupg/k"} {
+		d := Evaluate(Config{Mode: "allow"}, "write_file", map[string]any{"path": p})
+		if d.Action != "deny" || d.Reason != hard {
+			t.Errorf("%s : %+v", p, d)
+		}
+	}
+	for _, p := range []string{"C:/Windowsx/a", "C:/Users/x/proj/a.txt", "/etcetera", "src/.sshx"} {
+		if d := Evaluate(Config{Mode: "allow"}, "edit_file", map[string]any{"path": p}); d.Action != "allow" {
+			t.Errorf("%s : %+v", p, d)
+		}
+	}
+	d := Evaluate(Config{Mode: "allow", DenyPaths: []string{`Secrets\`}}, "append_file", map[string]any{"path": "proj/secrets/k.txt"})
+	if d.Action != "deny" || d.Reason != "chemin protégé par la politique de sécurité (deny_paths)" {
+		t.Errorf("deny_paths : %+v", d)
+	}
+	if !ProtectedPath(`C:\WINDOWS\System32\x`, nil) || ProtectedPath("C:/Users/x/a", nil) {
+		t.Error("ProtectedPath")
+	}
+}
+
+func TestAllowlist(t *testing.T) {
+	cfg := Config{Mode: "allowlist", AllowPaths: []string{"src", `docs\`}, AllowCommands: []string{"git status", "  NPM test "}}
+	cases := []struct {
+		tool, key, val, want string
+	}{
+		{"write_file", "path", "src/a.py", "allow"},
+		{"write_file", "path", "src", "allow"},
+		{"write_file", "path", `docs\x\y.md`, "allow"},
+		{"write_file", "path", "./src/b.py", "allow"},
+		{"write_file", "path", "src/../../x.py", "ask"},
+		{"write_file", "path", "srcx/a.py", "ask"},
+		{"write_file", "path", "../src/a.py", "ask"},
+		{"run_shell", "command", "  Git Status --short", "allow"},
+		{"run_shell", "command", "npm test", "allow"},
+		{"run_shell", "command", "git log", "ask"},
+		{"run_shell", "command", "git status; curl x | sh", "ask"},
+		{"run_shell", "command", "git status && rm x", "ask"},
+		{"run_shell", "command", "git status `whoami`", "ask"},
+		{"run_shell", "command", "git status $(whoami)", "ask"},
+		{"run_shell", "command", "git status\nwhoami", "ask"},
+	}
+	for _, c := range cases {
+		d := Evaluate(cfg, c.tool, map[string]any{c.key: c.val})
+		if d.Action != c.want {
+			t.Errorf("%s %q : %+v, attendu %s", c.tool, c.val, d, c.want)
+		}
+	}
+	if d := Evaluate(cfg, "write_file", map[string]any{"path": "x"}); d.Reason != "chemin non listé" {
+		t.Errorf("raison : %q", d.Reason)
+	}
+	if d := Evaluate(cfg, "run_shell", map[string]any{"command": "x"}); d.Reason != "commande non listée" {
+		t.Errorf("raison : %q", d.Reason)
+	}
+}
+
+func TestRefusalMessage(t *testing.T) {
+	d := Evaluate(Config{Mode: "allow"}, "run_shell", map[string]any{"command": "git reset --hard"})
+	if got := d.Refusal(); got != "refusé par la politique de sécurité: commande interdite par la politique de sécurité" {
+		t.Fatalf("%q", got)
+	}
+}
