@@ -26,7 +26,8 @@ var imageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif"
 var docExt = map[string]bool{".pdf": true, ".xlsx": true, ".xlsm": true, ".docx": true}
 
 // resolvePath applique OUT-07 : absolu tel quel, relatif sous le dossier de travail,
-// sans confinement (la protection est la deny-list, pas un périmètre).
+// sans confinement. La protection prévue est la deny-list (SEC-07, SEC-08), pas un
+// périmètre ; elle arrive avec les outils d'écriture et le shell.
 func resolvePath(root, rel string) (string, error) {
 	rel = strings.TrimSpace(rel)
 	if len(rel) >= 2 && rel[0] == rel[len(rel)-1] && (rel[0] == '\'' || rel[0] == '"') {

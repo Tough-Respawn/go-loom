@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -57,8 +58,13 @@ func New(o Options) http.Handler {
 	return s
 }
 
-// ServeHTTP applique la garde CSRF à tout POST avant la route (WEB-05).
+// ServeHTTP refuse un hôte qui n'est pas la boucle locale (WEB-60), puis applique la
+// garde CSRF à tout POST avant la route (WEB-05).
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !loopbackHost(r.Host) {
+		plain(w, http.StatusForbidden, "hôte refusé")
+		return
+	}
 	if site := r.Header.Get("Sec-Fetch-Site"); r.Method == http.MethodPost && (site == "cross-site" || site == "same-site") {
 		plain(w, http.StatusForbidden, "requête cross-origin refusée (CSRF)")
 		return
@@ -179,6 +185,17 @@ func encode(v any) []byte {
 		panic(err) // champs d'événement : toujours sérialisables
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+}
+
+// loopbackHost dit si l'en-tête Host désigne la boucle locale. Un domaine tiers résolu
+// vers 127.0.0.1 (DNS rebinding) garde son nom dans Host et passe la garde CSRF, car
+// ses requêtes sont « same-origin » pour le navigateur.
+func loopbackHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 func plain(w http.ResponseWriter, code int, msg string) {

@@ -49,9 +49,39 @@ func chatReq(form url.Values) *http.Request {
 }
 
 func serve(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
+	if req.Host == "example.com" { // hôte par défaut de httptest : un navigateur local
+		req.Host = "127.0.0.1:8000"
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+// Protection contre le DNS rebinding : un domaine tiers résolu vers 127.0.0.1 garde
+// son nom dans Host, et ses requêtes sont « same-origin » pour le navigateur.
+func TestRejectsForeignHost(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	h := New(testOptions(t, fake))
+	for _, host := range []string{"evil.example:8000", "evil.example", "192.168.1.10:8000"} {
+		get := httptest.NewRequest(http.MethodGet, "/", nil)
+		get.Host = host
+		wantText(t, serve(h, get), 403, "hôte refusé")
+		post := chatReq(msg("lis ~/.ssh/id_rsa"))
+		post.Host = host
+		post.Header.Set("Sec-Fetch-Site", "same-origin")
+		wantText(t, serve(h, post), 403, "hôte refusé")
+	}
+	for _, host := range []string{"127.0.0.1:8000", "localhost:8000", "[::1]:8000", "localhost"} {
+		get := httptest.NewRequest(http.MethodGet, "/", nil)
+		get.Host = host
+		if rec := serve(h, get); rec.Code != 200 {
+			t.Errorf("%s : %d", host, rec.Code)
+		}
+	}
+	if len(fake.Requests()) != 0 {
+		t.Fatalf("le modèle a été appelé %d fois", len(fake.Requests()))
+	}
 }
 
 func wantText(t *testing.T, rec *httptest.ResponseRecorder, code int, body string) {
