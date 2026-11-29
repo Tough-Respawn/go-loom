@@ -155,9 +155,17 @@ func New(o Options) http.Handler {
 	return s
 }
 
-// ServeHTTP refuse un hôte qui n'est pas la boucle locale (WEB-60), puis applique la
+// pageCSP interdit au navigateur tout chargement hors de Loom : une image Markdown
+// écrite par le modèle ne peut plus exfiltrer (WEB-06). Inline et eval restent permis.
+const pageCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; " +
+	"frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'"
+
+// ServeHTTP pose la CSP de page, qu'une route plus stricte remplace par Set (WEB-06,
+// WEB-08), refuse un hôte qui n'est pas la boucle locale (WEB-60), puis applique la
 // garde CSRF à tout POST avant la route (WEB-05).
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", pageCSP)
 	if !loopbackHost(r.Host) {
 		plain(w, http.StatusForbidden, "hôte refusé")
 		return

@@ -56,7 +56,7 @@ exécution réelle :
   sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
 
 Pas encore porté : console de configuration (`/config/effective`, WEB-56), sélecteur de
-dossier natif (WEB-58), en-tête CSP (WEB-06), todos et notes persistés dans la session
+dossier natif (WEB-58), todos et notes persistés dans la session
 (MEM-06), fenêtre des distants lue chez le fournisseur (MOD-35). `web_search` a besoin de
 SearXNG (Docker) : le repli DuckDuckGo est bloqué par son anti-robot. La spec de
 comportement, qui définit la parité avec Loom, est dans [docs/spec/](docs/spec/README.md).
