@@ -86,7 +86,7 @@ function Wizard() {
       <input class="grow" type=${snap.secret ? 'password' : 'text'} placeholder="Ta réponse" value=${answer} disabled=${busy} autocomplete="off"
         onInput=${(e) => setAnswer(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && answer.trim() && reply(answer.trim())} />
       <button type="button" class="btn" disabled=${busy || !answer.trim()} onClick=${() => reply(answer.trim())}>Continuer</button>
-      <button type="button" class="btn ghost" disabled=${w.pending} onClick=${cancel}>${w.kind === 'add' ? 'Annuler l\'ajout' : 'Annuler'}</button></div>`
+      <button type="button" class="btn ghost" disabled=${busy} onClick=${cancel}>${w.kind === 'add' ? 'Annuler l\'ajout' : 'Annuler'}</button></div>`
       : html`<button type="button" class="btn ghost" onClick=${() => { S.wizard = null; emit(); }}>Fermer</button>`}
   </div>`;
 }

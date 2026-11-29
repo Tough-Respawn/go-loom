@@ -1,5 +1,6 @@
 // Package calltrace porte le rôle d'un appel modèle (turn, prime, keepwarm, title,
-// reflect...) et la copie des requêtes pour les rejouer hors de go-loom (CTX-31,
+// reflect...), sa trace dans le journal de session avec la divergence de préfixe
+// (CTX-30) et la copie des requêtes pour les rejouer hors de go-loom (CTX-31,
 // `loom/agent/calltrace.py:122`).
 package calltrace
 

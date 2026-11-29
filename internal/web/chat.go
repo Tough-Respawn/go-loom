@@ -271,7 +271,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	if needsTitle {
 		write(agent.Event{Type: "session_title", Fields: map[string]any{"id": l.id, "title": provisional}})
 	}
-	ctx := session.WithPrivate(r.Context(), private)
+	ctx := s.traced(session.WithPrivate(r.Context(), private), l.id) // rôle par défaut : turn
 	if s.o.StayAwake != nil {
 		defer s.o.StayAwake()() // pas de veille par inactivité pendant le tour (MOD-47)
 	}

@@ -104,7 +104,8 @@ func run() error {
 	var servers []mcp.Server
 	for _, s := range cfg.MCPServers {
 		servers = append(servers, mcp.Server{Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env,
-			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted})
+			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted,
+			Transport: s.Transport, URL: s.URL, Headers: s.Headers}) // http : signalé indisponible (CFG-11)
 	}
 	hub := &mcp.Hub{Servers: servers, Log: os.Stderr}
 	defer hub.Close()
@@ -369,9 +370,10 @@ func run() error {
 		}
 		return out
 	}
+	// OUT-48 : exclus de tout ouvrier ; les outils de session, seulement sans session.
 	workerExcluded := map[string]bool{"dispatch_agent": true, "run_workflow": true, "manage_todos": true, "list_plugins": true,
-		"add_marketplace": true, "install_plugin": true, "monitor": true, "write_note": true, "read_note": true,
-		"recall": true, "remember": true, "use_skill": true}
+		"add_marketplace": true, "install_plugin": true, "monitor": true}
+	sessionOnly := map[string]bool{"write_note": true, "read_note": true, "recall": true, "remember": true, "use_skill": true}
 	runnerFor := func(env web.ToolEnv) *delegate.Runner {
 		cur := current.Load()
 		return &delegate.Runner{Models: tiers(), Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
@@ -382,11 +384,13 @@ func run() error {
 				cut := privateCut(env)
 				for _, name := range env.Active {
 					switch {
-					case workerExcluded[name] || cut[name] != "":
+					case workerExcluded[name] || cut[name] != "" || env.SessionID == "" && sessionOnly[name]:
 					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
 						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
 					case makers[name] != nil:
 						specs = append(specs, makers[name](env))
+					case work[name] != nil && env.Work != nil: // notes de la session, sous son verrou (MEM-06)
+						specs = append(specs, work[name](env.Work))
 					}
 				}
 				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi

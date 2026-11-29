@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Tough-Respawn/go-loom/internal/calltrace"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 )
 
@@ -287,7 +288,7 @@ func (t *turn) summarize(old []map[string]any) string {
 		return ""
 	}
 	// ponytail: pas d'id_slot annexe (CTX-20) tant que les slots ne sont pas portés.
-	out, err := t.a.Client.Complete(t.ctx, llm.Request{Model: t.a.Model, MaxTokens: 700, Messages: []map[string]any{
+	out, err := t.a.Client.Complete(calltrace.WithPurpose(t.ctx, "summary"), llm.Request{Model: t.a.Model, MaxTokens: 700, Messages: []map[string]any{
 		{"role": "system", "content": summarySystem}, {"role": "user", "content": body}}}, 0.2)
 	if err != nil {
 		return ""

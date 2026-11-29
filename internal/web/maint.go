@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/calltrace"
 	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/prompt"
@@ -30,7 +31,7 @@ func (s *server) afterTurn(l *live, m Model, private bool, msgs []map[string]any
 	if !doReflect && !doTitle {
 		return
 	}
-	base := session.WithPrivate(context.Background(), private)
+	base := s.traced(session.WithPrivate(context.Background(), private), l.id)
 	if m.Local {
 		if !doReflect && m.Slots < 2 {
 			return // un seul slot : le titre évincerait le cache du fil, le provisoire reste
@@ -69,7 +70,7 @@ func (s *server) afterTurn(l *live, m Model, private bool, msgs []map[string]any
 
 // retitle pose le titre inféré si personne n'a changé le provisoire entre-temps.
 func (s *server) retitle(ctx context.Context, l *live, m Model, message, provisional string) {
-	title := s.inferTitle(ctx, m, message)
+	title := s.inferTitle(s.traced(ctx, l.id), m, message)
 	if title == "" || title == provisional {
 		return
 	}
@@ -137,6 +138,7 @@ func (s *server) inferTitle(ctx context.Context, m Model, message string) string
 	if thinks {
 		attempts = nil
 	}
+	ctx = calltrace.WithDefault(ctx, "title")
 	once := func(extra map[string]any, maxTokens int) (string, bool, error) {
 		res, err := s.call(ctx, m, timeout, llm.Request{Messages: msgs, MaxTokens: maxTokens, Extra: annex(m, extra)})
 		if err != nil {
@@ -280,7 +282,7 @@ func (s *server) reflect(ctx context.Context, m Model, msgs []map[string]any, ac
 	if m.Local {
 		extra["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
-	res, err := s.call(ctx, m, 600*time.Second, llm.Request{MaxTokens: 800, Extra: annex(m, extra),
+	res, err := s.call(calltrace.WithDefault(ctx, "reflect"), m, 600*time.Second, llm.Request{MaxTokens: 800, Extra: annex(m, extra),
 		Messages: []map[string]any{{"role": "system", "content": s.o.ReflectPrompt}, {"role": "user", "content": user}}})
 	if err != nil {
 		s.logf("[reflect] erreur ignorée : %v", err)
