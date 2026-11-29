@@ -22,6 +22,11 @@ func TestSubagentPrompt(t *testing.T) {
 		!strings.Contains(s, "# TRUST BOUNDARY") {
 		t.Fatalf("prompt sous-agent : %.80q", s)
 	}
+	// OUT-48 : exclusions exactes ; les notes sont celles de la session parente.
+	if !strings.Contains(s, "EXCEPT dispatch_agent and run_workflow") || !strings.Contains(s, "never replace=true") ||
+		strings.Contains(s, "(manage_todos, write_note, read_note)") {
+		t.Fatalf("exclusions du prompt sous-agent : %s", s)
+	}
 }
 
 // CTX-14 : prompt local ou fort.
