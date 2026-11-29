@@ -58,11 +58,22 @@ func run() error {
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
 	defer mgr.Stop()
 	awake := runtime.NewStayAwake()
+	// Monitors et serveurs de serve_and_check : tués à l'arrêt de go-loom (OUT-31, OUT-35).
+	history := cfg.HistoryPath
+	if !filepath.IsAbs(history) {
+		history = filepath.Join(root, history)
+	}
+	monitors := tools.NewMonitorHub(filepath.Join(filepath.Dir(history), "logs", "monitors"))
+	servers := tools.NewServers()
+	defer monitors.StopAll()
+	defer servers.StopAll()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sig
 		mgr.Stop()
+		monitors.StopAll()
+		servers.StopAll()
 		os.Exit(0)
 	}()
 
@@ -126,9 +137,15 @@ func run() error {
 	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
 
 	// Outils construits par session, liés à son dossier de travail (WEB-31).
-	// ponytail: read_image absent tant que la session ne connaît pas la vision du modèle
-	// (tools.ReadImage + Registry.MarkUnavailable(VisionUnavailable), OUT-20).
+	browserOpts := func(env web.ToolEnv) tools.BrowserOptions { return tools.BrowserOptions{Offline: env.Private} }
 	makers := map[string]func(web.ToolEnv) tools.Spec{
+		// read_image : modèle vision seulement, sinon retiré du préfixe (OUT-20, voir newTools).
+		"read_image": func(env web.ToolEnv) tools.Spec { return tools.ReadImage(env.Workspace, 10<<20) },
+		"monitor":    func(env web.ToolEnv) tools.Spec { return monitors.Tool(env.SessionID, env.Workspace, env.Private) },
+		"check_page": func(env web.ToolEnv) tools.Spec { return tools.CheckPage(env.Workspace, browserOpts(env)) },
+		"serve_and_check": func(env web.ToolEnv) tools.Spec {
+			return tools.ServeAndCheck(env.Workspace, servers, browserOpts(env))
+		},
 		"find_files":       func(env web.ToolEnv) tools.Spec { return tools.FindFiles(env.Workspace) },
 		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace) },
 		"list_dir":         func(env web.ToolEnv) tools.Spec { return tools.ListDir(env.Workspace) },
@@ -182,8 +199,13 @@ func run() error {
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
 		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
+		blind := false
 		for _, name := range env.Active {
 			if env.Private && egress[name] {
+				continue
+			}
+			if name == "read_image" && !env.Vision {
+				blind = true
 				continue
 			}
 			if mk := makers[name]; mk != nil {
@@ -192,7 +214,11 @@ func run() error {
 				specs = append(specs, wk(w))
 			}
 		}
-		return tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
+		reg := tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
+		if blind {
+			reg.MarkUnavailable("read_image", tools.VisionUnavailable)
+		}
+		return reg
 	}
 
 	handler := web.New(web.Options{
@@ -207,6 +233,7 @@ func run() error {
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 		SystemBlock:      tools.SystemBlock(),
+		StopMonitors:     func(id string) { monitors.StopSession(id) },
 		Ensure:           mgr.Ensure,
 		Permission: func(name string, args map[string]any) agent.Decision {
 			d := permissions.Evaluate(cfg.Permissions, name, args)

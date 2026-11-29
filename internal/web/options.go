@@ -36,6 +36,7 @@ type ToolEnv struct {
 	Scratch   string   // bac à sable de la session
 	Active    []string // outils actifs de la session, dans l'ordre d'annonce
 	Private   bool     // session privée : outils sortants retirés (SEC-21 à SEC-24)
+	Vision    bool     // le modèle du tour voit les images : read_image armé (OUT-20)
 }
 
 // Options configure le serveur.

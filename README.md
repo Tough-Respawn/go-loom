@@ -30,8 +30,14 @@ modèle distant glm-5.2, navigateur) :
 - **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
   garde CSRF, deny-list, anti-SSRF, frontière de confiance.
 
+Vague 3, outils navigateur (vérifiés par les tests, sur Chrome et sur de vrais serveurs
+locaux, et par le binaire piloté par le faux modèle ; pas encore avec un vrai modèle) :
+`check_page` (rendu et scénario `steps`, avec le Chrome, Chromium ou Edge installé),
+`serve_and_check`, `monitor` et `read_image` armé selon la vision du modèle. Les événements
+de `monitor` n'entrent pas encore dans le fil : la boucle doit encore les tirer.
+
 En cours (vague 3) : interface complète, installation et calibration, skills, plugins, MCP,
-sous-agents et workflows, outils navigateur et `monitor`, image et vidéo, transcription,
+sous-agents et workflows, image et vidéo, transcription,
 Âme et cache KV. `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué
 par son anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).

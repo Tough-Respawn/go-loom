@@ -27,7 +27,7 @@ import (
 // aux outils déjà portés ; code_outline et code_diagnostics sont différés (tool_search).
 const armedTools = "find_files,search_text,list_dir,read_file,calculate,current_date," +
 	"web_search,fetch_url,watch_video,manage_todos,write_note,read_note,recall,remember," +
-	"write_file,append_file,edit_file,format_code,run_shell,tool_search"
+	"write_file,append_file,edit_file,format_code,run_shell,monitor,check_page,serve_and_check,tool_search"
 
 func buildBinary(t *testing.T) string {
 	t.Helper()
@@ -191,6 +191,7 @@ func TestBinaryFileAndShellTools(t *testing.T) {
 		{ID: "c7", Name: "tool_search", Args: []string{`{"names":["code_outline"]}`}},
 		{ID: "c8", Name: "code_outline", Args: []string{`{"path":"src/hello.py"}`}},
 		{ID: "c9", Name: "run_shell", Args: []string{`{"command":"git reset --hard"}`}},
+		{ID: "c10", Name: "read_image", Args: []string{`{"path":"src/hello.py"}`}},
 	}
 	var replies []fakellm.Reply
 	for _, c := range calls {
@@ -233,6 +234,8 @@ func TestBinaryFileAndShellTools(t *testing.T) {
 		"c8": "src/hello.py : aucun symbole de niveau module.",
 		// Refusée par la permission avant l'outil (SEC-03, SEC-07), comme dans Loom.
 		"c9": "refusé par la politique de sécurité: commande interdite par la politique de sécurité",
+		// Modèle sans vision : read_image retiré du préfixe, explication franche (OUT-20).
+		"c10": "erreur: ce modèle N'A PAS la vision : il ne peut pas lire d'image. Dis-le franchement à l'utilisateur et propose-lui de basculer sur un modèle marqué VISION dans le sélecteur (infobulle au survol).",
 	}
 	for id, w := range want {
 		if results[id] != w {
@@ -248,6 +251,75 @@ func TestBinaryFileAndShellTools(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(workspace, "src", "hello.py")); string(got) != "print('salut')\n" {
 		t.Fatalf("disque : %q", got)
+	}
+}
+
+// TestBinaryVisionBrowserAndMonitor : read_image armé pour un modèle vision, check_page
+// sur une vraie page du dossier de travail, monitor sur un vrai processus.
+func TestBinaryVisionBrowserAndMonitor(t *testing.T) {
+	calls := []fakellm.Call{
+		{ID: "c1", Name: "read_image", Args: []string{`{"path":"shot.png"}`}},
+		{ID: "c2", Name: "check_page", Args: []string{`{"url":"index.html","count_selectors":".cell"}`}},
+		{ID: "c3", Name: "monitor", Args: []string{`{"action":"start","command":"echo READY; sleep 5","description":"essai"}`}},
+		{ID: "c4", Name: "monitor", Args: []string{`{"action":"list"}`}},
+	}
+	var replies []fakellm.Reply
+	for _, c := range calls {
+		replies = append(replies, fakellm.Reply{Calls: []fakellm.Call{c}})
+	}
+	fake := fakellm.Start(append(replies, fakellm.Reply{Text: []string{"fini"}})...)
+	defer fake.Close()
+	root, workspace := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(workspace, "shot.png"), "\x89PNG")
+	writeFile(t, filepath.Join(workspace, "index.html"), `<html><head><title>Grille</title></head><body>`+
+		`<div class="cell">1</div><div class="cell">2</div><div class="cell">3</div><script>undefinedFn()</script></body></html>`)
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(workspace)))
+	writeFile(t, filepath.Join(root, "models", "remote", "vue", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-vision\"\nvision = true\n", fake.URL))
+	base := start(t, buildBinary(t), root)
+
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"regarde"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	reqs := fake.Requests()
+	if len(reqs) != len(calls)+1 {
+		t.Fatalf("%d requêtes au modèle", len(reqs))
+	}
+	names := []string{}
+	for _, tl := range reqs[0].Body["tools"].([]any) {
+		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
+	}
+	if !strings.Contains(","+strings.Join(names, ",")+",", ",read_image,") {
+		t.Fatalf("read_image absent pour un modèle vision : %v", names)
+	}
+	results, image := map[string]string{}, ""
+	for _, m := range reqs[len(reqs)-1].Body["messages"].([]any) {
+		msg := m.(map[string]any)
+		if msg["role"] == "tool" {
+			results[msg["tool_call_id"].(string)] = msg["content"].(string)
+		}
+		if parts, ok := msg["content"].([]any); ok && msg["role"] == "user" && len(parts) == 2 {
+			image = parts[1].(map[string]any)["image_url"].(map[string]any)["url"].(string)
+		}
+	}
+	if results["c1"] != "[image « shot.png » chargée — fournie ci-dessous]" || image != "data:image/png;base64,iVBORw==" {
+		t.Errorf("read_image : %q / %q", results["c1"], image)
+	}
+	t.Logf("check_page : %q", strings.SplitN(results["c2"], "\n", 3)[:2])
+	if page := results["c2"]; !strings.HasPrefix(page, "erreur: navigateur introuvable") &&
+		(!strings.HasPrefix(page, "page : 'Grille' (file:///") || !strings.Contains(page, "\nconsole : 1 erreur(s), 0 warning(s)\n") ||
+			!strings.Contains(page, "undefinedFn") || !strings.Contains(page, "\néléments : .cell x3\n")) {
+		t.Errorf("check_page :\n%s", page)
+	}
+	if !strings.HasPrefix(results["c3"], "monitor démarré : id=") || !strings.Contains(results["c4"], `"description": "essai"`) ||
+		!strings.Contains(results["c4"], `"running": true`) {
+		t.Errorf("monitor : %q\n%s", results["c3"], results["c4"])
 	}
 }
 
