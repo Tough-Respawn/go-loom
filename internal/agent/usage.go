@@ -92,12 +92,15 @@ func (t *turn) usage(u llm.Usage) {
 }
 
 func (t *turn) totals() {
-	src := t.a.WindowSource
-	if src == "" {
-		src = "local"
-		if t.a.Remote {
-			src = "config"
-		}
+	t.emit(Event{"totals", t.a.Counters.Totals(t.a.Window, t.windowSource())})
+}
+
+func (t *turn) windowSource() string {
+	switch {
+	case t.a.WindowSource != "":
+		return t.a.WindowSource
+	case t.a.Remote:
+		return "config"
 	}
-	t.emit(Event{"totals", t.a.Counters.Totals(t.a.Window, src)})
+	return "local"
 }

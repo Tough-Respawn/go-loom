@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
 func calls(cs ...fakellm.Call) fakellm.Reply { return fakellm.Reply{Calls: cs} }
@@ -143,6 +144,46 @@ func TestParallelRunsConcurrently(t *testing.T) {
 	a.Turn(context.Background(), nil, "délègue", func(Event) {})
 	if d := time.Since(start); d > 1800*time.Millisecond {
 		t.Fatalf("lot séquentiel : %s", d)
+	}
+}
+
+// Outil streamant (EXT-40) : activité relayée en tool_stream, télémétrie subagent_*
+// transmise, usage du sous-agent compté hors jauge, échec jamais présenté en succès.
+func TestStreamingToolRelayAndEnvelope(t *testing.T) {
+	for _, status := range []string{"completed", "failed"} {
+		fake := fakellm.Start(call("c1", "dispatch_agent", `{"task":"x"}`), text("ok"))
+		a, root := newAgent(t, fake)
+		withTools(a, root, tools.Spec{Name: "dispatch_agent", Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
+			Stream: func(_ context.Context, _ map[string]any, emit tools.Emit) (string, error) {
+				emit("subagent_start", map[string]any{"agent_id": "a1"})
+				emit("tool_stream", map[string]any{"text": "\n→ list_dir"})
+				emit("sub_usage", map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "cached_tokens": 2})
+				emit("subagent_end", map[string]any{"agent_id": "a1", "status": status, "stop_reason": "repeat_stop"})
+				return "partiel", nil
+			}})
+		var sub [3]int
+		a.SubUsage = func(p, c, cached int) { sub = [3]int{p, c, cached} }
+		a.Counters = &Counters{ContextTokens: 7}
+		var events []Event
+		a.Turn(context.Background(), nil, "délègue", collect(&events))
+		stream := events[indexOf(events, func(e Event) bool { return e.Type == "tool_stream" })].Fields
+		if stream["id"] != "c1" || stream["text"] != "\n→ list_dir" || indexOf(events, func(e Event) bool { return e.Type == "sub_usage" }) >= 0 ||
+			indexOf(events, func(e Event) bool { return e.Type == "subagent_end" }) < 0 || sub != [3]int{10, 5, 2} {
+			t.Fatalf("%s : événements %s, usage %v", status, types(events), sub)
+		}
+		if a.Counters.APICalls != 3 || a.Counters.TokensIn != 30 { // deux appels du parent + le sous-agent
+			t.Fatalf("compteurs : %+v", a.Counters)
+		}
+		got := msgs(fake, 1)[3]["content"]
+		want, ok := "partiel", true
+		if status == "failed" {
+			want, ok = "erreur: sous-agent failed (stop_reason=repeat_stop).\nSynthèse partielle non fiable :\npartiel", false
+		}
+		res := events[indexOf(events, func(e Event) bool { return e.Type == "tool_result" })].Fields
+		if got != want || res["ok"] != ok {
+			t.Fatalf("%s : %q ok=%v", status, got, res["ok"])
+		}
+		fake.Close()
 	}
 }
 

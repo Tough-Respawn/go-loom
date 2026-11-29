@@ -10,6 +10,21 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 )
 
+// toolResults rend les messages tool de toutes les requêtes reçues : titre et réflexion
+// tournent en fond après done et peuvent arriver en dernier.
+func toolResults(fake *fakellm.Server) map[string]string {
+	out := map[string]string{}
+	for _, r := range fake.Requests() {
+		msgs, _ := r.Body["messages"].([]any)
+		for _, m := range msgs {
+			if mm := m.(map[string]any); mm["role"] == "tool" {
+				out[mm["tool_call_id"].(string)], _ = mm["content"].(string)
+			}
+		}
+	}
+	return out
+}
+
 // EXT-01, EXT-03, EXT-04, EXT-11 sur le binaire : skills livrés écrits sur une
 // installation neuve, skill utilisateur sans `name`, catalogue au prompt, use_skill.
 func TestBinarySkills(t *testing.T) {
@@ -39,7 +54,7 @@ func TestBinarySkills(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "loom", "skills", "debugging", "SKILL.md")); err != nil {
 		t.Fatalf("skill livré non écrit : %v", err)
 	}
-	tool := toolMessages(fake)
+	tool := toolResults(fake)
 	if !strings.HasPrefix(tool["c1"], "Base directory for this skill: ") || !strings.Contains(tool["c2"], "est un OUTIL, pas un skill") {
 		t.Fatalf("use_skill : %q / %q", tool["c1"], tool["c2"])
 	}
