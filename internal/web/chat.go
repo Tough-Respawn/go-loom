@@ -224,7 +224,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		}
 	}
 	system := s.systemPrompt(l, m)
-	wsNote := prompt.WorkspaceNote(c.Messages, c.FrozenPrompt, l.s.Workspace, s.o.ProjectMaxTokens)
+	wsNote := prompt.WorkspaceNote(c.Messages, c.FrozenPrompt, l.s.Workspace, s.conf.tune.Load().projectMax)
 	content, err := userContent(wsNote+message, r, m.Vision, filepath.Join(s.store.Dir(l.id), "uploads"))
 	if err != nil {
 		s.save(l)
@@ -371,7 +371,8 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	l.mu.Lock()
 	msgs := slices.Clone(l.s.Conv.Messages)
 	l.mu.Unlock()
-	doReflect := s.o.Reflect && t.saved && !private && len(t.actions) >= s.o.ReflectMinActions
+	tune := s.conf.tune.Load()
+	doReflect := tune.reflect && t.saved && !private && len(t.actions) >= tune.reflectMin
 	s.afterTurn(l, m, private, msgs, slices.Clone(t.actions), t.answer, doReflect, needsTitle && t.saved, titleMsg, provisional)
 	write(agent.Event{Type: "done"})
 }
@@ -394,9 +395,10 @@ func (s *server) systemPrompt(l *live, m Model) string {
 		if m.Strong {
 			base = s.o.PromptStrong
 		}
-		identity, dropped := prompt.IdentityBlock(s.o.IdentitySoul, s.o.IdentityUser, s.o.IdentityMemory, s.o.IdentityMaxTokens)
+		tune := s.conf.tune.Load()
+		identity, dropped := prompt.IdentityBlock(s.o.IdentitySoul, s.o.IdentityUser, s.o.IdentityMemory, tune.identityMax)
 		if dropped > 0 {
-			s.logf("WARN identity.tronquee lignes_perdues=%d plafond=%d", dropped, s.o.IdentityMaxTokens*4)
+			s.logf("WARN identity.tronquee lignes_perdues=%d plafond=%d", dropped, tune.identityMax*4)
 		}
 		skills := ""
 		if s.o.Skills != nil {
@@ -404,7 +406,7 @@ func (s *server) systemPrompt(l *live, m Model) string {
 		}
 		return prompt.Render(prompt.Parts{Identity: identity, Base: base, Strong: m.Strong, Skills: skills,
 			Remote: !m.Local, ModelID: m.ID, ModelName: m.Name, System: s.o.SystemBlock, Workspace: l.s.Workspace,
-			ProjectMaxTokens: s.o.ProjectMaxTokens, Scratch: filepath.ToSlash(scratch), Private: c.LocalOnly, Goal: c.Goal})
+			ProjectMaxTokens: tune.projectMax, Scratch: filepath.ToSlash(scratch), Private: c.LocalOnly, Goal: c.Goal})
 	})
 	if reason != "" {
 		c.FrozenPrompt = f
@@ -424,7 +426,8 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	history := slices.Clone(l.s.Conv.Messages)
 	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
 		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly, Vision: t.m.Vision,
-		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID}
+		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID,
+		Work: s.work(l)}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	if len(history) == 0 || history[len(history)-1]["role"] != "user" {
@@ -437,13 +440,14 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l.mu.Lock()
 	refocus := &l.refocus
 	l.mu.Unlock()
-	window, source := t.m.Context, "config"
-	if t.m.Local {
-		source = "local"
+	window, source := s.contextWindow(t.m) // seuil de compaction sur la fenêtre publiée (MOD-35)
+	limits := agent.DefaultLimits()
+	if k := s.conf.tune.Load().keepRecent; k > 0 { // [chat] keep_recent_messages relu à chaud (CFG-16)
+		limits.KeepRecentMessages = k
 	}
 	a := &agent.Agent{Client: t.m.Client, Model: t.m.Name, MaxTokens: t.m.MaxTokens, Extra: extra(t.m, thinking),
 		Tools: reg, System: system, MaxIters: s.o.MaxIters,
-		Limits: agent.DefaultLimits(), Strong: t.m.Strong, Remote: !t.m.Local, NoThinking: !thinking,
+		Limits: limits, Strong: t.m.Strong, Remote: !t.m.Local, NoThinking: !thinking,
 		ThinkingParam: t.m.ThinkingParam,
 		Private:       env.Private, Window: window, WindowSource: source, RefocusHandled: refocus,
 		// metrics et totals viennent de la couche web (turn.on) : pas de Counters ici.
@@ -482,6 +486,33 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	// Le message user part tel quel, images en ligne comprises (WEB-14).
 	_, _, err := a.TurnMessage(ctx, history[:len(history)-1], history[len(history)-1], t.on)
 	return err
+}
+
+// work rend la mémoire de travail de la session (MEM-06, OUT-43, OUT-44) : chaque appel
+// la lit dans la conversation et l'y réécrit sous l.mu, session.json sauvé si elle a
+// changé. Rien n'est gardé hors de la conversation : un reset est vu à l'appel suivant.
+func (s *server) work(l *live) tools.EditWork {
+	return func(fn func(*tools.Work)) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		c := &l.s.Conv
+		var w tools.Work
+		raw, _ := json.Marshal(map[string]any{"todos": c.Todos, "notes": c.Notes})
+		json.Unmarshal(raw, &w) // lecture tolérante : un élément illisible est sauté
+		todos, notes := slices.Clone(w.Todos), slices.Clone(w.Notes)
+		fn(&w)
+		if slices.Equal(todos, w.Todos) && slices.Equal(notes, w.Notes) {
+			return
+		}
+		c.Todos, c.Notes = []any{}, []any{}
+		for _, t := range w.Todos { // forme de Loom : {content, status}
+			c.Todos = append(c.Todos, map[string]any{"content": t.Content, "status": t.Status})
+		}
+		for _, n := range w.Notes {
+			c.Notes = append(c.Notes, n)
+		}
+		s.save(l)
+	}
 }
 
 // extra rend l'extra_body d'un tour : thinking coupé en local (AGT-33).

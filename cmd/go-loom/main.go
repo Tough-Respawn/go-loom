@@ -166,9 +166,13 @@ func run() error {
 			})
 		}
 		for _, r := range cfg.Remotes {
+			window := r.Context // sans `context`, repli sur [server] context (MOD-35)
+			if window == 0 {
+				window = cfg.Server.Context
+			}
 			models = append(models, web.Model{
 				ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
-				Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
+				Vision: r.Vision, Context: window, ThinkingParam: r.ThinkingParam,
 				PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
 				Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
 					ConnectTimeout: timeout, ReadTimeout: timeout},
@@ -176,9 +180,13 @@ func run() error {
 		}
 		return models
 	}
+	// current : dernière config chargée. catalogue reçoit chaque config relue (démarrage,
+	// modèles, console WEB-56) et la publie : réglages lus à chaud sans copie figée.
+	var current atomic.Pointer[config.Config]
 	catalogue := func(cfg *config.Config) []web.Model {
 		ms := build(cfg)
 		live.Store(&ms)
+		current.Store(cfg)
 		return ms
 	}
 	models := catalogue(cfg)
@@ -256,10 +264,10 @@ func run() error {
 		"code_outline":     func(env web.ToolEnv) tools.Spec { return tools.CodeOutline(env.Workspace) },
 		"code_diagnostics": func(env web.ToolEnv) tools.Spec { return tools.CodeDiagnostics(env.Workspace) },
 		"write_file": func(env web.ToolEnv) tools.Spec {
-			return tools.WriteFile(env.Workspace, cfg.ReadFileMax, cfg.MaxTokens)
+			return tools.WriteFile(env.Workspace, cfg.ReadFileMax, current.Load().MaxTokens)
 		},
 		"append_file": func(env web.ToolEnv) tools.Spec {
-			return tools.AppendFile(env.Workspace, cfg.ReadFileMax, cfg.MaxTokens)
+			return tools.AppendFile(env.Workspace, cfg.ReadFileMax, current.Load().MaxTokens)
 		},
 		"edit_file":   func(env web.ToolEnv) tools.Spec { return tools.EditFile(env.Workspace) },
 		"format_code": func(env web.ToolEnv) tools.Spec { return tools.FormatCode(env.Workspace) },
@@ -294,8 +302,8 @@ func run() error {
 			}, toolNames)
 		},
 	}
-	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
-	work := map[string]func(*tools.Work) tools.Spec{
+	// Outils à mémoire de travail : todos et notes de la session (MEM-06).
+	work := map[string]func(tools.EditWork) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
 	// Session privée : la mémoire partagée est en lecture seule (SEC-22).
@@ -303,7 +311,7 @@ func run() error {
 		"rien de cette session n'y est écrit. Pour retenir quelque chose dans cette session, utilise write_note."
 	// Un outil MCP de serveur de confiance ne demande pas confirmation (EXT-25).
 	permission := hub.Permission(func(name string, args map[string]any) agent.Decision {
-		d := permissions.Evaluate(cfg.Permissions, name, args)
+		d := permissions.Evaluate(current.Load().Permissions, name, args) // relue à chaud (WEB-56)
 		return agent.Decision{Action: d.Action, Reason: d.Reason}
 	})
 	// mcpSpecs rend les outils MCP d'un registre et les outils indisponibles avec leur
@@ -360,8 +368,9 @@ func run() error {
 		"add_marketplace": true, "install_plugin": true, "monitor": true, "write_note": true, "read_note": true,
 		"recall": true, "remember": true, "use_skill": true}
 	runnerFor := func(env web.ToolEnv) *delegate.Runner {
+		cur := current.Load()
 		return &delegate.Runner{Models: tiers(), Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
-			SessionID: env.SessionID, System: subSystem, MaxTokens: cfg.MaxTokens, Context: cfg.Server.Context,
+			SessionID: env.SessionID, System: subSystem, MaxTokens: cur.MaxTokens, Context: cur.Server.Context,
 			Permission: permission,
 			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
 				var specs []tools.Spec
@@ -418,7 +427,10 @@ func run() error {
 	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
-		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
+		edit := env.Work // todos et notes de la session, dans session.json (MEM-06)
+		if edit == nil {
+			edit = (&tools.Work{}).Edit // amorçage du cache : schémas seulement
+		}
 		cut := privateCut(env)
 		blind := false
 		for _, name := range env.Active {
@@ -432,7 +444,7 @@ func run() error {
 			if mk := makers[name]; mk != nil {
 				specs = append(specs, mk(env))
 			} else if wk := work[name]; wk != nil {
-				specs = append(specs, wk(w))
+				specs = append(specs, wk(edit))
 			}
 		}
 		ext, gone := mcpSpecs(env)
@@ -451,7 +463,7 @@ func run() error {
 		SessionsDir:  filepath.Join(filepath.Dir(abs(cfg.HistoryPath)), "sessions"),
 		Workspace:    abs(cfg.Workspace),
 		IdentitySoul: abs(cfg.Memory.SoulPath), IdentityUser: abs(cfg.Memory.UserPath), IdentityMemory: abs(cfg.Memory.MemoryMDPath),
-		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens,
+		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens, KeepRecent: cfg.KeepRecentMessages,
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 		Media:            mediaOpts,
@@ -484,9 +496,9 @@ func run() error {
 				SlotKV: cfg.SlotKV, HotResume: cfg.HotResume, RestoreSafe: cfg.RestoreSafe, Console: os.Stdout,
 				Hybrid: func(id string) bool { v, _ := hybrid.Load(id); b, _ := v.(bool); return b }},
 			LocalReady: func() bool { return mgr.State().Reachable },
-			// ponytail: réglages lus au démarrage ; relus à chaud avec la console de config (WEB-56).
-			KeepWarm: func() (bool, time.Duration) {
-				return cfg.KeepWarmEnabled, time.Duration(cfg.KeepWarmInterval) * time.Second
+			KeepWarm: func() (bool, time.Duration) { // relus à chaud (WEB-56)
+				c := current.Load()
+				return c.KeepWarmEnabled, time.Duration(c.KeepWarmInterval) * time.Second
 			},
 		},
 	})

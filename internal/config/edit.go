@@ -191,7 +191,7 @@ func (d *Doc) section(name string) (int, int) {
 		if start >= 0 {
 			return start, i
 		}
-		if s == "["+name+"]" {
+		if head, _, _ := strings.Cut(s, "#"); strings.TrimSpace(head) == "["+name+"]" {
 			start = i + 1
 		}
 	}
@@ -204,10 +204,19 @@ func (d *Doc) section(name string) (int, int) {
 // HasTable dit si la table existe.
 func (d *Doc) HasTable(name string) bool { s, _ := d.section(name); return s >= 0 }
 
-// SetIn pose une clé dans une table (créée en fin de fichier si absente).
+// SetIn pose une clé dans une table (créée en fin de fichier si absente) ; nil la retire.
 func (d *Doc) SetIn(table, key string, v any) {
-	line := key + " = " + tomlValue(v)
 	start, end := d.section(table)
+	if v == nil {
+		for i := start; start >= 0 && i < end; i++ {
+			if keyOf(d.lines[i]) == key {
+				d.lines = append(d.lines[:i], d.lines[i+1:]...)
+				return
+			}
+		}
+		return
+	}
+	line := key + " = " + tomlValue(v)
 	if start < 0 {
 		if len(d.lines) > 0 {
 			d.lines = append(d.lines, "")

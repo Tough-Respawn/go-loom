@@ -135,8 +135,13 @@ func (s *server) reload() error {
 		return err
 	}
 	s.admin.mu.Lock()
+	if old := s.admin.cfg; old != nil {
+		// server.port est `restart` : clients locaux et cache KV visent le port du démarrage.
+		cfg.Server.Port = old.Server.Port
+	}
 	s.admin.cfg = cfg
 	s.admin.mu.Unlock()
+	s.conf.tune.Store(tuningOf(cfg)) // WEB-56 : réglages de la boucle relus à chaud
 	s.setCatalogue(a.Catalogue(cfg))
 	a.Manager.Configure(cfg.Server, cfg.Locals)
 	return nil

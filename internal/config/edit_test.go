@@ -64,6 +64,20 @@ func TestDocTables(t *testing.T) { // CAL-06, CAL-44
 	}
 }
 
+// CFG-14 : nil retire la clé de sa table seulement ; un commentaire après l'en-tête
+// n'empêche pas de retrouver la table (sinon une seconde [server] rendrait le TOML invalide).
+func TestDocSetInNilAndHeaderComment(t *testing.T) {
+	d := ParseDoc("# garde-moi\n[override]\nthreads = 6\n# n_gpu_layers = 35\n\n[chat]\nthreads = 2\n\n[server]  # machine\nport = 1\n")
+	d.SetIn("override", "threads", nil)
+	d.SetIn("override", "absente", nil)
+	d.SetIn("nulle_part", "x", nil)
+	d.SetIn("server", "port", 2)
+	want := "# garde-moi\n[override]\n# n_gpu_layers = 35\n\n[chat]\nthreads = 2\n\n[server]  # machine\nport = 2\n"
+	if got := d.String(); got != want {
+		t.Fatalf("document :\n%s\nattendu :\n%s", got, want)
+	}
+}
+
 func TestDocWriteFileAtomic(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "model.toml")
 	writeFile(t, p, "# c\nrepo = \"r\"\n")

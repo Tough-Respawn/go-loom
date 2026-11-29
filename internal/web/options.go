@@ -42,6 +42,9 @@ type ToolEnv struct {
 	DisabledSkills []string
 	SkillOverrides map[string]string
 	Model          string // id du modèle du tour : repli final de la délégation (MOD-38)
+	// Work : todos et notes de la session, lus et écrits dans session.json (MEM-06) ;
+	// nil hors d'un tour (amorçage du cache : schémas seulement).
+	Work tools.EditWork
 }
 
 // Options configure le serveur.
@@ -66,9 +69,11 @@ type Options struct {
 	SkillNames func() []string
 	SkillStore *skills.Store // routes /skill* (WEB-57) ; nil = aucune
 
-	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17).
+	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17). Budgets, réflexion et KeepRecent :
+	// valeurs de départ, relues à chaud après chaque rechargement de la config (WEB-56).
 	IdentitySoul, IdentityUser, IdentityMemory string
 	IdentityMaxTokens, ProjectMaxTokens        int
+	KeepRecent                                 int // messages intacts au résumé (CTX-08) ; 0 = 6
 
 	// Réflexion post-tour (MEM-03, MEM-04). Remember écrit un épisode dans la mémoire
 	// épisodique (MEM-02) ; nil : épisodes ignorés.
@@ -85,6 +90,9 @@ type Options struct {
 	// Ensure démarre ou bascule le serveur local du modèle avant un tour (WEB-13) ;
 	// chaque notice devient un événement `notice`. nil : rien n'est démarré.
 	Ensure func(ctx context.Context, modelID string, notice func(text string)) error
+	// PickFolder ouvre le sélecteur de dossier natif et rend le chemin choisi, "" sur
+	// annulation (WEB-58) ; nil : celui de l'OS.
+	PickFolder func(ctx context.Context) (string, error)
 	// Permission décide chaque appel d'outil (SEC-02) ; nil : tout est permis.
 	Permission func(name string, args map[string]any) agent.Decision
 	// Admin branche les routes des modèles et de la machine (WEB-47 à WEB-52, models.go) ;

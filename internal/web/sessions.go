@@ -38,6 +38,7 @@ func (s *server) routes() {
 	m.HandleFunc("POST /session/new", s.sessionNew)
 	m.HandleFunc("POST /session/activate", s.activate)
 	m.HandleFunc("POST /session/workspace", s.setWorkspace)
+	m.HandleFunc("POST /pick-folder", s.pickFolder)
 	m.HandleFunc("POST /session/delete", s.deleteSession)
 	m.HandleFunc("POST /session/import", s.importSession)
 	m.HandleFunc("POST /reset", s.reset)
