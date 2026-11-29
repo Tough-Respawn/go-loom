@@ -3,6 +3,7 @@ package web
 
 import (
 	"io"
+	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
@@ -16,15 +17,64 @@ type Model struct {
 	MaxTokens int            // 0 = aucun plafond envoyé
 	Strong    bool           // palier fort : prompt allégé (CTX-14)
 	Extra     map[string]any // extra_body (modèles locaux, AGT-01)
+	Local     bool           // servi sur la machine : verrou machine (WEB-23), titre sur slot annexe
+	Vision    bool           // reçoit les images jointes en ligne (WEB-14)
+	Slots     int            // slots du serveur local ; 2 ou plus = slot annexe 1 (AGT-35, MEM-03)
+	Context   int            // fenêtre déclarée, dénominateur de la jauge (totals)
+	// Prix en dollars par million de tokens (totals.cost_usd) ; cache nul = prix d'entrée.
+	PriceIn, PriceOut, PriceCached float64
+}
+
+// ToolEnv est ce que les outils d'une session doivent connaître pour un tour.
+type ToolEnv struct {
+	SessionID string
+	Workspace string   // dossier de travail courant de la session
+	Scratch   string   // bac à sable de la session
+	Active    []string // outils actifs de la session, dans l'ordre d'annonce
+	Private   bool     // session privée : outils sortants retirés (SEC-21 à SEC-24)
 }
 
 // Options configure le serveur.
 type Options struct {
-	Models       []Model                // catalogue ; le premier sert de repli
-	DefaultModel string                 // id ; vide = premier du catalogue
-	NewTools     func() *tools.Registry // outils armés d'une nouvelle session
-	PromptLocal  string                 // prompt système d'un modèle non fort
-	PromptStrong string                 // prompt système d'un modèle fort
-	MaxIters     int                    // filet anti-emballement (AGT-05)
-	Log          io.Writer              // traces d'erreur côté serveur (WEB-12)
+	Models       []Model                       // catalogue ; le premier sert de repli
+	DefaultModel string                        // id ; vide = premier du catalogue
+	NewTools     func(ToolEnv) *tools.Registry // outils armés pour un tour
+	Available    []string                      // outils proposés par /tools ; vide = Enabled
+	Enabled      []string                      // outils actifs d'une session neuve ([tools] enabled)
+	PromptLocal  string                        // prompt de base d'un modèle non fort (copié dans la session)
+	PromptStrong string                        // prompt de base d'un modèle fort
+	SystemBlock  string                        // bloc Système (OS et shell) partagé avec run_shell
+	MaxIters     int                           // filet anti-emballement (AGT-05)
+	Log          io.Writer                     // traces côté serveur (WEB-12)
+
+	SessionsDir string // racine des sessions, `var/sessions` (WEB-35)
+	Workspace   string // racine de travail : défaut des sessions, adoption par nom (WEB-15)
+
+	// Skills rend le catalogue des skills actifs pour le prompt ; SkillNames, tous les
+	// noms connus (/skills). Nil : aucun skill.
+	Skills     func(disabled []string, overrides map[string]string) string
+	SkillNames func() []string
+
+	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17).
+	IdentitySoul, IdentityUser, IdentityMemory string
+	IdentityMaxTokens, ProjectMaxTokens        int
+
+	// Réflexion post-tour (MEM-03, MEM-04). Remember écrit un épisode dans la mémoire
+	// épisodique (MEM-02) ; nil : épisodes ignorés.
+	Reflect           bool
+	ReflectMinActions int
+	ReflectPrompt     string
+	LearnedSkillsDir  string
+	Remember          func(text, source string) error
+
+	NotesCap       int           // file de notes par session (WEB-24), défaut 10
+	InterruptWait  time.Duration // attente du verrou après STOP (WEB-25), défaut 15 s
+	ConfirmTimeout time.Duration // délai d'une confirmation d'outil (WEB-18), défaut 300 s
+
+	// Points d'accroche d'autres domaines ; nil = sans effet.
+	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)
+	CancelSubagents func(sessionID string) // STOP : annule les sous-agents de la session
+	// Compact réduit l'historique sans appel modèle (CTX-11) ; rend les messages et les
+	// tokens libérés estimés.
+	Compact func(messages []map[string]any, system string, targetChars int) ([]map[string]any, int)
 }

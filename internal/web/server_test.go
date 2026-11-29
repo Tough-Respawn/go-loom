@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +23,28 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
-const wantOnlyThought = "(le modèle a seulement réfléchi \u2014 augmente max_tokens)"
+const wantOnlyThought = "(le modèle a seulement réfléchi — augmente max_tokens)"
 
+// lockedBuffer est un journal partagé par le serveur et ses tâches de fond.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// testOptions : deux modèles locaux à un slot (aucun titre inféré, pas de réflexion),
+// le workspace et la racine des sessions dans un dossier temporaire.
 func testOptions(t *testing.T, fake *fakellm.Server) Options {
 	t.Helper()
 	root := t.TempDir()
@@ -29,21 +52,30 @@ func testOptions(t *testing.T, fake *fakellm.Server) Options {
 	c := &llm.Client{BaseURL: fake.URL}
 	return Options{
 		Models: []Model{
-			{ID: "local", Name: "fake-local", Client: c},
+			{ID: "local", Name: "fake-local", Client: c, Local: true, Slots: 1, Context: 8192},
 			{ID: "fort", Name: "fake-fort", Client: c, Strong: true},
 		},
-		NewTools:     func() *tools.Registry { return tools.NewRegistry(tools.ListDir(root), tools.ReadFile(root, 40000)) },
-		PromptLocal:  "LOCAL",
-		PromptStrong: "FORT",
-		MaxIters:     10,
-		Log:          &bytes.Buffer{},
+		NewTools: func(env ToolEnv) *tools.Registry {
+			return tools.NewRegistry(tools.ListDir(env.Workspace), tools.ReadFile(env.Workspace, 40000))
+		},
+		Enabled:       []string{"list_dir", "read_file"},
+		PromptLocal:   "LOCAL",
+		PromptStrong:  "FORT",
+		SystemBlock:   "# Système\nTEST",
+		MaxIters:      10,
+		Log:           &lockedBuffer{},
+		SessionsDir:   filepath.Join(root, "var", "sessions"),
+		Workspace:     root,
+		InterruptWait: 2 * time.Second,
 	}
 }
 
 func msg(s string) url.Values { return url.Values{"message": {s}} }
 
-func chatReq(form url.Values) *http.Request {
-	req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(form.Encode()))
+func chatReq(form url.Values) *http.Request { return postReq("/chat", form) }
+
+func postReq(path string, form url.Values) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return req
 }
@@ -55,6 +87,59 @@ func serve(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func post(h http.Handler, path string, form url.Values) *httptest.ResponseRecorder {
+	return serve(h, postReq(path, form))
+}
+
+func get(h http.Handler, path string) *httptest.ResponseRecorder {
+	return serve(h, httptest.NewRequest(http.MethodGet, path, nil))
+}
+
+// waitBackground attend les tâches de fond (titre, réflexion) du serveur.
+func waitBackground(h http.Handler) { h.(*server).bg.Wait() }
+
+func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("réponse %d non JSON : %q", rec.Code, rec.Body.String())
+	}
+	return m
+}
+
+// sessionFile relit session.json depuis le disque.
+func sessionFile(t *testing.T, o Options, id string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(o.SessionsDir, id, "session.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func conversation(t *testing.T, o Options, id string) map[string]any {
+	return sessionFile(t, o, id)["conversation"].(map[string]any)
+}
+
+func messages(t *testing.T, o Options, id string) []map[string]any {
+	var out []map[string]any
+	for _, m := range conversation(t, o, id)["messages"].([]any) {
+		out = append(out, m.(map[string]any))
+	}
+	return out
+}
+
+func focusID(h http.Handler) string {
+	s := h.(*server)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.focus
 }
 
 // Protection contre le DNS rebinding : un domaine tiers résolu vers 127.0.0.1 garde
@@ -91,13 +176,16 @@ func wantText(t *testing.T, rec *httptest.ResponseRecorder, code int, body strin
 	}
 }
 
-// events vérifie le format SSE (WEB-10) et rend les événements décodés.
-func events(t *testing.T, rec *httptest.ResponseRecorder) []map[string]any {
+func wantPrefix(t *testing.T, rec *httptest.ResponseRecorder, code int, prefix string) {
 	t.Helper()
-	body := rec.Body.String()
-	if ct := rec.Header().Get("Content-Type"); rec.Code != 200 || ct != "text/event-stream; charset=utf-8" {
-		t.Fatalf("réponse %d (%s) : %q", rec.Code, ct, body)
+	if rec.Code != code || !strings.HasPrefix(rec.Body.String(), prefix) {
+		t.Fatalf("réponse %d %q, attendu %d commençant par %q", rec.Code, rec.Body.String(), code, prefix)
 	}
+}
+
+// parseSSE vérifie le format SSE (WEB-10) et rend les événements décodés.
+func parseSSE(t *testing.T, body string) []map[string]any {
+	t.Helper()
 	if !strings.HasSuffix(body, "\n\n") {
 		t.Fatalf("flux mal terminé : %q", body)
 	}
@@ -116,12 +204,111 @@ func events(t *testing.T, rec *httptest.ResponseRecorder) []map[string]any {
 	return out
 }
 
+func events(t *testing.T, rec *httptest.ResponseRecorder) []map[string]any {
+	t.Helper()
+	if ct := rec.Header().Get("Content-Type"); rec.Code != 200 || ct != "text/event-stream; charset=utf-8" {
+		t.Fatalf("réponse %d (%s) : %q", rec.Code, ct, rec.Body.String())
+	}
+	return parseSSE(t, rec.Body.String())
+}
+
 func types(evs []map[string]any) string {
 	var b []string
 	for _, e := range evs {
 		b = append(b, fmt.Sprint(e["type"]))
 	}
 	return strings.Join(b, ",")
+}
+
+// core rend les types hors métriques, totaux et titre provisoire.
+func core(evs []map[string]any) string {
+	var b []string
+	for _, e := range evs {
+		switch e["type"] {
+		case "metrics", "totals", "session_title":
+		default:
+			b = append(b, fmt.Sprint(e["type"]))
+		}
+	}
+	return strings.Join(b, ",")
+}
+
+func find(evs []map[string]any, typ string) map[string]any {
+	for _, e := range evs {
+		if e["type"] == typ {
+			return e
+		}
+	}
+	return nil
+}
+
+// stream lit un flux SSE réel au fil de l'eau.
+func stream(t *testing.T, resp *http.Response) <-chan map[string]any {
+	t.Helper()
+	out := make(chan map[string]any, 1000)
+	go func() {
+		defer close(out)
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			data, ok := strings.CutPrefix(sc.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var e map[string]any
+			if json.Unmarshal([]byte(data), &e) == nil {
+				out <- e
+			}
+		}
+	}()
+	return out
+}
+
+func until(t *testing.T, ch <-chan map[string]any, typ string) (map[string]any, []map[string]any) {
+	t.Helper()
+	var seen []map[string]any
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case e, ok := <-ch:
+			if !ok {
+				t.Fatalf("flux fermé avant %s : %s", typ, types(seen))
+			}
+			seen = append(seen, e)
+			if e["type"] == typ {
+				return e, seen
+			}
+		case <-timeout:
+			t.Fatalf("pas de %s en 10 s : %s", typ, types(seen))
+		}
+	}
+}
+
+func drainAll(ch <-chan map[string]any) []map[string]any {
+	var all []map[string]any
+	for e := range ch {
+		all = append(all, e)
+	}
+	return all
+}
+
+func livePost(t *testing.T, base, path string, form url.Values) *http.Response {
+	t.Helper()
+	resp, err := http.PostForm(base+path, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("%s : jamais constaté en 10 s", what)
 }
 
 func TestChatRejectsInvalidMessage(t *testing.T) {
@@ -164,6 +351,11 @@ func TestCSRFGuard(t *testing.T) {
 	if evs := events(t, serve(h, req)); evs[len(evs)-1]["type"] != "done" {
 		t.Fatalf("same-origin : %s", types(evs))
 	}
+	cancel := httptest.NewRequest(http.MethodPost, "/cancel", nil)
+	cancel.Header.Set("Sec-Fetch-Site", "same-origin")
+	if rec := serve(h, cancel); rec.Code != 204 {
+		t.Fatalf("/cancel same-origin : %d", rec.Code)
+	}
 	get := httptest.NewRequest(http.MethodGet, "/", nil)
 	get.Header.Set("Sec-Fetch-Site", "cross-site")
 	if rec := serve(h, get); rec.Code != 200 {
@@ -171,6 +363,7 @@ func TestCSRFGuard(t *testing.T) {
 	}
 }
 
+// WEB-11 : métriques et totaux suivent chaque usage.
 func TestChatToolTurnStream(t *testing.T) {
 	fake := fakellm.Start(
 		fakellm.Reply{Calls: []fakellm.Call{{ID: "c1", Name: "list_dir", Args: []string{`{"path":"."}`}}}},
@@ -180,18 +373,27 @@ func TestChatToolTurnStream(t *testing.T) {
 	rec := serve(New(testOptions(t, fake)), chatReq(msg("liste")))
 	raw := rec.Body.String()
 	evs := events(t, rec)
-	if got := types(evs); got != "tool_begin,tool_args,usage,tool_call,tool_result,text,usage,done" {
+	if got := core(evs); got != "tool_begin,tool_args,usage,tool_call,tool_result,text,usage,done" {
 		t.Fatalf("événements : %s", got)
 	}
-	if call, res := evs[3], evs[4]; call["id"] != "c1" || res["id"] != "c1" || res["ok"] != true {
+	if got := types(evs); !strings.Contains(got, "usage,metrics,totals,tool_call") || !strings.Contains(got, "text,metrics,usage") {
+		t.Fatalf("métriques : %s", got)
+	}
+	call, res := find(evs, "tool_call"), find(evs, "tool_result")
+	if call["id"] != "c1" || res["id"] != "c1" || res["ok"] != true {
 		t.Fatalf("tool_call %v / tool_result %v", call, res)
 	}
-	if evs[5]["text"] != "Dossier listé : <a> & b" || !strings.Contains(raw, "listé : <a> & b") ||
-		strings.Contains(raw, `\u00e9`) || strings.Contains(raw, `\u003c`) {
+	if find(evs, "text")["text"] != "Dossier listé : <a> & b" || !strings.Contains(raw, "listé : <a> & b") ||
+		strings.Contains(raw, `\`+"u00e9") || strings.Contains(raw, `\`+"u003c") {
 		t.Fatalf("texte échappé : %q", raw)
 	}
+	tot := find(evs, "totals")
+	if tot["tokens_in"] != 10.0 || tot["api_calls"] != 1.0 || tot["context_window"] != 8192.0 || tot["context_source"] != "local" {
+		t.Fatalf("totals : %v", tot)
+	}
 	body := fake.Requests()[0].Body
-	if body["model"] != "fake-local" || body["messages"].([]any)[0].(map[string]any)["content"] != "LOCAL" {
+	system := body["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if body["model"] != "fake-local" || !strings.HasPrefix(system, "LOCAL\n\n# Ton moteur") {
 		t.Fatalf("requête modèle : %v", body)
 	}
 }
@@ -201,10 +403,11 @@ func TestChatCutStreamEmitsError(t *testing.T) {
 	defer fake.Close()
 	o := testOptions(t, fake)
 	evs := events(t, serve(New(o), chatReq(msg("salut"))))
-	if types(evs) != "text,error" || evs[1]["message"] != "erreur interne" || len(evs[1]) != 2 {
+	last := evs[len(evs)-1]
+	if core(evs) != "text,error" || last["message"] != "erreur interne" || len(last) != 2 {
 		t.Fatalf("événements : %v", evs)
 	}
-	if log := o.Log.(*bytes.Buffer).String(); !strings.Contains(log, "unexpected EOF") {
+	if log := o.Log.(*lockedBuffer).String(); !strings.Contains(log, "unexpected EOF") {
 		t.Fatalf("trace absente du journal : %q", log)
 	}
 }
@@ -212,9 +415,20 @@ func TestChatCutStreamEmitsError(t *testing.T) {
 func TestChatWithoutTextSaysOnlyThought(t *testing.T) {
 	fake := fakellm.Start(fakellm.Reply{Reasoning: []string{"je pense"}})
 	defer fake.Close()
-	evs := events(t, serve(New(testOptions(t, fake)), chatReq(msg("x"))))
-	if types(evs) != "reasoning,usage,text,done" || evs[2]["text"] != wantOnlyThought {
+	o := testOptions(t, fake)
+	h := New(o)
+	evs := events(t, serve(h, chatReq(msg("x"))))
+	if core(evs) != "reasoning,usage,text,done" || find(evs, "text")["text"] != wantOnlyThought {
 		t.Fatalf("événements : %v", evs)
+	}
+	// Texte du harnais : affiché et rejoué, jamais relu par le modèle comme sa réponse.
+	for _, m := range messages(t, o, focusID(h)) {
+		if m["role"] == "assistant" {
+			t.Fatalf("message assistant persisté : %v", m)
+		}
+	}
+	if tl := get(h, "/session/"+focusID(h)+"/timeline").Body.String(); !strings.Contains(tl, "seulement réfléchi") {
+		t.Fatalf("timeline : %s", tl)
 	}
 }
 
@@ -223,11 +437,10 @@ func TestChatKeepsSessionHistory(t *testing.T) {
 	defer fake.Close()
 	o := testOptions(t, fake)
 	o.DefaultModel = "fort"
-	made, newTools := 0, o.NewTools
-	o.NewTools = func() *tools.Registry { made++; return newTools() }
 	h := New(o)
 	events(t, serve(h, chatReq(msg("premier"))))
-	id := h.(*server).focus
+	waitBackground(h) // titre inféré du modèle distant
+	id := focusID(h)
 	if !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(id) {
 		t.Fatalf("id de session : %q", id)
 	}
@@ -239,21 +452,26 @@ func TestChatKeepsSessionHistory(t *testing.T) {
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/chat", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	if evs := events(t, serve(h, req)); types(evs) != "text,usage,done" {
+	if evs := events(t, serve(h, req)); core(evs) != "text,usage,done" {
 		t.Fatalf("second tour : %s", types(evs))
 	}
 
-	second := fake.Requests()[1].Body
+	var second map[string]any
+	for _, r := range fake.Requests() {
+		if n := len(r.Body["messages"].([]any)); n == 4 {
+			second = r.Body
+		}
+	}
 	var got []string
-	for _, m := range second["messages"].([]any) {
+	for _, m := range second["messages"].([]any)[1:] {
 		mm := m.(map[string]any)
 		got = append(got, fmt.Sprint(mm["role"], ":", mm["content"]))
 	}
-	if want := "system:FORT|user:premier|assistant:réponse 1|user:second"; strings.Join(got, "|") != want {
+	if want := "user:premier|assistant:réponse 1|user:second"; strings.Join(got, "|") != want {
 		t.Fatalf("historique : %s", strings.Join(got, "|"))
 	}
-	if second["model"] != "fake-fort" || made != 1 {
-		t.Fatalf("modèle %v, outils créés %d fois", second["model"], made)
+	if second["model"] != "fake-fort" || !strings.HasPrefix(second["messages"].([]any)[0].(map[string]any)["content"].(string), "FORT") {
+		t.Fatalf("modèle %v", second["model"])
 	}
 }
 
@@ -268,47 +486,23 @@ func TestChatUnknownDefaultModelFallsBackToFirst(t *testing.T) {
 	}
 }
 
-func TestChatBusySessionReturns429(t *testing.T) {
-	started, release := make(chan struct{}, 1), make(chan struct{})
+func TestStaticPages(t *testing.T) {
 	fake := fakellm.Start()
-	fake.Next = func(int) fakellm.Reply {
-		started <- struct{}{}
-		<-release
-		return fakellm.Reply{Text: []string{"ok"}}
-	}
 	defer fake.Close()
 	h := New(testOptions(t, fake))
-	first := make(chan *httptest.ResponseRecorder)
-	go func() { first <- serve(h, chatReq(msg("long"))) }()
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("la première génération n'a pas démarré")
+	want, _ := staticFS.ReadFile("static/app.js")
+	rec := get(h, "/static/app.js")
+	if ct := rec.Header().Get("Content-Type"); rec.Code != 200 || !strings.Contains(ct, "charset=utf-8") || rec.Body.String() != string(want) {
+		t.Fatalf("GET /static/app.js : %d (%s)", rec.Code, ct)
 	}
-	busy := serve(h, chatReq(msg("encore")))
-	close(release)
-	wantText(t, busy, 429, "session occupée")
-	if evs := events(t, <-first); types(evs) != "text,usage,done" {
-		t.Fatalf("première génération : %s", types(evs))
+	page := get(h, "/")
+	if ct := page.Header().Get("Content-Type"); page.Code != 200 || ct != "text/html; charset=utf-8" {
+		t.Fatalf("GET / : %d (%s)", page.Code, ct)
 	}
-	if evs := events(t, serve(h, chatReq(msg("après")))); types(evs) != "text,usage,done" {
-		t.Fatalf("session non libérée : %s", types(evs))
-	}
-}
-
-func TestStaticPages(t *testing.T) {
-	h := New(Options{})
-	want, _ := staticFS.ReadFile("static/index.html")
-	for _, p := range []string{"/", "/static/index.html"} {
-		rec := serve(h, httptest.NewRequest(http.MethodGet, p, nil))
-		if ct := rec.Header().Get("Content-Type"); rec.Code != 200 || ct != "text/html; charset=utf-8" || rec.Body.String() != string(want) {
-			t.Fatalf("GET %s : %d (%s)", p, rec.Code, ct)
-		}
-	}
-	if regexp.MustCompile(`src\s*=\s*["']?https?://`).Match(want) {
+	if regexp.MustCompile(`src\s*=\s*["']?https?://`).MatchString(page.Body.String()) {
 		t.Fatal("index.html référence une URL externe en src")
 	}
-	if rec := serve(h, httptest.NewRequest(http.MethodGet, "/static/absent.js", nil)); rec.Code != 404 {
+	if rec := get(h, "/static/absent.js"); rec.Code != 404 {
 		t.Fatalf("statique absent : %d", rec.Code)
 	}
 }
@@ -326,4 +520,15 @@ func TestWithCharset(t *testing.T) {
 			t.Errorf("withCharset(%q) = %q, attendu %q", in, got, want)
 		}
 	}
+}
+
+// readAll lit tout le corps d'une réponse réelle.
+func readAll(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

@@ -1,5 +1,5 @@
 // Commande go-loom : sert l'interface et l'API sur 127.0.0.1 (WEB-01). La racine de
-// données est le dossier courant (config/local.toml, models/).
+// données est le dossier courant (config/local.toml, models/, var/).
 package main
 
 import (
@@ -49,28 +49,33 @@ func run() error {
 		}
 	}
 
-	workspace := cfg.Workspace
-	if !filepath.IsAbs(workspace) {
-		workspace = filepath.Join(root, workspace)
+	abs := func(p string) string {
+		if p == "" || filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(root, p)
 	}
-	makers := map[string]func() tools.Spec{
-		"list_dir":  func() tools.Spec { return tools.ListDir(workspace) },
-		"read_file": func() tools.Spec { return tools.ReadFile(workspace, cfg.ReadFileMax) },
+	makers := map[string]func(web.ToolEnv) tools.Spec{
+		"list_dir":  func(env web.ToolEnv) tools.Spec { return tools.ListDir(env.Workspace) },
+		"read_file": func(env web.ToolEnv) tools.Spec { return tools.ReadFile(env.Workspace, cfg.ReadFileMax) },
 	}
-	var missing []string
+	var missing, available []string
 	for _, name := range cfg.Enabled {
 		if makers[name] == nil {
 			missing = append(missing, name)
+		} else {
+			available = append(available, name)
 		}
 	}
 	if len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "[go-loom] outils pas encore portés, ignorés : %s\n", strings.Join(missing, ", "))
 	}
-	newTools := func() *tools.Registry {
+	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
+	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
-		for _, name := range cfg.Enabled {
+		for _, name := range env.Active {
 			if mk := makers[name]; mk != nil {
-				specs = append(specs, mk())
+				specs = append(specs, mk(env))
 			}
 		}
 		return tools.NewRegistry(specs...)
@@ -78,8 +83,15 @@ func run() error {
 
 	handler := web.New(web.Options{
 		Models: models, DefaultModel: cfg.DefaultModel, NewTools: newTools,
+		Available: available, Enabled: cfg.Enabled,
 		PromptLocal: prompts.Local(), PromptStrong: prompts.Strong(),
 		MaxIters: cfg.MaxIters, Log: os.Stderr,
+		SessionsDir:  filepath.Join(filepath.Dir(abs(cfg.HistoryPath)), "sessions"),
+		Workspace:    abs(cfg.Workspace),
+		IdentitySoul: abs(cfg.SoulPath), IdentityUser: abs(cfg.UserPath), IdentityMemory: abs(cfg.MemoryPath),
+		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens,
+		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
+		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
 	if err != nil {

@@ -167,6 +167,111 @@ func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
 	}
 }
 
+// WEB-35, WEB-30, AGT-35 : sessions persistées sous var/sessions, relues après
+// redémarrage, titre inféré par le modèle distant après le tour.
+func TestBinaryPersistsSessionsAcrossRestart(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"Bonjour !"}}, fakellm.Reply{Text: []string{"Salutations"}})
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf("[chat]\nweb_port = %d\n", port))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	bin := buildBinary(t)
+
+	stop := startCmd(t, bin, root)
+	base := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"dis bonjour"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(raw), `"type":"session_title"`) || !strings.HasSuffix(strings.TrimSpace(string(raw)), `{"type":"done"}`) {
+		t.Fatalf("flux : %s", raw)
+	}
+	entries, _ := os.ReadDir(filepath.Join(root, "var", "sessions"))
+	var id string
+	for _, e := range entries {
+		if e.IsDir() {
+			id = e.Name()
+		}
+	}
+	if len(id) != 12 {
+		t.Fatalf("dossier de session : %v", entries)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(filepath.Join(root, "var", "sessions", id, "session.json"))
+		if strings.Contains(string(b), `"title": "Salutations"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("titre inféré absent : %s", b)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+
+	startCmd(t, bin, root)
+	list, err := http.Get(base + "sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Sessions []map[string]any `json:"sessions"`
+		Active   string           `json:"active"`
+	}
+	json.NewDecoder(list.Body).Decode(&got)
+	list.Body.Close()
+	if len(got.Sessions) != 1 || got.Sessions[0]["id"] != id || got.Sessions[0]["title"] != "Salutations" || got.Active != id {
+		t.Fatalf("après redémarrage : %+v", got)
+	}
+	tl, _ := http.Get(base + "session/" + id + "/timeline")
+	body, _ := io.ReadAll(tl.Body)
+	tl.Body.Close()
+	if !strings.Contains(string(body), `"content":"dis bonjour"`) || !strings.Contains(string(body), `"text":"Bonjour !"`) {
+		t.Fatalf("timeline : %s", body)
+	}
+	exp, _ := http.Get(base + "session/" + id + "/export")
+	exp.Body.Close()
+	if exp.StatusCode != 200 || exp.Header.Get("Content-Type") != "application/zip" {
+		t.Fatalf("export : %d %s", exp.StatusCode, exp.Header.Get("Content-Type"))
+	}
+}
+
+// startCmd lance le binaire, attend sa ligne d'URL et rend de quoi l'arrêter.
+func startCmd(t *testing.T, bin, root string) func() {
+	t.Helper()
+	cmd := exec.Command(bin)
+	cmd.Dir = root
+	stdout, _ := cmd.StdoutPipe()
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() { cmd.Process.Kill(); cmd.Wait() }
+	t.Cleanup(stop)
+	line := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		if sc.Scan() {
+			line <- sc.Text()
+		}
+		for sc.Scan() {
+		}
+	}()
+	select {
+	case l := <-line:
+		if !strings.HasPrefix(l, "[loom-chat] http://127.0.0.1:") {
+			t.Fatalf("ligne de démarrage : %q", l)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("le binaire n'a pas affiché son URL en 15 s")
+	}
+	return stop
+}
+
 func TestBinaryWithoutModelExitsWithMessage(t *testing.T) {
 	cmd := exec.Command(buildBinary(t))
 	cmd.Dir = t.TempDir()
