@@ -42,6 +42,9 @@ type ToolEnv struct {
 	DisabledSkills []string
 	SkillOverrides map[string]string
 	Model          string // id du modèle du tour : repli final de la délégation (MOD-38)
+	// Work : todos et notes de la session, lus et écrits dans session.json (MEM-06) ;
+	// nil hors d'un tour (amorçage du cache : schémas seulement).
+	Work tools.EditWork
 }
 
 // Options configure le serveur.

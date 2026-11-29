@@ -55,11 +55,15 @@ exécution réelle :
 - **multimédia** : génération d'image et de vidéo par ComfyUI, transcription sans
   sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
 
+Vague 4, vérifié par les tests et par le binaire contre le faux modèle : le plan
+(`manage_todos`) et les notes (`write_note`, `read_note`) vivent dans `session.json`,
+repris d'un tour à l'autre et après redémarrage, effacés par `/reset` (MEM-06).
+
 Pas encore porté : console de configuration (`/config/effective`, WEB-56), sélecteur de
-dossier natif (WEB-58), en-tête CSP (WEB-06), todos et notes persistés dans la session
-(MEM-06), fenêtre des distants lue chez le fournisseur (MOD-35). `web_search` a besoin de
-SearXNG (Docker) : le repli DuckDuckGo est bloqué par son anti-robot. La spec de
-comportement, qui définit la parité avec Loom, est dans [docs/spec/](docs/spec/README.md).
+dossier natif (WEB-58), en-tête CSP (WEB-06), fenêtre des distants lue chez le
+fournisseur (MOD-35). `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est
+bloqué par son anti-robot. La spec de comportement, qui définit la parité avec Loom, est
+dans [docs/spec/](docs/spec/README.md).
 
 ## Démarrer
 

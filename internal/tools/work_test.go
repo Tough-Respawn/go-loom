@@ -28,7 +28,7 @@ func TestCurrentDate(t *testing.T) {
 
 func TestManageTodos(t *testing.T) {
 	w := &Work{}
-	r := NewRegistry(ManageTodos(w))
+	r := NewRegistry(ManageTodos(w.Edit))
 	got := r.Run("manage_todos", map[string]any{"todos": []any{
 		map[string]any{"content": "A", "status": "completed"},
 		map[string]any{"content": " B ", "status": "wip"},
@@ -63,7 +63,7 @@ func TestManageTodos(t *testing.T) {
 
 func TestNotes(t *testing.T) {
 	w := &Work{}
-	r := NewRegistry(WriteNote(w), ReadNote(w))
+	r := NewRegistry(WriteNote(w.Edit), ReadNote(w.Edit))
 	if got := r.Run("read_note", map[string]any{}); got != "(aucune note)" {
 		t.Fatalf("vide : %q", got)
 	}
