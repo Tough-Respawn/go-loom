@@ -144,6 +144,7 @@ func New(o Options) http.Handler {
 	s := &server{o: o, mux: http.NewServeMux(), store: &session.Store{Root: o.SessionsDir},
 		live: map[string]*live{}, pending: map[string]chan bool{}, thinks: map[string]bool{}}
 	s.routes()
+	s.mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { serveStatic(w, r, "favicon.svg") })
 	return s
 }
 
@@ -460,7 +461,10 @@ func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
 		http.NotFound(w, r)
 		return
 	}
-	ct := mime.TypeByExtension(path.Ext(name))
+	ct := staticTypes[path.Ext(name)]
+	if ct == "" {
+		ct = mime.TypeByExtension(path.Ext(name))
+	}
 	if ct == "" {
 		ct = http.DetectContentType(b)
 	}
@@ -468,6 +472,10 @@ func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(b)
 }
+
+// staticTypes fixe le type des statiques de l'interface : le registre Windows peut
+// associer .js à text/plain, ce que le navigateur refuse pour un module ES.
+var staticTypes = map[string]string{".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".html": "text/html"}
 
 // withCharset ajoute `; charset=utf-8` à un type textuel qui n'en déclare pas (WEB-07).
 func withCharset(ct string) string {

@@ -18,12 +18,16 @@ llama-server, et dans un navigateur) :
 - une conversation avec un modèle OpenAI-compatible déclaré comme distant ;
 - la boucle d'outils (appels streamés, exécution, réinjection, plafond de tours) ;
 - les outils `list_dir` et `read_file` (texte, encodages Windows, lecture par fenêtre) ;
-- le flux SSE de `POST /chat` et une page minimale qui l'affiche.
+- le flux SSE de `POST /chat` et l'interface web (`internal/web/static/`, Preact + htm
+  sans étape de build, bibliothèques vendorées, hors ligne) : fil Markdown assaini avec
+  code et formules, cartes d'outils et de sous-agents, réflexion repliable, notes en vol,
+  Stop, palette « / », images jointes, onglets et vue partagée, sessions, jauge de contexte.
+  Banc manuel : `go run ./e2e/uibench -bin <binaire go-loom>` (faux modèle scripté).
 
 Pas encore là : le démarrage du serveur llama.cpp depuis le chat (le gestionnaire
 `internal/runtime` lance, bascule et arrête llama-server, mais l'interface ne l'appelle pas
 encore), la persistance des sessions, les
-autres outils, la composition complète du prompt système, le rendu markdown, et le reste
+autres outils, la composition complète du prompt système, et le reste
 de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
 
