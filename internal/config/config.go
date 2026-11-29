@@ -24,6 +24,22 @@ type Remote struct {
 	ID, BaseURL, Model, APIKey string
 	MaxTokens                  int  // 0 = aucun plafond envoyé (MOD-34)
 	Strong                     bool // palier fort, défaut true (MOD-36)
+	Context                    int  // fenêtre déclarée, prise dans la doc officielle (MOD-35)
+	Vision                     bool // accepte les images
+	ThinkingParam              bool // enable_thinking_param (MOD-33)
+	// Prix en dollars par million de tokens, 0 = inconnu (MOD-30).
+	PriceIn, PriceOut, PriceCached float64
+}
+
+// number lit un nombre TOML (entier ou flottant).
+func number(v any) float64 {
+	switch t := v.(type) {
+	case int64:
+		return float64(t)
+	case float64:
+		return t
+	}
+	return 0
 }
 
 // Server regroupe [server], [override] et les défauts machine (CFG-07, CFG-08, CFG-12).
@@ -254,6 +270,13 @@ func discoverRemotes(roots []string, base map[string]any) []Remote {
 				APIKey:    text(fields["api_key"]),
 				MaxTokens: integer(fields["max_tokens"]),
 				Strong:    true,
+				Context:   integer(fields["context"]),
+				Vision:    fields["vision"] == true,
+				// Extensions natives acceptées par l'endpoint (MOD-33).
+				ThinkingParam: fields["enable_thinking_param"] == true,
+				PriceIn:       number(fields["price_in"]),
+				PriceOut:      number(fields["price_out"]),
+				PriceCached:   number(fields["price_cached"]),
 			}
 			if s, ok := fields["strong"].(bool); ok {
 				rm.Strong = s
