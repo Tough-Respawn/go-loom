@@ -1,0 +1,9 @@
+# Instructions locales de l'assistant : jamais versionnées (comme dans Loom).
+CLAUDE.md
+# État machine (sessions, mémoire, cache, logs).
+var/
+# Poids des modèles.
+*.gguf
+# Binaires produits par go build.
+/bin/
+/dist/
