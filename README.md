@@ -56,7 +56,11 @@ Puis lance `go-loom.exe` et ouvre l'adresse affichée (`http://127.0.0.1:8000/` 
 défaut).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
-serveur modèle).
+serveur modèle). Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire
+déjà compilé.
+
+Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le test `e2e`
+et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.
 
 ## Cap
 
