@@ -1,0 +1,26 @@
+// Package prompts embarque les prompts système portés tels quels depuis Loom
+// (`loom/prompts/*.md`, validés par A/B, CTX-14).
+package prompts
+
+import (
+	_ "embed"
+	"strings"
+)
+
+var (
+	//go:embed chat.system.md
+	chatSystem string
+	//go:embed chat.system.strong.md
+	chatSystemStrong string
+)
+
+// load reproduit la lecture de Loom : sauts de ligne universels, bords nettoyés.
+func load(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+// Local est le prompt de base d'un modèle non fort.
+func Local() string { return load(chatSystem) }
+
+// Strong est le prompt de base d'un modèle fort.
+func Strong() string { return load(chatSystemStrong) }

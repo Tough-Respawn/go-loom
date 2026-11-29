@@ -1,0 +1,178 @@
+// Package e2e lance le vrai binaire go-loom contre le faux serveur modèle et le pilote
+// par HTTP, comme le ferait le navigateur.
+package e2e
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+)
+
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "go-loom")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	out, err := exec.Command("go", "build", "-o", bin, "../cmd/go-loom").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build : %v\n%s", err, out)
+	}
+	return bin
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// start lance le binaire dans root et attend sa ligne d'URL.
+func start(t *testing.T, bin, root string) string {
+	t.Helper()
+	cmd := exec.Command(bin)
+	cmd.Dir = root
+	stdout, _ := cmd.StdoutPipe()
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	select {
+	case l, ok := <-lines:
+		if !ok || !strings.HasPrefix(l, "[loom-chat] http://127.0.0.1:") {
+			t.Fatalf("ligne de démarrage inattendue : %q", l)
+		}
+		return strings.Fields(l)[1]
+	case <-time.After(15 * time.Second):
+		t.Fatal("le binaire n'a pas affiché son URL en 15 s")
+	}
+	return ""
+}
+
+func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{{ID: "c1", Name: "list_dir", Args: []string{`{"path":"."}`}}}},
+		fakellm.Reply{Text: []string{"Voilà : rapport.txt"}},
+	)
+	defer fake.Close()
+	root, workspace := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(workspace, "rapport.txt"), "x")
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(workspace)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+
+	base := start(t, buildBinary(t), root)
+	if base != fmt.Sprintf("http://127.0.0.1:%d/", port) {
+		t.Fatalf("URL annoncée : %s", base)
+	}
+
+	// WEB-01 : écoute sur la boucle locale seulement, l'IP LAN est refusée.
+	if addrs, _ := net.InterfaceAddrs(); len(addrs) > 0 {
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok || ipn.IP.IsLoopback() || ipn.IP.To4() == nil {
+				continue
+			}
+			if c, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", ipn.IP, port), 2*time.Second); err == nil {
+				c.Close()
+				t.Fatalf("connexion acceptée sur l'IP LAN %s", ipn.IP)
+			}
+			break
+		}
+	}
+
+	page, err := http.Get(base)
+	if err != nil || page.StatusCode != 200 {
+		t.Fatalf("GET / : %v %v", err, page)
+	}
+	page.Body.Close()
+
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"liste les fichiers"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream; charset=utf-8" {
+		t.Fatalf("POST /chat : %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	var types []string
+	var result map[string]any
+	for _, block := range strings.Split(strings.TrimSpace(string(raw)), "\n\n") {
+		var ev map[string]any
+		if !strings.HasPrefix(block, "data: ") || json.Unmarshal([]byte(strings.TrimPrefix(block, "data: ")), &ev) != nil {
+			t.Fatalf("trame invalide : %q", block)
+		}
+		typ, _ := ev["type"].(string)
+		types = append(types, typ)
+		if typ == "tool_result" {
+			result = ev
+		}
+	}
+	if types[len(types)-1] != "done" || result == nil || result["ok"] != true || result["preview"] != "rapport.txt" {
+		t.Fatalf("flux : types=%v tool_result=%v", types, result)
+	}
+	if !strings.Contains(string(raw), "Voilà") {
+		t.Fatalf("accents échappés ou texte absent : %s", raw)
+	}
+
+	reqs := fake.Requests()
+	first := reqs[0].Body
+	system := first["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if first["model"] != "fake-model" || !strings.Contains(system, "# Ta mémoire") || strings.Contains(system, "GOLDEN RULES") {
+		t.Fatalf("requête modèle : model=%v prompt fort attendu", first["model"])
+	}
+	names := []string{}
+	for _, tl := range first["tools"].([]any) {
+		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
+	}
+	if strings.Join(names, ",") != "list_dir,read_file" {
+		t.Fatalf("outils annoncés : %v", names)
+	}
+}
+
+func TestBinaryWithoutModelExitsWithMessage(t *testing.T) {
+	cmd := exec.Command(buildBinary(t))
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "[loom] Binaire llama-server ou modèle manquant") {
+		t.Fatalf("err=%v sortie=%q", err, out)
+	}
+}

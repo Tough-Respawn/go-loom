@@ -7,3 +7,10 @@ var/
 # Binaires produits par go build.
 /bin/
 /dist/
+/go-loom
+/go-loom.exe
+# Données locales d'un lancement depuis la racine du dépôt.
+/config/
+/models/
+# Traces de playwright-mcp.
+.playwright-mcp/
