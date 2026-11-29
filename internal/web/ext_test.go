@@ -155,3 +155,42 @@ func TestSkillCatalogAndUseSkillInTurn(t *testing.T) {
 		t.Fatalf("use_skill d'un skill désactivé : %v", res)
 	}
 }
+
+// EXT-08, WEB-57 : génération assistée d'un SKILL.md, rien n'est écrit sur disque.
+func TestSkillGenerate(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"```\n---\nname: x\n---\ncorps\n```"}}, fakellm.Reply{Status: 500, Body: "boom"})
+	defer fake.Close()
+	o, st := skillOptions(t, fake)
+	o.DefaultModel = "fort" // distant
+	h := New(o)
+	if rec := post(h, "/skill/generate", url.Values{"description": {" "}}); rec.Code != 400 || decodeJSON(t, rec)["error"] != "décris d'abord le skill" {
+		t.Fatalf("sans description : %d", rec.Code)
+	}
+	rec := post(h, "/skill/generate", url.Values{"description": {"test"}})
+	got := decodeJSON(t, rec)
+	src, _ := got["source"].(string)
+	if rec.Code != 200 || got["ok"] != true || !strings.HasPrefix(src, "---") || strings.Contains(src, "```") {
+		t.Fatalf("génération : %d %v", rec.Code, got)
+	}
+	body := fake.Requests()[0].Body
+	msgs := body["messages"].([]any)
+	user := msgs[1].(map[string]any)["content"].(string)
+	if body["max_tokens"] != 900.0 || msgs[0].(map[string]any)["content"] != "" || !strings.Contains(user, `(---\nname: nouveau-skill\ndescription:`) ||
+		!strings.HasSuffix(user, "\n\nSkill idea: test") {
+		t.Fatalf("requête : %v", body)
+	}
+	if entries, _ := os.ReadDir(st.UserDir); len(entries) != 0 {
+		t.Fatal("fichier écrit")
+	}
+	if rec := post(h, "/skill/generate", url.Values{"description": {"test"}}); rec.Code != 502 ||
+		!strings.HasPrefix(decodeJSON(t, rec)["error"].(string), "modèle injoignable : ") {
+		t.Fatalf("modèle en erreur : %d", rec.Code)
+	}
+	// Modèle local occupé : 409 sans attente.
+	o.DefaultModel, o.SessionsDir = "local", filepath.Join(t.TempDir(), "sessions")
+	h = New(o)
+	h.(*server).machine.try("génération", nil)
+	if rec := post(h, "/skill/generate", url.Values{"description": {"test"}}); rec.Code != 409 {
+		t.Fatalf("local occupé : %d", rec.Code)
+	}
+}
