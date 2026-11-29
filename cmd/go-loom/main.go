@@ -366,7 +366,7 @@ func run() error {
 		var out []delegate.Model
 		for _, m := range liveModels() {
 			out = append(out, delegate.Model{ID: m.ID, Name: m.Name, Client: m.Client, Extra: m.Extra, Remote: !m.Local,
-				Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context})
+				Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context, Vision: m.Vision})
 		}
 		return out
 	}
@@ -379,12 +379,15 @@ func run() error {
 		return &delegate.Runner{Models: tiers(), Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
 			SessionID: env.SessionID, System: subSystem, MaxTokens: cur.MaxTokens, Context: cur.Server.Context,
 			Permission: permission,
-			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+			Tools: func(cancel <-chan struct{}, vision bool, extra ...tools.Spec) *tools.Registry {
 				var specs []tools.Spec
 				cut := privateCut(env)
+				blind := false
 				for _, name := range env.Active {
 					switch {
 					case workerExcluded[name] || cut[name] != "" || env.SessionID == "" && sessionOnly[name]:
+					case name == "read_image" && !vision: // EXT-30 : modèle vision seulement
+						blind = true
 					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
 						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
 					case makers[name] != nil:
@@ -395,7 +398,11 @@ func run() error {
 				}
 				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi
 				specs = append(append(specs, ext...), extra...)
-				return markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
+				reg := markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
+				if blind {
+					reg.MarkUnavailable("read_image", tools.VisionUnavailable)
+				}
+				return reg
 			}}
 	}
 	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
