@@ -18,9 +18,14 @@ import (
 )
 
 // watch_video (OUT-39) : ce qu'une vidéo dit, jamais ce qu'elle montre. Sous-titres
-// existants (piste de la plateforme via yt-dlp, ou .vtt/.srt voisin d'un fichier).
-// ponytail: pas de transcription locale de l'audio (moteur à choisir par banc, voir
-// « À trancher » de 02-outils.md) ; sans sous-titres, erreur explicite.
+// existants (piste de la plateforme via yt-dlp, ou .vtt/.srt voisin d'un fichier),
+// sinon transcription locale de l'audio (whisper-server, DEP-02).
+
+// Speech est un passage transcrit : début en secondes, texte.
+type Speech struct {
+	Start float64
+	Text  string
+}
 
 // VideoConfig : dossiers et accès de watch_video.
 type VideoConfig struct {
@@ -30,6 +35,9 @@ type VideoConfig struct {
 	Web       WebConfig
 	// YtDlp lance yt-dlp et rend sa sortie standard ; nil = binaire yt-dlp du PATH.
 	YtDlp func(ctx context.Context, args ...string) ([]byte, error)
+	// Transcribe transcrit un fichier audio ou vidéo local ; rend les passages et la
+	// langue détectée. nil : transcription indisponible.
+	Transcribe func(ctx context.Context, path string) ([]Speech, string, error)
 }
 
 const paragraphSeconds = 30
@@ -166,6 +174,19 @@ type videoInfo struct {
 	} `json:"chapters"`
 	Subtitles trackList `json:"subtitles"`
 	Auto      trackList `json:"automatic_captions"`
+	// Flux audio choisi par `-f bestaudio/best` (contrôlés avant téléchargement).
+	URL              string `json:"url"`
+	RequestedFormats []struct {
+		URL string `json:"url"`
+	} `json:"requested_formats"`
+}
+
+func (v *videoInfo) formatURLs() []string {
+	var out []string
+	for _, f := range v.RequestedFormats {
+		out = append(out, f.URL)
+	}
+	return out
 }
 
 func decodeInfo(b []byte, v *videoInfo) error { return json.Unmarshal(b, v) }
@@ -236,19 +257,24 @@ func (c *VideoConfig) cachePath(key string) string {
 }
 
 func errNoTranscriber() error {
-	return Errorf("transcription locale indisponible : go-loom n'embarque pas encore de moteur de " +
-		"reconnaissance vocale ; seuls les sous-titres existants (piste de la vidéo, fichier .vtt " +
-		"ou .srt voisin) sont lus")
+	return Errorf("transcription locale indisponible : aucun moteur de transcription configuré " +
+		"([transcription] de la config) ; seuls les sous-titres existants (piste de la vidéo, " +
+		"fichier .vtt ou .srt voisin) sont lus")
 }
 
 func render(header, paragraphs []string) string {
 	return strings.Join(append(append(header, "--- Transcript ---"), paragraphs...), "\n") + "\n"
 }
 
+// ytdlp lit les métadonnées sans télécharger ; `-f bestaudio/best` y fait figurer
+// l'URL du flux audio choisi, contrôlée avant tout téléchargement (SEC-14).
 func (c *VideoConfig) ytdlp(url string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	return c.runYtDlp(2*time.Minute, "-J", "-f", "bestaudio/best", "--no-playlist", "--no-warnings", "--socket-timeout", "20", url)
+}
+
+func (c *VideoConfig) runYtDlp(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	args := []string{"-J", "--no-playlist", "--no-warnings", "--socket-timeout", "20", url}
 	if c.YtDlp != nil {
 		return c.YtDlp(ctx, args...)
 	}
@@ -369,11 +395,82 @@ func (c *VideoConfig) fromURL(url, lang string) (string, string, error) {
 		}
 	}
 	if len(paragraphs) == 0 {
-		return "", "", errNoTranscriber()
+		var lang string
+		if paragraphs, lang, err = c.transcribeRemote(raw, &info); err != nil {
+			return "", "", err
+		}
+		header = append(header, "Source du transcript : transcription locale Whisper "+
+			"(aucun sous-titre ; langue détectée : "+lang+")")
 	}
-	text := render(header, paragraphs)
+	text := render(header, orSilent(paragraphs))
 	c.save(cache, text)
 	return text, key, nil
+}
+
+func orSilent(paragraphs []string) []string {
+	if len(paragraphs) == 0 {
+		return []string{"(aucune parole détectée)"}
+	}
+	return paragraphs
+}
+
+// transcribe passe un fichier au moteur local et regroupe ses passages.
+func (c *VideoConfig) transcribe(path string) ([]string, string, error) {
+	if c.Transcribe == nil {
+		return nil, "", errNoTranscriber()
+	}
+	speech, lang, err := c.Transcribe(context.Background(), path)
+	if err != nil {
+		var te *Error
+		if errors.As(err, &te) {
+			return nil, "", err
+		}
+		return nil, "", Errorf("%s", err)
+	}
+	cues := make([]cue, len(speech))
+	for i, s := range speech {
+		cues[i] = cue{s.Start, s.Text}
+	}
+	return groupParagraphs(cues), lang, nil
+}
+
+// transcribeRemote télécharge l'audio seul (pas la vidéo) puis le transcrit ; les
+// hôtes des flux audio sont contrôlés avant le téléchargement (SEC-14).
+func (c *VideoConfig) transcribeRemote(raw []byte, info *videoInfo) ([]string, string, error) {
+	if c.Transcribe == nil {
+		return nil, "", errNoTranscriber()
+	}
+	for _, u := range append([]string{info.URL}, info.formatURLs()...) {
+		if u == "" {
+			continue
+		}
+		if _, reason := c.Web.Net.Web(context.Background(), u); reason != "" {
+			return nil, "", Errorf("URL média refusée : %s", reason)
+		}
+	}
+	dir, err := os.MkdirTemp("", "loom-video-")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(dir)
+	infoPath := filepath.Join(dir, "info.json")
+	if err := os.WriteFile(infoPath, raw, 0o644); err != nil {
+		return nil, "", err
+	}
+	// --load-info-json : yt-dlp télécharge ce qui a été contrôlé, sans nouvelle extraction.
+	if _, err := c.runYtDlp(30*time.Minute, "--load-info-json", infoPath, "-f", "bestaudio/best", "--no-playlist",
+		"--no-warnings", "--socket-timeout", "20", "-o", filepath.Join(dir, "audio.%(ext)s")); err != nil {
+		var te *Error
+		if errors.As(err, &te) {
+			return nil, "", err
+		}
+		return nil, "", ydlError(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "audio.*"))
+	if len(files) == 0 {
+		return nil, "", Errorf("téléchargement de l'audio vide")
+	}
+	return c.transcribe(files[0])
 }
 
 func durationPart(d float64) string {
@@ -415,9 +512,13 @@ func (c *VideoConfig) fromFile(path string) (string, string, error) {
 		break
 	}
 	if len(paragraphs) == 0 {
-		return "", "", errNoTranscriber()
+		var lang string
+		if paragraphs, lang, err = c.transcribe(path); err != nil {
+			return "", "", err
+		}
+		header = append(header, "Source du transcript : transcription locale Whisper (langue : "+lang+")")
 	}
-	text := render(header, paragraphs)
+	text := render(header, orSilent(paragraphs))
 	c.save(cache, text)
 	return text, key, nil
 }

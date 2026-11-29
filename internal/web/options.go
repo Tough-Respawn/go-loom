@@ -85,6 +85,8 @@ type Options struct {
 	StayAwake func() (release func())
 	// MonitorEvents vide les événements monitor en attente d'une session (AGT-31).
 	MonitorEvents func(sessionID string) []agent.MonitorEvent
+	// Media : modèles image et vidéo (WEB-21, MOD-39 à MOD-44) ; nil = aucun.
+	Media *MediaOptions
 
 	// Points d'accroche d'autres domaines ; nil = sans effet.
 	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)

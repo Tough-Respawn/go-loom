@@ -254,7 +254,8 @@ func (s *server) known(id string) bool {
 			return true
 		}
 	}
-	return false
+	_, media := s.mediaModel(id)
+	return media
 }
 
 // defaultModel : dernier modèle choisi s'il est encore connu, sinon `[chat]
@@ -290,6 +291,9 @@ func (s *server) kind(id string) string {
 		if m.ID == id && !m.Local {
 			return "remote"
 		}
+	}
+	if mm, ok := s.mediaModel(id); ok {
+		return mm.Kind // image ou video
 	}
 	return "local"
 }
@@ -372,8 +376,13 @@ func (m *machine) state() (string, func()) {
 // maintenance en cours est préempté, une vraie génération est attendue et le flux le
 // dit une fois (WEB-23). Faux si ctx se termine avant.
 func (s *server) acquireMachine(ctx context.Context, write func(agent.Event)) bool {
+	return s.acquireMachineAs(ctx, write, "génération")
+}
+
+// acquireMachineAs prend le verrou local pour la raison donnée (`génération`, `image`).
+func (s *server) acquireMachineAs(ctx context.Context, write func(agent.Event), why string) bool {
 	toldAbort, toldBusy := false, false
-	for !s.machine.try("génération", nil) {
+	for !s.machine.try(why, nil) {
 		reason, abort := s.machine.state()
 		switch {
 		case (reason == "prime" || reason == "keepwarm" || reason == "maintenance") && abort != nil:

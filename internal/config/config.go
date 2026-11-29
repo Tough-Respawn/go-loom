@@ -74,6 +74,8 @@ type Config struct {
 	Locals              []Local  // triés par id
 	Ignored             []string // une ligne par local ignoré, pour stderr (MOD-02)
 	Remotes             []Remote // triés par id
+	Media               []Media  // modèles image et vidéo, triés par id (MOD-39)
+	Transcription       Transcription
 
 	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
 	WebSearch      WebSearch
@@ -170,6 +172,10 @@ func Load(root string) (*Config, error) {
 	}
 	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
 	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
+	var mediaIgnored []string
+	c.Media, mediaIgnored = DiscoverMedia(c.ModelsRoots)
+	c.Ignored = append(c.Ignored, mediaIgnored...)
+	c.Transcription = transcription(table(merged, "transcription"))
 	c.DefaultModel = defaultModel(text(chat["default_model"]), c.Locals, c.Remotes)
 	// Défauts codés de Loom (`loom/tools/web.py:70-79`, `loom/config.py:67-77`) et CFG-19.
 	ws, me := table(merged, "web_search"), table(merged, "memory")

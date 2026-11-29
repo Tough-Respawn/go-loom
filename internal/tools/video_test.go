@@ -2,12 +2,17 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Tough-Respawn/go-loom/internal/netguard"
 )
 
 const srt = "1\n00:00:01,000 --> 00:00:03,000\n<i>Bonjour</i> &amp; bienvenue\n\n" +
@@ -145,5 +150,92 @@ func TestWatchVideoURL(t *testing.T) {
 	r.Run("watch_video", map[string]any{"url": "https://videos.test/w?v=1"})
 	if calls != before+1 || len(fn.dialed()) != 1 {
 		t.Fatalf("cache : yt-dlp %d appels, sous-titres retéléchargés %v", calls-before, fn.dialed())
+	}
+}
+
+// newWebNet : faux résolveur du banc, sans serveur (aucune connexion attendue).
+func newWebNet() *netguard.Guard {
+	return &netguard.Guard{Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
+		ip, ok := fakeDNS[host]
+		if !ok {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr(ip)}, nil
+	}}
+}
+
+// transcriber simule le moteur local (whisper-server) et note les fichiers reçus.
+func transcriber(seen *[]string, speech []Speech) func(context.Context, string) ([]Speech, string, error) {
+	return func(_ context.Context, path string) ([]Speech, string, error) {
+		b, _ := os.ReadFile(path)
+		*seen = append(*seen, filepath.Base(path)+"="+string(b))
+		return speech, "en", nil
+	}
+}
+
+func TestWatchVideoTranscribesLocalFileWithoutSubtitles(t *testing.T) { // OUT-39
+	cfg := videoCfg(t, DefaultWebConfig())
+	var seen []string
+	cfg.Transcribe = transcriber(&seen, []Speech{{0.5, "Alright, so here we are."}, {12, "one of the elephants."}, {40, "the end."}})
+	write(t, filepath.Join(cfg.Workspace, "zoo.mp4"), "MP4")
+	path := filepath.Join(cfg.Workspace, "zoo.mp4")
+	want := "Fichier : " + path + "\nSource du transcript : transcription locale Whisper (langue : en)\n--- Transcript ---\n" +
+		"[00:00] Alright, so here we are. one of the elephants.\n[00:40] the end.\n" + notice("fichier vidéo "+path)
+	r := NewRegistry(WatchVideo(cfg))
+	if got := r.Run("watch_video", map[string]any{"url": "zoo.mp4"}); got != want {
+		t.Fatalf("got %q", got)
+	}
+	r.Run("watch_video", map[string]any{"url": "zoo.mp4"})
+	if len(seen) != 1 || seen[0] != "zoo.mp4=MP4" {
+		t.Fatalf("transcriptions : %v (le second appel doit venir du cache)", seen)
+	}
+	cfg.Transcribe = transcriber(&seen, nil)
+	write(t, filepath.Join(cfg.Workspace, "muet.wav"), "W")
+	if got := NewRegistry(WatchVideo(cfg)).Run("watch_video", map[string]any{"url": "muet.wav"}); !strings.Contains(got, "--- Transcript ---\n(aucune parole détectée)\n") {
+		t.Fatalf("sans parole : %q", got)
+	}
+}
+
+func TestWatchVideoDownloadsAudioWhenNoSubtitles(t *testing.T) { // OUT-39, SEC-14
+	cfg := videoCfg(t, DefaultWebConfig())
+	fakeDNS["videos.test"] = "93.184.216.34"
+	fakeDNS["cdn.test"] = "93.184.216.35"
+	defer delete(fakeDNS, "videos.test")
+	defer delete(fakeDNS, "cdn.test")
+	cfg.Web.Net = newWebNet()
+	var seen []string
+	cfg.Transcribe = transcriber(&seen, []Speech{{3, "bonjour à tous"}})
+	var downloads [][]string
+	infos := map[string]string{
+		"https://videos.test/a": `{"id":"a1","extractor_key":"Youtube","title":"Sans sous-titres","url":"https://cdn.test/a.webm","requested_formats":[{"url":"https://cdn.test/a.webm"}]}`,
+		"https://videos.test/b": `{"id":"b1","title":"Piège","url":"http://127.0.0.1:9/audio.webm"}`,
+	}
+	cfg.YtDlp = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "-J" {
+			if !strings.Contains(strings.Join(args, " "), "-f bestaudio/best") {
+				return nil, fmt.Errorf("format audio non demandé : %v", args)
+			}
+			return []byte(infos[args[len(args)-1]]), nil
+		}
+		downloads = append(downloads, args)
+		var info map[string]any
+		b, _ := os.ReadFile(args[1])
+		if args[0] != "--load-info-json" || json.Unmarshal(b, &info) != nil {
+			return nil, fmt.Errorf("téléchargement sans info JSON : %v", args)
+		}
+		out := strings.Replace(args[len(args)-1], "%(ext)s", "webm", 1)
+		os.WriteFile(out, []byte("OPUS"), 0o644)
+		return nil, nil
+	}
+	r := NewRegistry(WatchVideo(cfg))
+	got := r.Run("watch_video", map[string]any{"url": "https://videos.test/a"})
+	if !strings.Contains(got, "Source du transcript : transcription locale Whisper (aucun sous-titre ; langue détectée : en)\n--- Transcript ---\n[00:03] bonjour à tous\n") {
+		t.Fatalf("got %q", got)
+	}
+	if len(seen) != 1 || seen[0] != "audio.webm=OPUS" || len(downloads) != 1 {
+		t.Fatalf("audio : %v, téléchargements %v", seen, downloads)
+	}
+	if got := r.Run("watch_video", map[string]any{"url": "https://videos.test/b"}); got != "erreur: URL média refusée : hôte interdit (adresse interne/privée : 127.0.0.1)" || len(downloads) != 1 {
+		t.Fatalf("hôte du flux audio : %q, téléchargements %v", got, downloads)
 	}
 }

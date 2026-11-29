@@ -130,6 +130,9 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusNotFound, "session supprimée")
 		return
 	}
+	if s.mediaTurn(w, r, l, message) { // modèle image ou vidéo (WEB-21)
+		return
+	}
 	s.turn(w, r, l, message, display, note)
 }
 
@@ -273,6 +276,9 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 			return
 		}
 		defer s.machine.release()
+		if n := s.freeImageEngines(m.ID); n != "" { // VRAM rendue par les moteurs image (MOD-43)
+			write(agent.Event{Type: "notice", Fields: map[string]any{"text": n}})
+		}
 		// Démarrage ou bascule du serveur local sous le verrou machine (WEB-13, WEB-23).
 		if s.o.Ensure != nil {
 			seq := 0

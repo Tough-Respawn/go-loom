@@ -3,12 +3,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/media"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
@@ -67,6 +70,21 @@ func run() error {
 	servers := tools.NewServers()
 	defer monitors.StopAll()
 	defer servers.StopAll()
+	// Moteurs multimédia externes, lancés à la demande et tués avec go-loom (DEP-02) :
+	// ComfyUI par couple (comfy_dir, comfy_port) (MOD-40), whisper-server (OUT-39).
+	var engines media.Engines
+	defer engines.StopAll()
+	tr := cfg.Transcription
+	whisperModel := tr.Model
+	if !filepath.IsAbs(whisperModel) {
+		whisperModel = filepath.Join(root, whisperModel)
+	}
+	whisper := &media.Whisper{Bin: tr.Bin, Model: whisperModel, Threads: tr.Threads, FFmpeg: tr.FFmpeg,
+		LogPath: filepath.Join(root, "var", "logs", "whisper.log")}
+	if whisper.Threads <= 0 {
+		whisper.Threads = max(1, goruntime.NumCPU()/2) // cœurs physiques : mieux que tous les fils (banc 2026-11-29)
+	}
+	defer whisper.Stop()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -74,6 +92,8 @@ func run() error {
 		mgr.Stop()
 		monitors.StopAll()
 		servers.StopAll()
+		engines.StopAll()
+		whisper.Stop()
 		os.Exit(0)
 	}()
 
@@ -135,6 +155,16 @@ func run() error {
 	webCfg.FetchPages, webCfg.MaxCharsPerPage, webCfg.FetchMaxBytes = ws.FetchPages, ws.MaxCharsPerPage, ws.FetchMaxBytes
 	webCfg.EnsureSearxng = (&searxng.Manager{Root: root}).EnsureRunning
 	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
+	// Modèles image et vidéo : choix du sélecteur, générés par ComfyUI (WEB-21, MOD-39 à MOD-43).
+	sizes := map[string]int{}
+	for _, l := range cfg.Locals {
+		sizes[l.ID] = l.SizeMB
+	}
+	mediaOpts := &web.MediaOptions{RefinePrompt: prompts.ImageRefine(), UnloadLocal: mgr.Unload,
+		RAMAvailableMB: media.RAMAvailableMB, LocalSizeMB: func(id string) int { return sizes[id] }}
+	for _, m := range cfg.Media {
+		mediaOpts.Add(web.MediaModel{Media: m, Engine: engines.For(m.ComfyDir, m.ComfyPort)})
+	}
 
 	// Outils construits par session, liés à son dossier de travail (WEB-31).
 	browserOpts := func(env web.ToolEnv) tools.BrowserOptions { return tools.BrowserOptions{Offline: env.Private} }
@@ -168,7 +198,15 @@ func run() error {
 		"web_search":   func(web.ToolEnv) tools.Spec { return tools.WebSearch(webCfg) },
 		"fetch_url":    func(web.ToolEnv) tools.Spec { return tools.FetchURL(webCfg) },
 		"watch_video": func(env web.ToolEnv) tools.Spec {
-			return tools.WatchVideo(tools.VideoConfig{Workspace: env.Workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg})
+			return tools.WatchVideo(tools.VideoConfig{Workspace: env.Workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg,
+				Transcribe: func(ctx context.Context, path string) ([]tools.Speech, string, error) {
+					segs, lang, err := whisper.Transcribe(ctx, path)
+					out := make([]tools.Speech, len(segs))
+					for i, s := range segs {
+						out[i] = tools.Speech(s)
+					}
+					return out, lang, err
+				}})
 		},
 		"recall": func(env web.ToolEnv) tools.Spec {
 			if env.Private { // SEC-22 : pas de résumé par un modèle en session privée
@@ -243,6 +281,7 @@ func run() error {
 		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens,
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
+		Media:            mediaOpts,
 		SystemBlock:      tools.SystemBlock(),
 		StopMonitors:     func(id string) { monitors.StopSession(id) },
 		MonitorEvents: func(id string) []agent.MonitorEvent {
