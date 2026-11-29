@@ -24,7 +24,7 @@ func TestDefaultsWithoutLocalFile(t *testing.T) {
 		c.ReadFileMax != 40000 || c.Workspace != "." || c.RequestTimeout != 120 || c.MaxRetries != 6 {
 		t.Fatalf("défauts : %+v", c)
 	}
-	if strings.Join(c.Enabled, ",") != "list_dir,read_file,calculate,current_date,web_search,fetch_url,manage_todos,write_note,read_note,recall,remember" {
+	if strings.Join(c.Enabled, ",") != "list_dir,read_file,calculate,current_date,web_search,fetch_url,watch_video,manage_todos,write_note,read_note,recall,remember" {
 		t.Fatalf("outils : %v", c.Enabled)
 	}
 }

@@ -94,8 +94,11 @@ func run() error {
 		"current_date": func() tools.Spec { return tools.CurrentDate(time.Now) },
 		"web_search":   func() tools.Spec { return tools.WebSearch(webCfg) },
 		"fetch_url":    func() tools.Spec { return tools.FetchURL(webCfg) },
-		"recall":       func() tools.Spec { return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold) },
-		"remember":     func() tools.Spec { return tools.Remember(mem, identity) },
+		"watch_video": func() tools.Spec {
+			return tools.WatchVideo(tools.VideoConfig{Workspace: workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg})
+		},
+		"recall":   func() tools.Spec { return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold) },
+		"remember": func() tools.Spec { return tools.Remember(mem, identity) },
 	}
 	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
 	work := map[string]func(*tools.Work) tools.Spec{

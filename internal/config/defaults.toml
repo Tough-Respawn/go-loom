@@ -15,7 +15,7 @@ max_iters = 500
 # Ordre de Loom (CFG-10), réduit aux outils déjà portés.
 enabled = [
     "list_dir", "read_file", "calculate", "current_date",
-    "web_search", "fetch_url",
+    "web_search", "fetch_url", "watch_video",
     "manage_todos", "write_note", "read_note", "recall", "remember",
 ]
 workspace_dir = "."

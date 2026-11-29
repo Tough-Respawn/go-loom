@@ -78,7 +78,7 @@ func TestBinaryRunsCalcDateNotesMemoryAndSSRFGuard(t *testing.T) {
 	for _, tl := range reqs[0].Body["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_dir,read_file,calculate,current_date,web_search,fetch_url,manage_todos,write_note,read_note,recall,remember" {
+	if strings.Join(names, ",") != "list_dir,read_file,calculate,current_date,web_search,fetch_url,watch_video,manage_todos,write_note,read_note,recall,remember" {
 		t.Fatalf("outils armés : %v", names)
 	}
 	first := map[string]string{}
