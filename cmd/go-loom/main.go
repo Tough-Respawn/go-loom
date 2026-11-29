@@ -15,6 +15,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/hf"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
@@ -58,6 +59,8 @@ func run() error {
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
 	defer mgr.Stop()
 	awake := runtime.NewStayAwake()
+	// Poids manquants téléchargés au lancement, garde-éveil tenu (MOD-05).
+	mgr.Fetch, mgr.Awake = (&hf.Client{}).Ensure, awake
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
