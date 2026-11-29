@@ -364,12 +364,15 @@ func (t *turn) injectMonitor() int {
 	for _, ev := range events {
 		id := "monitor_event_" + ev.ID
 		args := `{"action": "event", "monitor_id": ` + pyJSON(ev.MonitorID) + `}`
-		t.convo = append(t.convo,
-			map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+		pair := []map[string]any{
+			{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
 				"id": id, "type": "function", "function": map[string]any{"name": "monitor", "arguments": args}}}},
-			map[string]any{"role": "tool", "tool_call_id": id, "content": ev.ModelContent})
+			{"role": "tool", "tool_call_id": id, "content": ev.ModelContent},
+		}
+		t.convo = append(t.convo, pair...)
+		// `_pair` : champ interne pour la persistance (session.json), retiré avant diffusion.
 		t.emit(Event{"monitor_event", map[string]any{"monitor_id": ev.MonitorID, "description": ev.Description,
-			"text": ev.Text, "final": ev.Final}})
+			"text": ev.Text, "final": ev.Final, "_pair": pair}})
 	}
 	return len(events)
 }

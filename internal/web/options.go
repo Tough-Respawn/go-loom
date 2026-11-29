@@ -36,6 +36,7 @@ type ToolEnv struct {
 	Scratch   string   // bac à sable de la session
 	Active    []string // outils actifs de la session, dans l'ordre d'annonce
 	Private   bool     // session privée : outils sortants retirés (SEC-21 à SEC-24)
+	Vision    bool     // le modèle du tour voit les images : read_image armé (OUT-20)
 }
 
 // Options configure le serveur.
@@ -82,6 +83,8 @@ type Options struct {
 	Permission func(name string, args map[string]any) agent.Decision
 	// StayAwake empêche la veille pendant un tour et rend la fonction qui la libère (MOD-47).
 	StayAwake func() (release func())
+	// MonitorEvents vide les événements monitor en attente d'une session (AGT-31).
+	MonitorEvents func(sessionID string) []agent.MonitorEvent
 
 	// Points d'accroche d'autres domaines ; nil = sans effet.
 	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)

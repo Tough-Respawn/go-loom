@@ -400,7 +400,7 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l.mu.Lock()
 	history := slices.Clone(l.s.Conv.Messages)
 	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
-		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly}
+		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly, Vision: t.m.Vision}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	if len(history) == 0 || history[len(history)-1]["role"] != "user" {
@@ -433,6 +433,9 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 			t.notes = append(t.notes, notes...)
 			return texts
 		},
+	}
+	if s.o.MonitorEvents != nil {
+		a.Monitor = func() []agent.MonitorEvent { return s.o.MonitorEvents(l.id) }
 	}
 	if s.o.Permission != nil {
 		a.Permission = func(name string, args map[string]any) agent.Decision {
@@ -531,9 +534,19 @@ func (t *turn) on(e agent.Event) {
 			e.Fields["note"], t.notes = t.notes[0], t.notes[1:]
 		}
 		t.midNote(e)
+	case "monitor_event":
+		// La paire appel/résultat vue par le modèle est persistée à sa position, après la
+		// réponse déjà reçue ; le flux ne garde que les champs de WEB-11 (AGT-31).
+		if pair, ok := e.Fields["_pair"].([]map[string]any); ok {
+			delete(e.Fields, "_pair")
+			t.persist()
+			t.s.update(t.l, func(s *session.Session) { s.Conv.Messages = append(s.Conv.Messages, pair...) })
+			t.answer, t.idx, t.a0 = "", -1, len(t.actions)
+		}
+		t.tl(e.Type, e.Fields)
 	case "user", "tool_request":
 		// Émis côté web : midNote persiste et diffuse la note, confirm diffuse la demande.
-	case "tool_call", "parallel", "harness", "monitor_event", "artifact", "subagent_start", "subagent_tool_call",
+	case "tool_call", "parallel", "harness", "artifact", "subagent_start", "subagent_tool_call",
 		"subagent_tool_result", "subagent_usage", "subagent_end":
 		t.tl(e.Type, e.Fields)
 	default:

@@ -773,3 +773,37 @@ func TestToolDecisionTargetsItsSession(t *testing.T) {
 		t.Fatal("a a reçu une décision qui ne le visait pas")
 	}
 }
+
+// AGT-31 : un événement monitor entre comme une paire appel/résultat `monitor_event_*`,
+// persistée dans session.json ; le flux ne porte que les champs de WEB-11.
+func TestMonitorEventEntersConversation(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"vu"}})
+	defer fake.Close()
+	o := testOptions(t, fake)
+	served := false
+	o.MonitorEvents = func(string) []agent.MonitorEvent {
+		if served {
+			return nil
+		}
+		served = true
+		return []agent.MonitorEvent{{ID: "e1", MonitorID: "m1", Description: "build", Text: "ok", ModelContent: "[monitor] ok", Final: true}}
+	}
+	h := New(o)
+	evs := events(t, serve(h, chatReq(msg("surveille"))))
+	ev := find(evs, "monitor_event")
+	if ev == nil || ev["monitor_id"] != "m1" || ev["text"] != "ok" || ev["_pair"] != nil {
+		t.Fatalf("monitor_event : %v", ev)
+	}
+	var ids []string
+	for _, m := range messages(t, o, focusID(h)) {
+		if calls, ok := m["tool_calls"].([]any); ok {
+			ids = append(ids, calls[0].(map[string]any)["id"].(string))
+		}
+		if m["role"] == "tool" {
+			ids = append(ids, "tool:"+m["tool_call_id"].(string)+":"+m["content"].(string))
+		}
+	}
+	if strings.Join(ids, "|") != "monitor_event_e1|tool:monitor_event_e1:[monitor] ok" {
+		t.Fatalf("paire persistée : %v", ids)
+	}
+}
