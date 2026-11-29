@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -130,6 +131,31 @@ func TestTimeline(t *testing.T) {
 	st.ClearTimeline(s.ID)
 	if _, err := os.Stat(filepath.Join(st.Root, s.ID, "timeline.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("timeline non effacée")
+	}
+}
+
+// Sous Windows, une sauvegarde pendant qu'un autre lit session.json ne doit pas se
+// perdre (constaté au banc e2e : rename refusé, titre jamais écrit).
+func TestSaveWhileReading(t *testing.T) {
+	st := newStore(t)
+	s, _ := st.Create(".", "", NewConversation())
+	path := filepath.Join(st.Root, s.ID, "session.json")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 300; i++ {
+			os.ReadFile(path)
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		s.Title = "t" + strconv.Itoa(i)
+		if err := st.Save(s); err != nil {
+			t.Fatalf("sauvegarde %d : %v", i, err)
+		}
+	}
+	<-done
+	if st.Load(s.ID).Title != "t99" {
+		t.Fatal("dernière sauvegarde perdue")
 	}
 }
 

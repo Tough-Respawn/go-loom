@@ -235,7 +235,14 @@ func marshal(v any, indent string) []byte {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
-func atomicWrite(path string, data []byte) error {
+func atomicWrite(path string, data []byte) error { return WriteAtomic(path, data) }
+
+// WriteAtomic écrit un fichier via un temporaire au nom unique puis un remplacement.
+// Sous Windows, remplacer un fichier qu'un autre lit échoue : le remplacement est
+// retenté brièvement au lieu de perdre l'écriture.
+// ponytail: 50 essais espacés de 10 ms ; un lecteur qui garde le fichier ouvert plus
+// longtemps fait encore échouer l'écriture.
+func WriteAtomic(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
@@ -244,8 +251,16 @@ func atomicWrite(path string, data []byte) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
+	for i := 0; err == nil; i++ {
 		err = os.Rename(f.Name(), path)
+		if err == nil || i == 49 {
+			break
+		}
+		if _, statErr := os.Stat(filepath.Dir(path)); statErr != nil {
+			break // dossier supprimé : inutile d'insister
+		}
+		time.Sleep(10 * time.Millisecond)
+		err = nil
 	}
 	if err != nil {
 		os.Remove(f.Name())
@@ -253,10 +268,12 @@ func atomicWrite(path string, data []byte) error {
 	return err
 }
 
-// List rend les sessions triées par updated_at décroissant ; JSON illisible ignoré.
+// List rend les sessions triées par updated_at décroissant, puis par date d'écriture de
+// session.json (updated_at est à la seconde) ; JSON illisible ignoré.
 func (st *Store) List() []Meta {
 	entries, _ := os.ReadDir(st.Root)
 	var out []Meta
+	written := map[string]time.Time{}
 	for _, e := range entries {
 		if !e.IsDir() || !ValidID(e.Name()) {
 			continue
@@ -265,9 +282,17 @@ func (st *Store) List() []Meta {
 		if s == nil {
 			continue
 		}
+		if info, err := os.Stat(filepath.Join(st.Dir(s.ID), "session.json")); err == nil {
+			written[s.ID] = info.ModTime()
+		}
 		out = append(out, Meta{ID: s.ID, Title: s.Title, Workspace: s.Workspace, UpdatedAt: s.UpdatedAt, Model: s.Conv.Model})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return written[out[i].ID].After(written[out[j].ID])
+	})
 	return out
 }
 

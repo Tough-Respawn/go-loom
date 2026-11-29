@@ -125,7 +125,9 @@ func Render(p Parts) string {
 			"Si on te demande quel modèle/moteur tu utilises, réponds-le honnêtement et " +
 			"directement (ce nom), sans esquiver.")
 	}
-	b.WriteString("\n\n" + p.System)
+	if p.System != "" {
+		b.WriteString("\n\n" + p.System)
+	}
 	b.WriteString("\n\n# Dossier de travail courant\n" + WorkspaceText(p.Workspace, p.ProjectMaxTokens))
 	if p.Scratch != "" {
 		b.WriteString("\n\n# Bac à sable de la session\n" + ScratchText(p.Scratch))
@@ -334,21 +336,7 @@ func AppendLine(path, line string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.WriteString(body + "\n")
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
+	return session.WriteAtomic(path, []byte(body+"\n"))
 }
 
 const scratchPyproject = "[project]\nname = \"loom-scratch\"\nversion = \"0\"\nrequires-python = \">=3.11\"\n" +
