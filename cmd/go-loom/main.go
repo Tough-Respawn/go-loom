@@ -1,0 +1,90 @@
+// Commande go-loom : sert l'interface et l'API sur 127.0.0.1 (WEB-01). La racine de
+// données est le dossier courant (config/local.toml, models/).
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/prompts"
+	"github.com/Tough-Respawn/go-loom/internal/tools"
+	"github.com/Tough-Respawn/go-loom/internal/web"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	root, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return fmt.Errorf("[loom] config illisible : %w", err)
+	}
+	// ponytail: modèles distants seulement ; le serveur llama.cpp local géré et
+	// l'installation guidée (WEB-01, MOD-09) viennent dans une tranche suivante.
+	if len(cfg.Remotes) == 0 {
+		return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant")
+	}
+	timeout := time.Duration(cfg.RequestTimeout) * time.Second
+	models := make([]web.Model, len(cfg.Remotes))
+	for i, r := range cfg.Remotes {
+		models[i] = web.Model{
+			ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
+			Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
+				ConnectTimeout: timeout, ReadTimeout: timeout},
+		}
+	}
+
+	workspace := cfg.Workspace
+	if !filepath.IsAbs(workspace) {
+		workspace = filepath.Join(root, workspace)
+	}
+	makers := map[string]func() tools.Spec{
+		"list_dir":  func() tools.Spec { return tools.ListDir(workspace) },
+		"read_file": func() tools.Spec { return tools.ReadFile(workspace, cfg.ReadFileMax) },
+	}
+	var missing []string
+	for _, name := range cfg.Enabled {
+		if makers[name] == nil {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		fmt.Fprintf(os.Stderr, "[go-loom] outils pas encore portés, ignorés : %s\n", strings.Join(missing, ", "))
+	}
+	newTools := func() *tools.Registry {
+		var specs []tools.Spec
+		for _, name := range cfg.Enabled {
+			if mk := makers[name]; mk != nil {
+				specs = append(specs, mk())
+			}
+		}
+		return tools.NewRegistry(specs...)
+	}
+
+	handler := web.New(web.Options{
+		Models: models, DefaultModel: cfg.DefaultModel, NewTools: newTools,
+		PromptLocal: prompts.Local(), PromptStrong: prompts.Strong(),
+		MaxIters: cfg.MaxIters, Log: os.Stderr,
+	})
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("[loom-chat] http://127.0.0.1:%d/  (modèle: http://127.0.0.1:%d/v1)\n", cfg.WebPort, cfg.ServerPort)
+	return http.Serve(ln, handler)
+}

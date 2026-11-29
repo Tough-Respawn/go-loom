@@ -1,0 +1,22 @@
+# Défauts de go-loom : sous-ensemble du config/defaults.toml de Loom, mêmes noms et
+# mêmes valeurs. Surchargé clé par clé par config/local.toml (CFG-01).
+
+[server]
+port = 8080
+
+[chat]
+web_port = 8000
+request_timeout = 120
+max_retries = 6
+max_iters = 500
+# default_model = "<id d'un modèle>"
+
+[tools]
+enabled = ["list_dir", "read_file"]
+workspace_dir = "."
+read_file_max_bytes = 40000
+
+[storage]
+# Chaîne ou liste de racines ; relative à la racine de données (dossier courant).
+# Les modèles distants vivent dans <racine>/remote/<id>/model.toml (MOD-30).
+models_root = "models"
