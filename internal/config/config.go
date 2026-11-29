@@ -293,9 +293,20 @@ func merge(base, over map[string]any) {
 	}
 }
 
+// remoteBaseKeys : clés de [remote] retenues comme base commune ; toute autre est
+// ignorée, api_key_env compris (CFG-04).
+var remoteBaseKeys = []string{"base_url", "model", "api_key", "context", "max_tokens", "vision", "strong",
+	"enable_thinking_param", "price_in", "price_out", "price_cached", "description"}
+
 // discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en
 // cas d'id en double (MOD-01, MOD-30).
-func discoverRemotes(roots []string, base map[string]any) []Remote {
+func discoverRemotes(roots []string, remote map[string]any) []Remote {
+	base := map[string]any{}
+	for _, k := range remoteBaseKeys {
+		if v, ok := remote[k]; ok {
+			base[k] = v
+		}
+	}
 	seen := map[string]bool{}
 	var out []Remote
 	for _, r := range roots {

@@ -188,6 +188,30 @@ func TestRemoteModelsDiscovered(t *testing.T) {
 	}
 }
 
+// CFG-04 : seules les clés retenues de [remote] servent de base ; api_key_env est ignoré.
+func TestRemoteBaseKeepsOnlyRetainedKeys(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GOLOOM_TEST_KEY", "fuite")
+	writeFile(t, filepath.Join(root, "config", "local.toml"),
+		"[remote]\nbase_url = \"http://commun/v1\"\napi_key_env = \"GOLOOM_TEST_KEY\"\nmax_tokens = 8192\n")
+	writeFile(t, filepath.Join(root, "models", "remote", "a", "model.toml"), "model = \"x\"\n")
+	writeFile(t, filepath.Join(root, "models", "remote", "b", "model.toml"), "model = \"y\"\napi_key_env = \"GOLOOM_TEST_KEY\"\n")
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Remotes) != 2 {
+		t.Fatalf("distants : %+v", c.Remotes)
+	}
+	a, b := c.Remotes[0], c.Remotes[1]
+	if a.BaseURL != "http://commun/v1" || a.MaxTokens != 8192 || a.APIKey != "" {
+		t.Fatalf("a : %+v", a)
+	}
+	if b.APIKey != "fuite" { // posé dans son model.toml : honoré
+		t.Fatalf("b : %+v", b)
+	}
+}
+
 func TestWebSearchAndMemoryKeys(t *testing.T) {
 	c, err := Load(t.TempDir())
 	if err != nil {
