@@ -83,6 +83,14 @@ func (c *Conversation) AddUsage(prompt, completion, cached int, in, out, inCache
 	c.CostUSD += float64(prompt-cached)/1e6*in + float64(cached)/1e6*inCached + float64(completion)/1e6*out
 }
 
+// AddSubUsage cumule l'appel d'un sous-agent : totaux et coût, jamais la jauge, son
+// prompt n'est pas le contexte du fil principal (CTX-28).
+func (c *Conversation) AddSubUsage(prompt, completion, cached int, in, out, inCached float64) {
+	gauge := c.ContextTokens
+	c.AddUsage(prompt, completion, cached, in, out, inCached)
+	c.ContextTokens = gauge
+}
+
 // normalize remplace les listes nulles par des listes vides : le JSON écrit porte `[]`.
 func (c *Conversation) normalize() {
 	if c.Messages == nil {

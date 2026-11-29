@@ -230,7 +230,9 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		l.mu.Lock()
 		l.active, l.cancel = false, nil
 		l.mu.Unlock()
+		s.touch() // activité réelle : le maintien au chaud repart d'ici (CTX-27)
 	}()
+	s.window(m) // fenêtre publiée par un distant, demandée une fois, avant le premier usage (CTX-29)
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -277,6 +279,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 				return
 			}
 		}
+		s.hotResume(ctx, m, l) // slot froid : reprise de la sauvegarde de fin de tour (CTX-24)
 	}
 	for {
 		tctx, cancel := context.WithCancel(ctx)
@@ -439,6 +442,9 @@ func extra(m Model, thinking bool) map[string]any {
 	if !thinking && m.Local {
 		out["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
+	if m.Local {
+		out["id_slot"] = 0 // fil principal, amorçage et sauvegarde sur le slot 0 (CTX-20)
+	}
 	return out
 }
 
@@ -507,6 +513,14 @@ func (t *turn) on(e agent.Event) {
 		t.l.mu.Unlock()
 		t.write(e)
 		t.write(agent.Event{Type: "metrics", Fields: map[string]any{"sent": t.sent, "recv": t.recv, "tok_s": t.rate}})
+		t.write(agent.Event{Type: "totals", Fields: tot})
+	case "sub_usage":
+		// Usage d'un sous-agent : totaux et coût, jamais la jauge (CTX-28).
+		t.l.mu.Lock()
+		t.l.s.Conv.AddSubUsage(num(e.Fields["prompt_tokens"]), num(e.Fields["completion_tokens"]), num(e.Fields["cached_tokens"]),
+			t.m.PriceIn, t.m.PriceOut, t.m.PriceCached)
+		tot := t.s.totals(&t.l.s.Conv)
+		t.l.mu.Unlock()
 		t.write(agent.Event{Type: "totals", Fields: tot})
 	case "note":
 		if len(t.notes) > 0 {

@@ -90,5 +90,6 @@ type Options struct {
 	// tokens libérés estimés.
 	Compact func(messages []map[string]any, system string, targetChars int) ([]map[string]any, int)
 
-	SoulOptions // Âme (ame.go)
+	SoulOptions  // Âme (ame.go)
+	CacheOptions // cache KV local et maintien au chaud (cache.go)
 }

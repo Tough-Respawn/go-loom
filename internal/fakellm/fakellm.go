@@ -49,6 +49,9 @@ type Request struct {
 type Server struct {
 	URL  string // base OpenAI : http://127.0.0.1:<port>/v1
 	Next func(n int) Reply
+	// Other sert toute route autre que /v1/chat/completions (routes de slot llama.cpp,
+	// /v1/models d'un fournisseur...) ; nil : /v1/models par défaut, sinon 404.
+	Other http.HandlerFunc
 
 	srv      *httptest.Server
 	mu       sync.Mutex
@@ -77,6 +80,10 @@ func (s *Server) Requests() []Request {
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	if s.Other != nil && r.URL.Path != "/v1/chat/completions" {
+		s.Other(w, r)
+		return
+	}
 	if r.URL.Path == "/v1/models" {
 		fmt.Fprint(w, `{"object":"list","data":[{"id":"fake","object":"model"}]}`)
 		return

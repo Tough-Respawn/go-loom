@@ -110,6 +110,7 @@ type server struct {
 	thinks  map[string]bool      // modèles qui raisonnent malgré la consigne (AGT-35)
 
 	machine machine
+	cache   cacheState // cache KV local et fenêtres des fournisseurs (cache.go)
 }
 
 // New construit le serveur HTTP (07-api-web.md).
@@ -145,6 +146,7 @@ func New(o Options) http.Handler {
 		live: map[string]*live{}, pending: map[string]chan bool{}, thinks: map[string]bool{}}
 	s.routes()
 	s.ameRoutes()
+	s.startCache()
 	return s
 }
 
@@ -326,16 +328,16 @@ func (s *server) totals(c *session.Conversation) map[string]any {
 		pct = int(float64(c.TokensCached)/float64(c.TokensIn)*100 + 0.5)
 	}
 	m := s.model(c.Model)
-	source := "config"
+	window, source := m.Context, "config"
 	if m.Local {
 		source = "local"
+	} else if w := s.cachedWindow(m.ID); w > 0 {
+		window, source = w, "provider" // publiée par le fournisseur (CTX-29)
 	}
-	// ponytail: fenêtre déclarée seulement ; la fenêtre publiée par le fournisseur
-	// (context_source "provider") viendra avec les modèles distants complets (MOD-31).
 	return map[string]any{
 		"tokens_in": c.TokensIn, "tokens_out": c.TokensOut, "tokens_cached": c.TokensCached, "cache_pct": pct,
 		"cost_usd": float64(int64(c.CostUSD*1e4+0.5)) / 1e4, "api_calls": c.APICalls, "context_tokens": c.ContextTokens,
-		"context_window": m.Context, "context_source": source,
+		"context_window": window, "context_source": source,
 	}
 }
 
