@@ -142,6 +142,7 @@ func New(o Options) http.Handler {
 	s := &server{o: o, mux: http.NewServeMux(), store: &session.Store{Root: o.SessionsDir},
 		live: map[string]*live{}, pending: map[string]chan bool{}, thinks: map[string]bool{}}
 	s.routes()
+	s.ameRoutes()
 	return s
 }
 
