@@ -16,9 +16,10 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/config"
 )
 
-// TestMain : le binaire de test se relance en faux llama-server (GOLOOM_FAKE_LOAD).
+// TestMain : le binaire de test se relance en faux llama-server (GOLOOM_FAKE_LOAD) ou
+// en faux whisper-server (GOLOOM_FAKE_VERSION, rendu sur `--version` ou `-h`).
 func TestMain(m *testing.M) {
-	if v, ok := os.LookupEnv("GOLOOM_FAKE_VERSION"); ok && len(os.Args) > 1 && os.Args[1] == "--version" {
+	if v, ok := os.LookupEnv("GOLOOM_FAKE_VERSION"); ok && len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-h") {
 		fmt.Fprintln(os.Stderr, v)
 		os.Exit(0)
 	}

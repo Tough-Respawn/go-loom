@@ -179,6 +179,19 @@ func TestFilesGroupsPartsAndMarksAux(t *testing.T) { // CAL-16
 	}
 }
 
+func TestFileMB(t *testing.T) { // DEP-07 : taille annoncée avant téléchargement
+	_, c := newHub(t)
+	if mb, err := c.FileMB(context.Background(), "org/m", "m-Q4_K_M.gguf"); err != nil || mb != 4505 {
+		t.Fatalf("taille : %d %v", mb, err)
+	}
+	if mb, _ := c.FileMB(context.Background(), "org/m", "README.md"); mb != 1 {
+		t.Fatalf("taille minimale 1 Mo : %d", mb)
+	}
+	if _, err := c.FileMB(context.Background(), "org/m", "absent.bin"); err == nil || !strings.Contains(err.Error(), "absent.bin") {
+		t.Fatalf("fichier absent : %v", err)
+	}
+}
+
 func TestDownloadResumesAfterCut(t *testing.T) { // CAL-22, CAL-23
 	h, c := newHub(t)
 	body := bytes.Repeat([]byte("0123456789"), 100_000) // 1 Mo

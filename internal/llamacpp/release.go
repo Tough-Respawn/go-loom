@@ -1,6 +1,7 @@
 // Package llamacpp installe et surveille le binaire llama.cpp officiel : choix de la
 // release et de la variante, téléchargement, extraction, vérification, ménage des
-// anciennes builds (CAL-04 à CAL-09) et veille des mises à jour (MOD-28).
+// anciennes builds (CAL-04 à CAL-09) et veille des mises à jour (MOD-28). Même chaîne
+// pour whisper-server de whisper.cpp (DEP-07, whisper.go).
 package llamacpp
 
 import (
@@ -236,21 +237,9 @@ func Select(r *Release, goos, arch string, nvidia bool) *Plan {
 // DLL ensemble), retire les archives, cherche llama-server et le vérifie (CAL-06).
 // progress(asset, Mo faits, Mo total) est appelé par bloc de 1 Mio.
 func (g *GitHub) Install(ctx context.Context, p *Plan, destRoot string, progress func(name string, done, total int)) (bin, version string, err error) {
-	dest := filepath.Join(destRoot, p.Tag)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
+	dest, err := g.unpack(ctx, p, destRoot, progress)
+	if err != nil {
 		return "", "", err
-	}
-	dl := &http.Client{Transport: g.client().Transport} // sans délai global : archive de 1 Go
-	for _, a := range p.Assets {
-		archive := filepath.Join(dest, a.Name)
-		if err := download(ctx, dl, a, archive, progress); err != nil {
-			return "", "", err
-		}
-		err := extract(archive, dest)
-		os.Remove(archive)
-		if err != nil {
-			return "", "", fmt.Errorf("extraction de %s : %w", a.Name, err)
-		}
 	}
 	bin = FindServer(dest)
 	if bin == "" {
@@ -261,6 +250,28 @@ func (g *GitHub) Install(ctx context.Context, p *Plan, destRoot string, progress
 		return "", "", fmt.Errorf("%s ne répond pas à --version (DLL manquante, mauvaise architecture ?)", bin)
 	}
 	return bin, version, nil
+}
+
+// unpack télécharge et extrait les assets du plan dans <destRoot>/<tag>/ (rendu),
+// archives retirées.
+func (g *GitHub) unpack(ctx context.Context, p *Plan, destRoot string, progress func(name string, done, total int)) (string, error) {
+	dest := filepath.Join(destRoot, p.Tag)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return "", err
+	}
+	dl := &http.Client{Transport: g.client().Transport} // sans délai global : archive de 1 Go
+	for _, a := range p.Assets {
+		archive := filepath.Join(dest, a.Name)
+		if err := download(ctx, dl, a, archive, progress); err != nil {
+			return "", err
+		}
+		err := extract(archive, dest)
+		os.Remove(archive)
+		if err != nil {
+			return "", fmt.Errorf("extraction de %s : %w", a.Name, err)
+		}
+	}
+	return dest, nil
 }
 
 func download(ctx context.Context, c *http.Client, a Asset, target string, progress func(string, int, int)) error {
@@ -405,10 +416,12 @@ func extract(archive, dest string) error {
 
 // FindServer cherche llama-server(.exe) sous root (premier par chemin trié) et pose le
 // bit exécutable sous POSIX ; "" si absent.
-func FindServer(root string) string {
+func FindServer(root string) string { return findBin(root, "llama-server") }
+
+func findBin(root, name string) string {
 	var found []string
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && (d.Name() == "llama-server" || d.Name() == "llama-server.exe") {
+		if err == nil && !d.IsDir() && (d.Name() == name || d.Name() == name+".exe") {
 			found = append(found, p)
 		}
 		return nil
@@ -428,19 +441,29 @@ func FindServer(root string) string {
 // Verify lance `llama-server --version` (15 s) et rend la première ligne non vide de
 // stdout+stderr ; false si le binaire ne se lance pas ou ne dit rien.
 func Verify(bin string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, filepath.FromSlash(bin), "--version").CombinedOutput()
-	var exit *exec.ExitError
-	if ctx.Err() != nil || (err != nil && !errors.As(err, &exit)) {
+	out, ok := probe(bin, "--version")
+	if !ok {
 		return "", false
 	}
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range strings.Split(out, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			return l, true
 		}
 	}
 	return "", false
+}
+
+// probe lance `bin arg` (15 s) et rend stdout+stderr ; false si le binaire ne se lance
+// pas (un code de sortie non nul compte comme lancé).
+func probe(bin, arg string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, filepath.FromSlash(bin), arg).CombinedOutput()
+	var exit *exec.ExitError
+	if ctx.Err() != nil || (err != nil && !errors.As(err, &exit)) {
+		return "", false
+	}
+	return string(out), true
 }
 
 var (

@@ -292,6 +292,25 @@ func (c *Client) Files(ctx context.Context, repo string) ([]File, error) {
 	return out, nil
 }
 
+// FileMB rend la taille d'un fichier du dépôt en Mo (minimum 1), sans le télécharger.
+func (c *Client) FileMB(ctx context.Context, repo, name string) (int, error) {
+	var info struct {
+		Siblings []struct {
+			RFilename string `json:"rfilename"`
+			Size      int64  `json:"size"`
+		} `json:"siblings"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models/"+path(repo)+"?blobs=true", &info); err != nil {
+		return 0, showable(fmt.Sprintf("inventaire du repo « %s »", repo), err)
+	}
+	for _, s := range info.Siblings {
+		if s.RFilename == name {
+			return max(1, int(s.Size>>20)), nil
+		}
+	}
+	return 0, fmt.Errorf("« %s » absent du repo Hugging Face %s", name, repo)
+}
+
 // Parts rend toutes les parties d'un GGUF découpé d'après le nom de sa première
 // (`-00001-of-0000N.gguf`) ; un fichier en une partie se rend seul. Le model.toml ne
 // mémorise que la première : une coupure après elle reste ainsi détectable.

@@ -209,6 +209,7 @@ func (s *Setup) Run() int {
 	s.stepSearxng()
 	hw = s.Detect(s.cfg().Server.Bin) // re-détection par le binaire installé
 	s.stepModel(hw)
+	s.stepTranscription(hw)
 	if !s.SkipCalibration {
 		s.stepCalibration(hw)
 	}
@@ -226,7 +227,7 @@ func (s *Setup) Run() int {
 }
 
 func (s *Setup) stepDetection() runtime.Hardware {
-	s.say("[1/5] Détection du système")
+	s.say("[1/6] Détection du système")
 	hw := s.Detect(s.cfg().Server.Bin)
 	gpu := "aucun GPU exploitable vu (détection complète après l'étape binaire)"
 	if hw.GPU {
@@ -244,7 +245,7 @@ func (s *Setup) runtimeDir() string { return filepath.Join(s.Root, "var", "runti
 
 func (s *Setup) stepBinary(hw runtime.Hardware) {
 	s.say("")
-	s.say("[2/5] Binaire llama-server")
+	s.say("[2/6] Binaire llama-server")
 	cfg := s.cfg()
 	bin := cfg.Server.Bin
 	if binFound(bin, s.LookPath) {
@@ -382,7 +383,7 @@ func (s *Setup) proposeUpdate(hw runtime.Hardware, bin string, cfg *config.Confi
 // du moteur de rendu de go-loom est encore « À trancher ».
 func (s *Setup) stepTooling() {
 	s.say("")
-	s.say("[3/5] Outillage")
+	s.say("[3/6] Outillage")
 	tools := []struct{ bin, label, hint string }{
 		{"rg", "rg (ripgrep)", "winget install BurntSushi.ripgrep.MSVC"},
 		{"npx", "npx (formatage web)", "installe Node.js (https://nodejs.org)"},
@@ -441,7 +442,7 @@ func interrupted(cfg *config.Config) (config.Local, []string, bool) {
 
 func (s *Setup) stepModel(hw runtime.Hardware) {
 	s.say("")
-	s.say("[4/5] Modèle local")
+	s.say("[4/6] Modèle local")
 	cfg := s.cfg()
 	if l, missing, ok := interrupted(cfg); ok {
 		if s.confirm(fmt.Sprintf("« %s » est interrompu (%s manquant) : reprendre le téléchargement ?", l.ID, strings.Join(missing, ", ")), true) {
@@ -610,7 +611,7 @@ func (s *Setup) runJob(j *Job) bool {
 // [bench] (CAL-01, CAL-44).
 func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	s.say("")
-	s.say("[5/5] Calibration")
+	s.say("[6/6] Calibration")
 	if d, err := config.ReadDoc(s.localTOML()); err == nil && d.HasTable("bench") {
 		s.say("  [bench] présent dans config/local.toml : rien à faire (supprime la table pour re-mesurer).")
 		s.add("calibration", "ok", "déjà mesurée")
