@@ -125,6 +125,14 @@ func TestAllowlist(t *testing.T) {
 		{"run_shell", "command", "git status `whoami`", "ask"},
 		{"run_shell", "command", "git status $(whoami)", "ask"},
 		{"run_shell", "command", "git status\nwhoami", "ask"},
+		// Une entrée vaut pour la commande entière, pas pour un préfixe de mot.
+		{"run_shell", "command", "git statusx", "ask"},
+		{"run_shell", "command", "npm testing", "ask"},
+		{"run_shell", "command", "git status", "allow"},
+		// Sous-expressions PowerShell : évaluées même sans métacaractère d'enchaînement.
+		{"run_shell", "command", "git status (Remove-Item x)", "ask"},
+		{"run_shell", "command", "git status @(Remove-Item x)", "ask"},
+		{"run_shell", "command", "git status {Remove-Item x}", "ask"},
 	}
 	for _, c := range cases {
 		d := Evaluate(cfg, c.tool, map[string]any{c.key: c.val})

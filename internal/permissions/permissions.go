@@ -133,13 +133,20 @@ func protection(p string, extra []string) (hard, custom bool) {
 // chained : métacaractères qui enchaînent une autre commande ou redirigent. Une
 // entrée d'allow_commands ne couvre que la commande qu'elle nomme (corrige le préfixe
 // de Loom, où `git status; <n'importe quoi>` passait, SEC-09).
-var chained = regexp.MustCompile("[;&|<>\r\n`]|\\$\\(")
+// chained : enchaînement, redirection ou sous-expression (bash `$(`, PowerShell `(`,
+// `@(`, `{`) ; une commande listée ne passe sans demande qu'avec des arguments
+// littéraux (SEC-09).
+var chained = regexp.MustCompile("[;&|<>\r\n`(){}]")
 
 func commandAllowlisted(command string, allow []string) bool {
 	low := strings.ToLower(strings.TrimSpace(command))
+	if chained.MatchString(low) {
+		return false
+	}
 	for _, a := range allow {
 		a = strings.ToLower(strings.TrimSpace(a))
-		if strings.HasPrefix(low, a) && !chained.MatchString(low) {
+		// L'entrée vaut pour la commande entière : `git status` n'autorise pas `git statusx`.
+		if a != "" && (low == a || strings.HasPrefix(low, a+" ") || strings.HasPrefix(low, a+"\t")) {
 			return true
 		}
 	}
