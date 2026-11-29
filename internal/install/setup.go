@@ -636,8 +636,13 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	if bin == "" {
 		bin = cfg.Server.Bin
 	}
+	// llama-bench du binaire du modèle : absent, la calibration continue sans lui (CAL-32).
+	lb := calib.FindLlamaBench(bin)
+	if lb == "" {
+		s.say("  [attention] llama-bench introuvable à côté de %s : threads et offload de départ non mesurés.", bin)
+	}
 	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: runtime.ForCalibration(hw, bin), LoadMode: runtime.LoadMode(bin),
-		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }}
+		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }, LlamaBench: lb}
 	out := calib.Run(o)
 	if out.Err != "" {
 		s.add("calibration", "echec", firstLine(out.Err))

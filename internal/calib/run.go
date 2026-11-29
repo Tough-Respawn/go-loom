@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +37,10 @@ type Options struct {
 	TimeBudget time.Duration
 	Say        func(string)
 	Sonde      func(config.Local) Sonde // nil = vrai llama-server
+	// LlamaBench : llama-bench livré à côté du binaire du modèle, installeur seulement
+	// (CAL-32) ; "" = étape sautée (/rebench, ou binaire absent).
+	LlamaBench  string
+	BenchRunner func(bin string, args []string, total int, say func(string)) ([]benchRow, error) // nil = vrai llama-bench
 }
 
 // Change est un réglage que la mesure propose de modifier (CAL-50).
@@ -49,6 +54,7 @@ type Change struct {
 type Outcome struct {
 	Precheck      string // faisable, incertain, impossible
 	Unknowns      []string
+	Bench         *BenchResult // llama-bench (installeur), nil si sauté
 	Isolation     *bool
 	IsolationText string
 	Placement     *PlacementResult
@@ -164,12 +170,14 @@ func (o Options) sonde(m config.Local) Sonde {
 	return &ServerProbe{Model: m, Server: o.Server, HW: o.HW, LoadMode: o.LoadMode, Port: o.Port}
 }
 
-// Run calibre le modèle tel qu'il est configuré : précontrôle, isolation, placement x
-// batchs x threads, pente et vitesse sur le placement élu, réglage final, cache ;
-// archive le compte rendu, réussi ou non. Rien n'est écrit dans la configuration :
+// Run calibre le modèle tel qu'il est configuré : précontrôle, llama-bench (installeur),
+// isolation, placement x batchs x threads, pente et vitesse sur le placement élu,
+// réglage final, cache ; archive le compte rendu, réussi ou non. Rien n'est écrit dans
+// la configuration :
 // Apply le fait après confirmation (CAL-50).
 //
-// ponytail: llama-bench (CAL-32) n'est pas porté.
+// ponytail: repli (aucun placement validé) après un -ngl choisi par llama-bench : la
+// sonde a tourné sur ce -ngl, mais il n'est pas écrit dans le model.toml.
 func Run(o Options) Outcome {
 	say := o.Say
 	if say == nil {
@@ -214,8 +222,25 @@ func Run(o Options) Outcome {
 	}
 
 	meta := gguf.Meta{}
-	if f, err := gguf.Open(model); err == nil {
+	f, _ := gguf.Open(model)
+	if f != nil {
 		meta = f.Meta()
+	}
+	if o.LlamaBench != "" {
+		lb := o.llamaBench(m, f, out.Precheck == "incertain", say)
+		out.Bench, payload["llama_bench"] = &lb, lb
+		if lb.Err != "" {
+			say("[attention] llama-bench : " + lb.Err + " ; point de départ de la sonde inchangé")
+		} else {
+			// Point de départ de la sonde, sous un model.toml qui ne fixe rien (CAL-28 :
+			// la sonde lance l'exécutant tel qu'il tournera une fois l'élu appliqué).
+			say(fmt.Sprintf("llama-bench : -t %d -ngl %d, génération %s t/s, prefill %s t/s", lb.Threads, lb.NGL, num(lb.TG), num(lb.PP)))
+			o.Server.OverrideThreads = lb.Threads
+			if lb.Decided {
+				n := lb.NGL
+				o.Server.OverrideNGL = &n
+			}
+		}
 	}
 	say("isolation du cache : sonde A, B, A…")
 	if first, back, err := o.sonde(m).Isolation(); err != nil {
@@ -286,6 +311,13 @@ func Run(o Options) Outcome {
 		out.Changes = append(out.Changes, Change{"cache_isolation", o.Model.CacheIsolation, *out.Isolation, fmt.Sprintf("cache_isolation %v → %v (%s)", o.Model.CacheIsolation, *out.Isolation, out.IsolationText)})
 	}
 	out.Changes = append(out.Changes, placementChanges(o.Model, pr)...)
+	// Threads de llama-bench : la sonde a tourné avec eux ; écrits si le placement ne les a
+	// pas comparés et que le model.toml n'en fixe pas (CAL-32, CAL-44).
+	if lb := out.Bench; lb != nil && lb.Err == "" && len(lb.ThreadsTried) > 1 && o.Model.Threads == 0 &&
+		!slices.ContainsFunc(out.Changes, func(c Change) bool { return c.Key == "threads" }) {
+		out.Changes = append(out.Changes, Change{"threads", 0, lb.Threads,
+			fmt.Sprintf("threads machine → %d (llama-bench : meilleure génération parmi -t %s)", lb.Threads, joinInts(lb.ThreadsTried))})
+	}
 	for _, c := range out.Changes {
 		out.Verdict = append(out.Verdict, c.Text)
 	}
