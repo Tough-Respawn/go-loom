@@ -21,8 +21,13 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 )
 
+// buildBinary compile le binaire, ou prend celui que désigne GOLOOM_BIN (machine de
+// test sans Go, par exemple un Linux qui reçoit un binaire compilé ailleurs).
 func buildBinary(t *testing.T) string {
 	t.Helper()
+	if bin := os.Getenv("GOLOOM_BIN"); bin != "" {
+		return bin
+	}
 	bin := filepath.Join(t.TempDir(), "go-loom")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
