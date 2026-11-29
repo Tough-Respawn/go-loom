@@ -99,7 +99,8 @@ func run() error {
 	var servers []mcp.Server
 	for _, s := range cfg.MCPServers {
 		servers = append(servers, mcp.Server{Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env,
-			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted})
+			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted,
+			Transport: s.Transport, URL: s.URL, Headers: s.Headers}) // http : signalé indisponible (CFG-11)
 	}
 	hub := &mcp.Hub{Servers: servers, Log: os.Stderr}
 	defer hub.Close()

@@ -95,6 +95,40 @@ func TestHandshakeTimeout(t *testing.T) {
 	}
 }
 
+// CFG-11, EXT-28 : un serveur http activé ne bloque pas le démarrage ; il apparaît au
+// catalogue de tool_search, indisponible avec sa raison, sans connexion tentée.
+func TestHTTPServerSignaledUnavailable(t *testing.T) {
+	var log bytes.Buffer
+	h := &Hub{Servers: []Server{{Name: "web", Transport: "http", URL: "http://127.0.0.1:1/mcp", Timeout: time.Second}}, Log: &log}
+	defer h.Close()
+	specs, gone := h.Build()
+	if len(specs) != 1 || len(gone) != 0 || len(h.conns) != 0 {
+		t.Fatalf("%d outils, indisponibles %v, connexions %v", len(specs), gone, h.conns)
+	}
+	reg := tools.NewRegistry(specs...)
+	catalogue := ""
+	for _, s := range reg.Schemas() {
+		if f := s["function"].(map[string]any); f["name"] == "tool_search" {
+			catalogue = f["description"].(string)
+		}
+	}
+	const reason = "serveur MCP 'web' indisponible : transport HTTP disponible dans une tranche ultérieure"
+	if !strings.Contains(catalogue, "- mcp_web — Serveur MCP 'web' indisponible : transport HTTP disponible dans une tranche ultérieure") {
+		t.Fatalf("catalogue : %s", catalogue)
+	}
+	reg.Run("tool_search", map[string]any{"names": []any{"mcp_web"}})
+	if got := reg.Run("mcp_web", map[string]any{}); got != "erreur: "+reason {
+		t.Fatalf("appel : %q", got)
+	}
+	if !strings.Contains(log.String(), "WARN mcp.unavailable") || !strings.Contains(log.String(), reason) {
+		t.Fatalf("journal : %q", log.String())
+	}
+	ask := func(string, map[string]any) agent.Decision { return agent.Decision{Action: "ask"} }
+	if d := h.Permission(ask)("mcp_web", nil); d.Action != "allow" {
+		t.Fatalf("confirmation pour un appel qui ne part pas : %v", d)
+	}
+}
+
 // EXT-27 : après la mort du serveur, ses outils restent connus mais indisponibles.
 func TestServerDeathKeepsToolsKnown(t *testing.T) {
 	h := &Hub{Servers: []Server{fake("serve", 5*time.Second)}}
