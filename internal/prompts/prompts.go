@@ -14,8 +14,13 @@ var (
 	chatSystemStrong string
 )
 
+// load reproduit la lecture de Loom : sauts de ligne universels, bords nettoyés.
+func load(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
 // Local est le prompt de base d'un modèle non fort.
-func Local() string { return strings.TrimSpace(chatSystem) }
+func Local() string { return load(chatSystem) }
 
 // Strong est le prompt de base d'un modèle fort.
-func Strong() string { return strings.TrimSpace(chatSystemStrong) }
+func Strong() string { return load(chatSystemStrong) }
