@@ -876,17 +876,18 @@ func compare(in compareIn) PlacementResult {
 	if len(thNotes) > 0 {
 		notes += " ; threads réglés avant la finale : " + strings.Join(thNotes, ", ")
 	}
-	cfgs := configs(finalists)
-	var mes map[string]Agg
+	// La finale garde son propre budget : ses tours de base sont toujours mesurés au
+	// contexte utile, même budget épuisé (seuls l'affinage et les threads s'y arrêtent) ;
+	// rien n'est élu sur une présélection prise à un autre contexte.
 	if !time.Now().Before(c.deadline) {
-		notes += fmt.Sprintf(" ; budget temps (%g s) épuisé : finalistes non remesurés au contexte utile", in.Budget.Seconds())
-	} else {
-		mes, _ = c.rounds(cfgs, Placement.Key, ctxF, depthF, placementReps)
+		notes += fmt.Sprintf(" ; budget temps (%g s) épuisé : finale sans affinage", in.Budget.Seconds())
 	}
+	cfgs := configs(finalists)
+	mes, _ := c.rounds(cfgs, Placement.Key, ctxF, depthF, placementReps)
 	if nValid(mes) == 0 {
-		mes, cfgs = phase1, presel
-		notes += " ; décision sur la présélection (aucun finaliste remesuré)"
-		r.CtxFinal, r.DepthFinal = probeCtx, probeDepth
+		r.Measures = mes
+		r.Mechanism = fmt.Sprintf("aucun finaliste mesuré au contexte utile %d : rien d'élu sur la présélection à %d%s%s", ctxF, probeCtx, notes, skipped)
+		return r
 	}
 	return decide(mes, cfgs, "", notes)
 }

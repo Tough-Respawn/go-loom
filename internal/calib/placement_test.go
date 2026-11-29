@@ -138,11 +138,26 @@ func TestComparePlacements(t *testing.T) { // CAL-35
 		t.Fatalf("candidat cassé : %+v", r)
 	}
 
-	// Budget temps épuisé (0 : toujours dépassé) : décision sur la présélection, et c'est dit.
+	// Budget temps épuisé (0 : toujours dépassé) : les threads ne sont pas réglés, mais la
+	// finale est toujours mesurée au contexte utile ; jamais d'élu sur la seule présélection.
 	b = &bench{tg: map[string][]float64{"gpu_partiel_ngl20": {20}, "gpu_total": {30}}}
-	r = compare(compareIn{Cands: []Placement{base, total}, Useful: 32768, Couples: couples, Budget: 0, Measure: b.measure})
-	if len(b.calls) != 4 || r.Elected == nil || r.Elected.Label != "gpu_total" || !strings.Contains(r.Mechanism, "budget temps") || !strings.Contains(r.Mechanism, "présélection") {
+	r = compare(compareIn{Cands: []Placement{base, total}, Useful: 32768, Couples: couples, Threads: []int{6, 12}, Budget: 0, Measure: b.measure})
+	if r.Elected == nil || r.Elected.Label != "gpu_total" || r.CtxFinal != 32768 || !strings.Contains(strings.Join(b.calls, "\n"), "gpu_total@ub512@b2048 32768/16384") ||
+		!strings.Contains(r.Threads["gpu_partiel_ngl20"].Skipped, "budget temps") || strings.Contains(r.Mechanism, "décision sur la présélection") {
 		t.Fatalf("budget : %v %+v", b.calls, r)
+	}
+	// Finale toute en échec au contexte utile : aucun élu (repli de CAL-37), même si la
+	// présélection à 8192 avait mesuré.
+	b = &bench{tg: map[string][]float64{"gpu_partiel_ngl20": {20}, "gpu_total": {30}}, fail: map[string]bool{}}
+	measure := func(p Placement, ctx, depth int) (Point, error) {
+		if ctx != probeCtx {
+			return Point{}, errors.New("health timeout")
+		}
+		return b.measure(p, ctx, depth)
+	}
+	r = compare(compareIn{Cands: []Placement{base, total}, Useful: 32768, Couples: couples, Budget: time.Hour, Measure: measure})
+	if r.Elected != nil || !strings.Contains(r.Mechanism, "contexte utile") {
+		t.Fatalf("finale en échec : %+v", r)
 	}
 }
 
