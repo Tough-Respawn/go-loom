@@ -150,6 +150,13 @@ func (m *Manager) prepare(ctx context.Context, id string, notice func(string)) (
 		return nil, false, fmt.Errorf("modèle local inconnu : %s", id)
 	}
 	srv.StartTimeout, cold = 0, true
+	if !cur.alive() {
+		// On ne démarre que si rien ne répond : un serveur lancé hors go-loom sert tel
+		// quel, sans exiger le GGUF local ni y toucher (MOD-09).
+		if reachable, _ := m.health(srv.Port); reachable {
+			return nil, false, nil
+		}
+	}
 	if err := missingFile(def); err != nil {
 		return nil, false, err // avant tout arrêt : le modèle en cours reste servi
 	}
@@ -160,8 +167,6 @@ func (m *Manager) prepare(ctx context.Context, id string, notice func(string)) (
 		notice(noticeLoading)
 		m.stopLocked()
 		cold = false
-	} else if reachable, _ := m.health(srv.Port); reachable {
-		return nil, false, nil
 	} else {
 		notice(noticeOff)
 	}

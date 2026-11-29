@@ -231,7 +231,8 @@ func TestBinaryFileAndShellTools(t *testing.T) {
 		"c5": "src/hello.py:1: print('salut')",
 		"c6": "erreur: outil différé 'code_outline' — charge d'abord son schéma : tool_search(names=[\"code_outline\"]).",
 		"c8": "src/hello.py : aucun symbole de niveau module.",
-		"c9": "erreur: commande interdite par la politique de sécurité",
+		// Refusée par la permission avant l'outil (SEC-03, SEC-07), comme dans Loom.
+		"c9": "refusé par la politique de sécurité: commande interdite par la politique de sécurité",
 	}
 	for id, w := range want {
 		if results[id] != w {
