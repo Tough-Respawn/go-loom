@@ -201,6 +201,16 @@ func TestPrivateStaysLocal(t *testing.T) {
 	}
 }
 
+// EXT-34 : outils coupés en session privée, avec leur message.
+func TestPrivateUnavailable(t *testing.T) {
+	got := PrivateUnavailable([]string{"read_file", "web_search", "run_workflow", "install_plugin", "mcp_srv_echo"})
+	net := "session privée : cet outil enverrait des données hors de la machine, il est coupé. Travaille avec ce qui est déjà sur la machine, ou dis à l'utilisateur ce qui manque."
+	wf := "session privée : run_workflow exécute son script dans le processus de Loom, hors de toute protection réseau ; il est coupé. Pour paralléliser, utilise dispatch_agent."
+	if len(got) != 4 || got["web_search"] != net || got["install_plugin"] != net || got["mcp_srv_echo"] != net || got["run_workflow"] != wf {
+		t.Fatalf("%v", got)
+	}
+}
+
 // EXT-33 : dispatch sans model part sur le rôle fort.
 func TestDispatchDefaultsToStrongRole(t *testing.T) {
 	fake := fakellm.Start(text("ok"))

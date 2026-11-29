@@ -479,6 +479,32 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
+// Messages de session privée (EXT-34, `loom/tools/__init__.py:41-67`).
+const (
+	privateToolMsg = "session privée : cet outil enverrait des données hors de la machine, il est coupé. " +
+		"Travaille avec ce qui est déjà sur la machine, ou dis à l'utilisateur ce qui manque."
+	privateInprocMsg = "session privée : run_workflow exécute son script dans le processus de Loom, hors " +
+		"de toute protection réseau ; il est coupé. Pour paralléliser, utilise dispatch_agent."
+)
+
+var networkTools = map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "add_marketplace": true, "install_plugin": true}
+
+// PrivateUnavailable rend, parmi des outils actifs, ceux qu'une session privée coupe
+// (réseau, MCP, run_workflow) et leur message, à passer à Registry.MarkUnavailable.
+// ponytail: run_workflow reste coupé comme dans Loom, même sous Starlark (« À trancher »).
+func PrivateUnavailable(active []string) map[string]string {
+	out := map[string]string{}
+	for _, name := range active {
+		switch {
+		case name == "run_workflow":
+			out[name] = privateInprocMsg
+		case networkTools[name] || strings.HasPrefix(name, "mcp_"):
+			out[name] = privateToolMsg
+		}
+	}
+	return out
+}
+
 // Dispatch construit l'outil dispatch_agent (EXT-29, `loom/tools/agent.py:729-811`).
 func Dispatch(r *Runner) tools.Spec {
 	return tools.Spec{

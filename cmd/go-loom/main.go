@@ -25,6 +25,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 	"github.com/Tough-Respawn/go-loom/internal/web"
+	"github.com/Tough-Respawn/go-loom/internal/workflow"
 )
 
 func main() {
@@ -184,6 +185,20 @@ func run() error {
 		return agent.Decision{Action: d.Action, Reason: d.Reason}
 	}
 
+	// Session privée : outils réseau, MCP et run_workflow coupés avec leur message (EXT-34).
+	privateCut := func(env web.ToolEnv) map[string]string {
+		if !env.Private {
+			return nil
+		}
+		return delegate.PrivateUnavailable(env.Active)
+	}
+	markCut := func(reg *tools.Registry, cut map[string]string) *tools.Registry {
+		for name, msg := range cut {
+			reg.MarkUnavailable(name, msg)
+		}
+		return reg
+	}
+
 	// Délégation (EXT-29 à EXT-44, MOD-38) : l'ouvrier reçoit les outils actifs de la
 	// session (les décochés restent absents) moins ceux réservés au fil principal.
 	subSystem := prompts.Subagent() + "\n\n" + tools.SystemBlock()
@@ -201,19 +216,27 @@ func run() error {
 			Permission: permission,
 			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
 				var specs []tools.Spec
+				cut := privateCut(env)
 				for _, name := range env.Active {
 					switch {
-					case workerExcluded[name] || env.Private && egress[name]:
+					case workerExcluded[name] || env.Private && egress[name] || cut[name] != "":
 					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
 						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
 					case makers[name] != nil:
 						specs = append(specs, makers[name](env))
 					}
 				}
-				return tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, extra...)...)
+				return markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, extra...)...), cut)
 			}}
 	}
 	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
+	local := map[string]bool{}
+	for _, m := range models {
+		local[m.ID] = m.Local
+	}
+	makers["run_workflow"] = func(env web.ToolEnv) tools.Spec { // EXT-47 : 1 agent à la fois en local (EXT-37)
+		return workflow.Tool(workflow.Config{Runner: runnerFor(env), Workspace: env.Workspace, Remote: !local[env.Model]})
+	}
 	for name := range makers {
 		toolNames = append(toolNames, name)
 	}
@@ -235,8 +258,9 @@ func run() error {
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
 		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
+		cut := privateCut(env)
 		for _, name := range env.Active {
-			if env.Private && egress[name] {
+			if env.Private && egress[name] || cut[name] != "" {
 				continue
 			}
 			if mk := makers[name]; mk != nil {
@@ -245,7 +269,7 @@ func run() error {
 				specs = append(specs, wk(w))
 			}
 		}
-		return tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
+		return markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut)
 	}
 
 	handler := web.New(web.Options{

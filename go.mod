@@ -8,6 +8,7 @@ require (
 	github.com/markusmobius/go-trafilatura v1.12.2
 	github.com/refraction-networking/utls v1.8.2
 	github.com/xuri/excelize/v2 v2.11.1
+	go.starlark.net v0.0.0-20261021141710-4f4267fb140d
 	golang.org/x/net v0.62.0
 	modernc.org/sqlite v1.63.0
 )

@@ -87,6 +87,35 @@ func TestBinaryDispatchAgent(t *testing.T) {
 	}
 }
 
+// EXT-47, EXT-49, EXT-54 sur le binaire : script Starlark, agent() dont la synthèse
+// reste dans le script, retour encadré.
+func TestBinaryRunWorkflow(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{call("p1", "run_workflow", `{"path":"wf.py","args":"{\"n\": 41}"}`)}}, // parent
+		fakellm.Reply{Text: []string{"bonjour"}}, // ouvrier
+		fakellm.Reply{Text: []string{"fini"}},    // parent
+	)
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(root)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\nstrong = false\n", fake.URL))
+	writeFile(t, filepath.Join(root, "wf.py"), "meta = {\"name\": \"t\", \"description\": \"d\"}\n"+
+		"def main(args):\n    r = agent(\"dis bonjour\")\n    return {\"n\": args[\"n\"] + 1, \"r\": r}\n")
+
+	base := start(t, buildBinary(t), root)
+	sse := chat(t, base, "lance le workflow")
+	if !strings.Contains(sse, "workflow: t") || !strings.Contains(sse, `"type":"subagent_end"`) || !strings.Contains(sse, `"type":"done"`) {
+		t.Fatalf("flux : %s", sse)
+	}
+	got := toolResults(fake)["p1"]
+	if !strings.HasPrefix(got, "{\n  \"n\": 42,\n  \"r\": \"bonjour\"\n}") || !strings.Contains(got, "sous-agents du workflow 't'") {
+		t.Fatalf("résultat : %q", got)
+	}
+}
+
 // sessionIDFromSSE rend l'id de la session focus.
 func sessionIDFromSSE(t *testing.T, base string) string {
 	t.Helper()
