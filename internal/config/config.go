@@ -88,7 +88,8 @@ type Config struct {
 
 	// Extensions (09-extensions-delegation.md) ; chemins relatifs à la racine de données.
 	SkillsDir, UserSkillsDir, PluginsRoot string
-	DispatchModels                        []string // [chat] dispatch_models (MOD-38)
+	DispatchModels                        []string    // [chat] dispatch_models (MOD-38)
+	MCPServers                            []MCPServer // [[mcp_servers]] activés (EXT-21)
 }
 
 // WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
@@ -161,6 +162,9 @@ func Load(root string) (*Config, error) {
 		DispatchModels:    strs(chat["dispatch_models"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	if c.MCPServers, err = parseMCP(merged["mcp_servers"]); err != nil {
+		return nil, err
+	}
 	perm := table(merged, "permissions")
 	c.Permissions = permissions.Config{
 		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),

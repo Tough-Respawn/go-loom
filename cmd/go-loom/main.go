@@ -18,6 +18,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/delegate"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/mcp"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
 	"github.com/Tough-Respawn/go-loom/internal/plugins"
@@ -69,12 +70,21 @@ func run() error {
 	// avec go-loom (Job Object, Pdeathsig) et à Ctrl+C (DEP-02).
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
 	defer mgr.Stop()
+	// Serveurs MCP : lancés à la première construction d'un registre, fermés à l'arrêt (EXT-22).
+	var servers []mcp.Server
+	for _, s := range cfg.MCPServers {
+		servers = append(servers, mcp.Server{Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env,
+			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted})
+	}
+	hub := &mcp.Hub{Servers: servers, Log: os.Stderr}
+	defer hub.Close()
 	awake := runtime.NewStayAwake()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sig
 		mgr.Stop()
+		hub.Close()
 		os.Exit(0)
 	}()
 
@@ -196,9 +206,29 @@ func run() error {
 	}
 	// Outils qui sortent de la machine, retirés d'une session privée (SEC-21).
 	egress := map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "remember": true}
-	permission := func(name string, args map[string]any) agent.Decision {
+	// Un outil MCP de serveur de confiance ne demande pas confirmation (EXT-25).
+	permission := hub.Permission(func(name string, args map[string]any) agent.Decision {
 		d := permissions.Evaluate(cfg.Permissions, name, args)
 		return agent.Decision{Action: d.Action, Reason: d.Reason}
+	})
+	// mcpSpecs rend les outils MCP d'un registre et les outils indisponibles avec leur
+	// cause ; session privée : tous coupés (EXT-24, EXT-27, EXT-34).
+	mcpSpecs := func(env web.ToolEnv) ([]tools.Spec, map[string]string) {
+		if len(servers) == 0 {
+			return nil, nil
+		}
+		specs, gone := hub.Build()
+		if !env.Private {
+			return specs, gone
+		}
+		var names []string
+		for _, s := range specs {
+			names = append(names, s.Name)
+		}
+		for n := range gone {
+			names = append(names, n)
+		}
+		return nil, delegate.PrivateUnavailable(names)
 	}
 
 	// Session privée : outils réseau, MCP et run_workflow coupés avec leur message (EXT-34).
@@ -242,7 +272,9 @@ func run() error {
 						specs = append(specs, makers[name](env))
 					}
 				}
-				return markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, extra...)...), cut)
+				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi
+				specs = append(append(specs, ext...), extra...)
+				return markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
 			}}
 	}
 	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
@@ -293,7 +325,8 @@ func run() error {
 				specs = append(specs, wk(w))
 			}
 		}
-		return markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut)
+		ext, gone := mcpSpecs(env)
+		return markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, ext...)...), cut), gone)
 	}
 
 	handler := web.New(web.Options{

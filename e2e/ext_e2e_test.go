@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	"github.com/Tough-Respawn/go-loom/internal/mcp/mcptest"
 )
 
 // toolResults rend les messages tool de toutes les requêtes reçues : titre et réflexion
@@ -170,6 +171,52 @@ func TestBinaryPluginStore(t *testing.T) {
 	}
 	if out, code := cli("remove", "inconnu"); code != 1 || out != "erreur : plugin non installé : inconnu\n" {
 		t.Fatalf("remove inconnu : %d %q", code, out)
+	}
+}
+
+// Le binaire de test sert aussi de faux serveur MCP (mcptest).
+func TestMain(m *testing.M) {
+	mcptest.Main()
+	os.Exit(m.Run())
+}
+
+// EXT-21, EXT-24, EXT-25, EXT-26 sur le binaire : outils MCP différés et marqués, appel
+// après tool_search, résultat encadré ; serveur de confiance sans confirmation.
+func TestBinaryMCP(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{call("c1", "mcp_fake_echo-tool", `{"text":"salut"}`)}},
+		fakellm.Reply{Calls: []fakellm.Call{call("c2", "tool_search", `{"names":["mcp_fake_echo-tool"]}`)}},
+		fakellm.Reply{Calls: []fakellm.Call{call("c3", "mcp_fake_echo-tool", `{"text":"salut"}`)}},
+		fakellm.Reply{Text: []string{"fini"}},
+	)
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\nenabled = [\"list_dir\"]\n"+
+			"[[mcp_servers]]\nname = \"fake\"\ncommand = '%s'\nargs = ['-test.run=^$']\nenv = { %s = \"serve\" }\ndanger_override = false\n",
+		port, filepath.ToSlash(root), os.Args[0], mcptest.Env))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\nstrong = false\n", fake.URL))
+	base := start(t, buildBinary(t), root)
+	sse := chat(t, base, "écho")
+	if !strings.Contains(sse, `"type":"done"`) || strings.Contains(sse, `"type":"tool_request"`) {
+		t.Fatalf("flux : %s", sse)
+	}
+	first := fake.Requests()[0].Body
+	for _, tl := range first["tools"].([]any) {
+		fn := tl.(map[string]any)["function"].(map[string]any)
+		if strings.HasPrefix(fn["name"].(string), "mcp_") {
+			t.Fatalf("%s dans la liste tools", fn["name"])
+		}
+		if fn["name"] == "tool_search" && !strings.Contains(fn["description"].(string), "mcp_fake_echo-tool") {
+			t.Fatalf("catalogue de tool_search : %v", fn["description"])
+		}
+	}
+	tool := toolResults(fake)
+	if !strings.Contains(tool["c1"], "charge d'abord son schéma") || !strings.HasPrefix(tool["c3"], "écho tiers: salut") ||
+		!strings.Contains(tool["c3"], "résultat de l'outil MCP 'fake/echo-tool'") {
+		t.Fatalf("résultats : %v", tool)
 	}
 }
 

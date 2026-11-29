@@ -381,6 +381,13 @@ func childEnv(offline bool) []string {
 	return env
 }
 
+// NewProcessGroup et KillTree exposent la mise en groupe et l'arrêt d'un arbre de
+// processus de run_shell (serveurs MCP, EXT-22).
+func NewProcessGroup(cmd *exec.Cmd) { newProcessGroup(cmd) }
+
+// KillTree tue un processus et sa descendance.
+func KillTree(cmd *exec.Cmd) { killTree(cmd) }
+
 // ShellOptions règle run_shell.
 type ShellOptions struct {
 	Shell   Shell           // zéro = DetectShell()
