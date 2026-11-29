@@ -53,8 +53,14 @@ exécution réelle :
   maintien au chaud ;
 - **installation** : `go-loom setup`, `/add-model`, `/rebench`, calibration mesurée,
   téléchargement des poids manquants, veille des versions de llama.cpp ;
-- **multimédia** : génération d'image et de vidéo par ComfyUI, transcription sans
-  sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
+- **multimédia** : génération d'image et de vidéo par ComfyUI.
+
+Transcription sans sous-titres (`watch_video`, DEP-07), vérifiée en réel le 2026-11-29
+sous Windows : `go-loom setup` installe `whisper-server` (b5907, CPU, 8 Mo) et le modèle
+small q8_0 (252 Mo, reprise d'un partiel comprise), puis un tour du binaire où le faux
+modèle appelle `watch_video` transcrit l'audio d'une vidéo YouTube de 46 s posé en fichier
+local (français détecté ; ffmpeg requis pour l'opus et l'AAC). Pas vérifié : une URL
+YouTube sans sous-titres (aucune trouvée), la variante CUDA, Linux.
 
 Vague 4, vérifié par les tests et par le binaire contre le faux modèle : le plan
 (`manage_todos`) et les notes (`write_note`, `read_note`) vivent dans `session.json`,
@@ -100,7 +106,13 @@ Installation guidée : `go-loom.exe setup` (ou `setup --yes`) installe le binair
 officiel adapté à la machine (CUDA, Vulkan ou CPU) dans `var/runtime/llama/`, propose un
 premier modèle selon la mémoire disponible, le télécharge (reprise après coupure) et le
 calibre ; si un conteneur SearXNG géré existe, il propose sa mise à jour quand Docker Hub
-publie une autre image ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
+publie une autre image. Pour la transcription de `watch_video`, il installe aussi
+`whisper-server` (release officielle de whisper.cpp, variante CPU par défaut, CUDA sur
+question avec un GPU NVIDIA) dans `var/runtime/whisper/` et le modèle
+`models/whisper/ggml-small-q8_0.bin` (252 Mo, Hugging Face `ggerganov/whisper.cpp`), puis
+écrit `[transcription] bin` et `model` dans `config/local.toml` ; ffmpeg n'est pas
+installé, il est signalé avec sa commande (`winget install Gyan.FFmpeg`,
+`sudo apt install ffmpeg`). Relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
 binaire ni modèle local et sans distant, go-loom le propose au premier lancement dans un
 terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent un modèle.
 Quand aucun quant d'un dépôt ne convient à la machine, l'installeur et `/add-model`
@@ -157,7 +169,10 @@ serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans
 Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé.
 Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA` (binaire),
 `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par défaut), puis
-`go test -run TestRealLlamaServer -v ./internal/runtime/`.
+`go test -run TestRealLlamaServer -v ./internal/runtime/`. Transcription réelle, facultative :
+après `go-loom setup` dans une racine, poser `GOLOOM_REAL_WHISPER_ROOT` (cette racine),
+`GOLOOM_REAL_VIDEO` (URL sans sous-titres ou fichier audio) et au besoin
+`GOLOOM_REAL_PORT` (8221 par défaut), puis `go test -run TestRealWatchVideoTranscribes -v ./e2e/`.
 
 Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le test `e2e`
 et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.

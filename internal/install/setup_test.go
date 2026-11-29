@@ -81,6 +81,9 @@ func TestSetupOfflineReportsFailure(t *testing.T) { // CAL-02
 	if !strings.Contains(out.String(), "[manuel]") || !strings.Contains(out.String(), "rg (ripgrep) absent") {
 		t.Fatalf("outillage :\n%s", out)
 	}
+	if !strings.Contains(out.String(), "[échec] transcription : ") { // DEP-07
+		t.Fatalf("transcription :\n%s", out)
+	}
 }
 
 // CAL-13 : l'étape SearXNG compare l'image du conteneur géré au tag publié.
@@ -131,7 +134,12 @@ func TestSetupReusesExtractedBinary(t *testing.T) { // CAL-07, CAL-01
 	os.WriteFile(filepath.Join(build, name), exe, 0o755)
 	t.Setenv("GOLOOM_FAKE_VERSION", "version: 5 (abc)")
 	var hits atomic.Int64
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) }))
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/llama.cpp/") { // whisper.cpp : étape transcription (DEP-07)
+			hits.Add(1)
+		}
+		http.NotFound(w, r)
+	}))
 	defer gh.Close()
 	s, out := setupFor(t, root, false, "\xef\xbb\xbfo\n0\n") // BOM d'un pipe PowerShell
 	s.GitHub = &llamacpp.GitHub{API: gh.URL}

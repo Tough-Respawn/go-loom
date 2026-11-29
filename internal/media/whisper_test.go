@@ -124,11 +124,14 @@ func TestTranscribeMissingBinaryOrModel(t *testing.T) {
 	os.WriteFile(wav, []byte("RIFF"), 0o644)
 	model := f.w.Model
 	f.w.Model = filepath.Join(t.TempDir(), "absent.bin")
-	if _, _, err := f.w.Transcribe(context.Background(), wav); err == nil || !strings.HasPrefix(err.Error(), "modèle de transcription absent : "+f.w.Model) {
+	// Installation neuve : les deux messages renvoient vers l'installeur (DEP-07).
+	if _, _, err := f.w.Transcribe(context.Background(), wav); err == nil || !strings.HasPrefix(err.Error(), "modèle de transcription absent : "+f.w.Model) ||
+		!strings.Contains(err.Error(), "lance `go-loom setup`") {
 		t.Fatalf("modèle absent : %v", err)
 	}
 	f.w.Model, f.w.Bin = model, filepath.Join(t.TempDir(), "whisper-server-absent.exe")
-	if _, _, err := f.w.Transcribe(context.Background(), wav); err == nil || !strings.HasPrefix(err.Error(), "whisper-server introuvable : "+f.w.Bin) {
+	if _, _, err := f.w.Transcribe(context.Background(), wav); err == nil || !strings.HasPrefix(err.Error(), "whisper-server introuvable : "+f.w.Bin) ||
+		!strings.Contains(err.Error(), "lance `go-loom setup`") {
 		t.Fatalf("binaire absent : %v", err)
 	}
 }

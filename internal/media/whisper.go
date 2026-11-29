@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	goruntime "github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
@@ -113,14 +114,15 @@ func (w *Whisper) ensure(ctx context.Context) error {
 	if w.current().Alive() {
 		return nil
 	}
+	// Installation neuve : l'installeur pose binaire et modèle (DEP-07).
 	if _, err := os.Stat(w.Model); err != nil {
-		return fmt.Errorf("modèle de transcription absent : %s (ggml-small-q5_1.bin des binaires whisper.cpp, "+
-			"https://huggingface.co/ggerganov/whisper.cpp)", w.Model)
+		return fmt.Errorf("modèle de transcription absent : %s ; lance `%s` (étape transcription), ou pose un modèle "+
+			"ggml de https://huggingface.co/ggerganov/whisper.cpp et renseigne [transcription] model", w.Model, llamacpp.SetupCommand)
 	}
 	bin, err := exec.LookPath(w.Bin)
 	if err != nil {
-		return fmt.Errorf("whisper-server introuvable : %s (binaires officiels de whisper.cpp, release "+
-			"ggml-org/whisper.cpp, archive whisper-bin-x64.zip) ; renseigne [transcription] bin", w.Bin)
+		return fmt.Errorf("whisper-server introuvable : %s ; lance `%s` (étape transcription), ou installe "+
+			"whisper.cpp à la main et renseigne [transcription] bin", w.Bin, llamacpp.SetupCommand)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

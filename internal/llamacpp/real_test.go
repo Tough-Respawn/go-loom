@@ -28,3 +28,26 @@ func TestRealRelease(t *testing.T) {
 		t.Logf("binaire réel : %q (%v), build %d", v, ok, b)
 	}
 }
+
+// TestRealWhisperRelease : releases réelles de whisper.cpp (GOLOOM_REAL_NET=1), aucun
+// binaire téléchargé.
+func TestRealWhisperRelease(t *testing.T) {
+	if os.Getenv("GOLOOM_REAL_NET") != "1" {
+		t.Skip("GOLOOM_REAL_NET non posé")
+	}
+	r, err := (&GitHub{}).LatestWhisper(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, goos := range []string{"windows", "linux"} {
+		for _, cuda := range []bool{false, true} {
+			p := SelectWhisper(r, goos, "x64", cuda)
+			if p == nil && !(goos == "linux" && cuda) {
+				t.Fatalf("%s cuda=%v : aucune archive dans %s", goos, cuda, r.Tag)
+			}
+			if p != nil {
+				t.Logf("%s %s : %s, %d Mo", r.Tag, p.Reason, names(p), p.TotalMB())
+			}
+		}
+	}
+}
