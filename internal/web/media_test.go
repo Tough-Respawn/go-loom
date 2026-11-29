@@ -246,13 +246,13 @@ func TestLocalTurnFreesImageEngines(t *testing.T) { // MOD-43
 	defer fake.Close()
 	comfy := newWebComfy(t)
 	for _, c := range []struct {
-		ram        int
+		ram, size  int
 		freeMemory bool
 		notice     bool
-	}{{16000, true, true}, {30000, false, false}} {
+	}{{16000, 20000, true, true}, {30000, 20000, false, false}, {64000, 0, true, true}} { // taille inconnue : cache vidé
 		o, _ := mediaOptions(t, fake, comfy, testWorkflow, "")
 		o.Media.RAMAvailableMB = func() int { return c.ram }
-		o.Media.LocalSizeMB = func(id string) int { return map[string]int{"local": 20000}[id] }
+		o.Media.LocalSizeMB = func(id string) int { return map[string]int{"local": c.size}[id] }
 		h := New(o)
 		comfy.frees = nil
 		evs := events(t, post(h, "/chat", msg("bonjour")))
