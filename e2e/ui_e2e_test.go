@@ -102,6 +102,21 @@ func TestSoulPassphraseEye(t *testing.T) {
 		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'text').length === 2; })()`, "champs révélés")
 }
 
+// UI-59 : pendant une étape occupée, tout est grisé, annulation comprise.
+func TestWizardBusyGreysCancel(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer fake.Close()
+	ctx, _ := openUI(t, fake)
+	waitJS(t, ctx, `(() => { const orig = window.fetch; window.fetch = (u, i) => String(u).includes('/models/add')
+		? Promise.resolve(new Response(JSON.stringify({ active: true, busy: true, reply: 'Téléchargement', status: '10 %' }), { status: 200 }))
+		: orig(u, i); return true; })()`, "étape occupée simulée")
+	clickText(t, ctx, "gérer")
+	clickText(t, ctx, "+ Ajouter un modèle")
+	waitJS(t, ctx, `(() => { const w = document.querySelector('.wizard'); if (!w || !w.textContent.includes('10 %')) return false;
+		const all = [...w.querySelectorAll('button, input')];
+		return all.length >= 3 && all.every((x) => x.disabled); })()`, "assistant entièrement grisé")
+}
+
 // TestComposerEnterSendsFreshText : Entrée juste après la frappe (même image, avant le
 // rendu différé par requestAnimationFrame) envoie le texte saisi, pas le brouillon du
 // rendu précédent (UI-12).
