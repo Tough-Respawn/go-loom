@@ -337,6 +337,16 @@ func placementChanges(m config.Local, pr PlacementResult) []Change {
 	return out
 }
 
+// stampMarkers : débuts exacts des commentaires de groupe écrits par go-loom, par Loom
+// et par l'installation ; seuls ceux-là sont remplacés, jamais un commentaire humain.
+var stampMarkers = map[string][]string{
+	"context":         {"context calibré par go-loom (pente mesurée)", "context calibré par loom-setup (pente mesurée)"},
+	"cache_isolation": {"cache_isolation sondé par le bench (A -> pollution -> A)", "Mémoire récurrente (en-tête GGUF) : appels annexes", "sur le slot 1, la conversation garde le slot 0."},
+	"placement":       {"placement élu par la sonde", "placement NON mesuré : experts en RAM par défaut (sûr)", "— /rebench compare avec tout-GPU et écrit l'élu."},
+	"batchs":          {"ubatch/batch élus par la sonde"},
+	"threads":         {"threads élus par la sonde"},
+}
+
 // Apply écrit dans le model.toml le contexte calibré (toujours), puis isolation,
 // placement, batchs et threads s'ils changent, chaque groupe sous un seul commentaire,
 // et note l'application dans l'archive ; effet au prochain chargement (CAL-44, CAL-50).
@@ -350,24 +360,23 @@ func Apply(o Options, out Outcome) error {
 		return err
 	}
 	applied := map[string]any{"context": out.Calib.Context}
-	d.SetGroup("context calibré par go-loom (pente mesurée) — "+out.Calib.Mechanism, "context calibré", config.Field{Key: "context", Value: out.Calib.Context})
+	d.SetGroup("context calibré par go-loom (pente mesurée) — "+out.Calib.Mechanism, stampMarkers["context"], config.Field{Key: "context", Value: out.Calib.Context})
 	for _, c := range out.Changes {
 		switch c.Key {
 		case "cache_isolation":
-			d.SetGroup("cache_isolation sondé par le bench (A -> pollution -> A) — "+out.IsolationText, "cache_isolation sondé", config.Field{Key: "cache_isolation", Value: c.New})
+			d.SetGroup("cache_isolation sondé par le bench (A -> pollution -> A) — "+out.IsolationText, stampMarkers["cache_isolation"], config.Field{Key: "cache_isolation", Value: c.New})
 			applied["cache_isolation"] = c.New
 		case "placement":
 			p := c.New.(Placement)
-			// Préfixe large : remplace aussi le « placement NON mesuré » de l'installation.
-			d.SetGroup("placement élu par la sonde (go-loom) : "+p.Describe(), "placement", p.fields()...)
+			d.SetGroup("placement élu par la sonde (go-loom) : "+p.Describe(), stampMarkers["placement"], p.fields()...)
 			applied["placement"] = p.place()
 		case "batchs":
 			v := c.New.([2]int)
-			d.SetGroup(fmt.Sprintf("ubatch/batch élus par la sonde (go-loom) : %d/%d", v[0], v[1]), "ubatch/batch élus",
+			d.SetGroup(fmt.Sprintf("ubatch/batch élus par la sonde (go-loom) : %d/%d", v[0], v[1]), stampMarkers["batchs"],
 				config.Field{Key: "ubatch", Value: v[0]}, config.Field{Key: "batch", Value: v[1]})
 			applied["ubatch"], applied["batch"] = v[0], v[1]
 		case "threads":
-			d.SetGroup(fmt.Sprintf("threads élus par la sonde (go-loom) : %d", c.New), "threads élus", config.Field{Key: "threads", Value: c.New})
+			d.SetGroup(fmt.Sprintf("threads élus par la sonde (go-loom) : %d", c.New), stampMarkers["threads"], config.Field{Key: "threads", Value: c.New})
 			applied["threads"] = c.New
 		}
 	}

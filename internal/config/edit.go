@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -107,6 +108,36 @@ func (d *Doc) insert(at int, lines ...string) {
 	d.lines = append(d.lines[:at], append(lines, d.lines[at:]...)...)
 }
 
+// trailing rend le commentaire de fin de ligne (espaces de tête compris), "" sans ;
+// un `#` dans une chaîne n'en ouvre pas.
+func trailing(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '#':
+			j := i
+			for j > 0 && (line[j-1] == ' ' || line[j-1] == '\t') {
+				j--
+			}
+			return line[j:]
+		}
+	}
+	return ""
+}
+
+// rewrite : nouvelle ligne de la clé, commentaire de fin de l'ancienne gardé.
+func rewrite(old, key string, v any) string {
+	return key + " = " + tomlValue(v) + trailing(old)
+}
+
 // Set remplace la ligne de la clé, ou l'ajoute ; nil la retire.
 func (d *Doc) Set(key string, v any) {
 	for i, l := range d.lines {
@@ -114,7 +145,7 @@ func (d *Doc) Set(key string, v any) {
 			if v == nil {
 				d.lines = append(d.lines[:i], d.lines[i+1:]...)
 			} else {
-				d.lines[i] = key + " = " + tomlValue(v)
+				d.lines[i] = rewrite(l, key, v)
 			}
 			return
 		}
@@ -133,10 +164,12 @@ func (d *Doc) Add(comments []string, key string, v any) {
 	d.insert(d.tail(), append(lines, key+" = "+tomlValue(v))...)
 }
 
-// SetGroup pose un groupe de clés sous un seul commentaire `# <stamp>` : l'ancien
-// commentaire du groupe (ligne qui commence par `# <prefix>`) est remplacé, les clés
-// présentes réécrites sur place, les absentes ajoutées au groupe (CAL-44).
-func (d *Doc) SetGroup(stamp, prefix string, fields ...Field) {
+// SetGroup pose un groupe de clés sous un seul commentaire `# <stamp>` : les anciens
+// commentaires écrits par l'outil (ligne qui commence par `# <marqueur>`, marqueurs
+// exacts) sont retirés, jamais un commentaire humain ; les clés présentes sont
+// réécrites sur place avec leur commentaire de fin de ligne, les absentes ajoutées au
+// groupe (CAL-44).
+func (d *Doc) SetGroup(stamp string, markers []string, fields ...Field) {
 	want := map[string]Field{}
 	for _, f := range fields {
 		want[f.Key] = f
@@ -145,7 +178,8 @@ func (d *Doc) SetGroup(stamp, prefix string, fields ...Field) {
 	done := map[string]bool{}
 	first := -1
 	for _, l := range d.lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "# "+prefix) {
+		s := strings.TrimSpace(l)
+		if slices.ContainsFunc(markers, func(m string) bool { return strings.HasPrefix(s, "# "+m) }) {
 			continue
 		}
 		f, ok := want[keyOf(l)]
@@ -159,7 +193,7 @@ func (d *Doc) SetGroup(stamp, prefix string, fields ...Field) {
 		if first < 0 {
 			first = len(out)
 		}
-		out = append(out, f.Key+" = "+tomlValue(f.Value))
+		out = append(out, rewrite(l, f.Key, f.Value))
 		done[f.Key] = true
 	}
 	var missing []string
@@ -227,7 +261,7 @@ func (d *Doc) SetIn(table, key string, v any) {
 	last := start - 1
 	for i := start; i < end; i++ {
 		if keyOf(d.lines[i]) == key {
-			d.lines[i] = line
+			d.lines[i] = rewrite(d.lines[i], key, v)
 			return
 		}
 		if strings.TrimSpace(d.lines[i]) != "" {

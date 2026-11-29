@@ -247,7 +247,7 @@ func TestRunElectsAndAppliesPlacement(t *testing.T) { // CAL-35, CAL-36, CAL-44,
 	dir := filepath.Join(root, "models", "local", "text", "m")
 	os.MkdirAll(dir, 0o755)
 	tinyGGUF(t, filepath.Join(dir, "m.gguf"), 26)
-	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("filename = \"m.gguf\"\nn_layers = 26\nsize_mb = 1\ncontext = 16384\nn_gpu_layers = 20\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("filename = \"m.gguf\"\nn_layers = 26\nsize_mb = 1\ncontext = 16384\n# placement à revoir\nn_gpu_layers = 20  # ne pas toucher\n"), 0o644)
 	ngl := 20
 	m := config.Local{ID: "m", Dir: dir, Filename: "m.gguf", NLayers: 26, SizeMB: 1, Context: 16384, NGPULayers: &ngl}
 	var seen []config.Local
@@ -276,7 +276,7 @@ func TestRunElectsAndAppliesPlacement(t *testing.T) { // CAL-35, CAL-36, CAL-44,
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "model.toml"))
 	s := string(b)
-	if !strings.Contains(s, "n_gpu_layers = 999") || !strings.Contains(s, "ubatch = 2048") || !strings.Contains(s, "batch = 4096") ||
+	if !strings.Contains(s, "n_gpu_layers = 999  # ne pas toucher") || !strings.Contains(s, "# placement à revoir\n") || !strings.Contains(s, "ubatch = 2048") || !strings.Contains(s, "batch = 4096") ||
 		strings.Count(s, "# placement élu par la sonde") != 1 || strings.Count(s, "# ubatch/batch élus") != 1 || strings.Contains(s, "cpu_moe") {
 		t.Fatalf("model.toml :\n%s", s)
 	}
