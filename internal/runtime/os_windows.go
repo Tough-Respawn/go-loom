@@ -135,8 +135,8 @@ var (
 	diskFree    = kernel32.NewProc("GetDiskFreeSpaceExW")
 )
 
-// FreeDiskGB : espace libre du disque qui porte path, en Go entiers ; 0 si inconnu.
-func FreeDiskGB(path string) int {
+// freeDiskGB : espace libre du disque qui porte path, en Go entiers ; 0 si inconnu.
+func freeDiskGB(path string) int {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return 0

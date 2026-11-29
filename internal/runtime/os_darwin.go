@@ -48,8 +48,8 @@ func IsTerminal(f *os.File) bool {
 	return errno == 0
 }
 
-// FreeDiskGB : espace libre du disque qui porte path, en Go entiers ; 0 si inconnu.
-func FreeDiskGB(path string) int {
+// freeDiskGB : espace libre du disque qui porte path, en Go entiers ; 0 si inconnu.
+func freeDiskGB(path string) int {
 	var st syscall.Statfs_t
 	if syscall.Statfs(path, &st) != nil {
 		return 0
