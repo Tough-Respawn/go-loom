@@ -359,13 +359,15 @@ func (s *server) keepWarmTick() {
 }
 
 // window rend la fenêtre publiée par le fournisseur d'un distant (GET <base>/models),
-// demandée une fois par modèle, absence comprise (CTX-29).
+// demandée une fois par route, absence comprise (CTX-29, MOD-35). Jamais appelée pour
+// une session privée : le tour refuse un distant avant.
 func (s *server) window(m Model) int {
 	if m.Local || m.Client == nil {
 		return 0
 	}
+	key := route(m)
 	s.cache.mu.Lock()
-	if w, ok := s.cache.windows[m.ID]; ok {
+	if w, ok := s.cache.windows[key]; ok {
 		s.cache.mu.Unlock()
 		return w
 	}
@@ -375,16 +377,37 @@ func (s *server) window(m Model) int {
 	if s.cache.windows == nil {
 		s.cache.windows = map[string]int{}
 	}
-	s.cache.windows[m.ID] = w
+	s.cache.windows[key] = w
 	s.cache.mu.Unlock()
 	return w
 }
 
+// route identifie ce que la sonde interroge : un distant édité vers une autre URL, un
+// autre modèle ou une autre clé n'hérite jamais de la fenêtre de l'ancienne route.
+// ponytail: les entrées des routes abandonnées restent (quelques octets chacune).
+func route(m Model) string { return m.Client.BaseURL + "\n" + m.Name + "\n" + m.Client.APIKey }
+
 // cachedWindow rend la fenêtre déjà connue, sans requête.
-func (s *server) cachedWindow(id string) int {
+func (s *server) cachedWindow(m Model) int {
+	if m.Local || m.Client == nil {
+		return 0
+	}
 	s.cache.mu.Lock()
 	defer s.cache.mu.Unlock()
-	return s.cache.windows[id]
+	return s.cache.windows[route(m)]
+}
+
+// contextWindow rend la fenêtre d'un modèle et sa source, pour la jauge et le seuil de
+// compaction (MOD-35) : un local garde sa fenêtre allouée ; un distant prend la fenêtre
+// publiée, sinon `context` déclaré (repli `[server] context` posé par le catalogue).
+func (s *server) contextWindow(m Model) (int, string) {
+	if m.Local {
+		return m.Context, "local"
+	}
+	if w := s.cachedWindow(m); w > 0 {
+		return w, "provider"
+	}
+	return m.Context, "config"
 }
 
 func fetchWindow(m Model) int {

@@ -56,10 +56,10 @@ exécution réelle :
   sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
 
 Pas encore porté : console de configuration (`/config/effective`, WEB-56), todos et notes
-persistés dans la session (MEM-06), fenêtre des distants lue chez le fournisseur (MOD-35).
-`web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué par son
-anti-robot. Sous Linux, le sélecteur de dossier natif demande zenity ou kdialog. La spec de
-comportement, qui définit la parité avec Loom, est dans [docs/spec/](docs/spec/README.md).
+persistés dans la session (MEM-06). `web_search` a besoin de SearXNG (Docker) : le repli
+DuckDuckGo est bloqué par son anti-robot. Sous Linux, le sélecteur de dossier natif demande
+zenity ou kdialog. La spec de comportement, qui définit la parité avec Loom, est dans
+[docs/spec/](docs/spec/README.md).
 
 ## Démarrer
 

@@ -439,6 +439,21 @@ func startCmd(t *testing.T, bin, root string) func() {
 	return stop
 }
 
+// MOD-35 : un distant sans `context`, dont le fournisseur ne publie rien, prend
+// `[server] context` (jauge et seuil de compaction), source `config`.
+func TestBinaryRemoteWindowFallsBackToServerContext(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer fake.Close()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf("[chat]\nweb_port = %d\n[server]\ncontext = 12345\n", freePort(t)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	sse := chat(t, start(t, buildBinary(t), root), "bonjour")
+	if !strings.Contains(sse, `"context_window":12345`) || !strings.Contains(sse, `"context_source":"config"`) {
+		t.Fatalf("fenêtre du distant : %s", sse)
+	}
+}
+
 func TestBinaryWithoutModelExitsWithMessage(t *testing.T) {
 	cmd := exec.Command(buildBinary(t))
 	cmd.Dir = t.TempDir()

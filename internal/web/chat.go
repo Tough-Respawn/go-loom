@@ -437,10 +437,7 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l.mu.Lock()
 	refocus := &l.refocus
 	l.mu.Unlock()
-	window, source := t.m.Context, "config"
-	if t.m.Local {
-		source = "local"
-	}
+	window, source := s.contextWindow(t.m) // seuil de compaction sur la fenêtre publiée (MOD-35)
 	a := &agent.Agent{Client: t.m.Client, Model: t.m.Name, MaxTokens: t.m.MaxTokens, Extra: extra(t.m, thinking),
 		Tools: reg, System: system, MaxIters: s.o.MaxIters,
 		Limits: agent.DefaultLimits(), Strong: t.m.Strong, Remote: !t.m.Local, NoThinking: !thinking,
