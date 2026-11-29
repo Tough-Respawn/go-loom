@@ -205,8 +205,7 @@ func readFile(workspace string, maxChars int, args map[string]any) (string, erro
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if docExt[ext] {
-		// ponytail: extraction PDF/Excel/Word pas encore portée (OUT-18, tranche suivante).
-		return "", Errorf("lecture des documents PDF, Excel et Word pas encore disponible dans go-loom : %s", rel)
+		return readDocument(path, rel, args, maxChars)
 	}
 	if imageExt[ext] {
 		return "", Errorf("'%s' est une image : utilise read_image", rel)
