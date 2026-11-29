@@ -114,6 +114,7 @@ type server struct {
 
 	catMu sync.RWMutex // catalogue s.o.Models, modifiable à chaud
 	admin adminState   // panneaux modèles et calibration (models.go)
+	conf  confState    // console de configuration, réglages relus à chaud (config.go)
 }
 
 // New construit le serveur HTTP (07-api-web.md).
@@ -152,6 +153,7 @@ func New(o Options) http.Handler {
 	s.ameRoutes()
 	s.startCache()
 	s.extRoutes()
+	s.configRoutes()
 	return s
 }
 

@@ -9,8 +9,8 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 ## État
 
 Troisième vague : le cœur, l'interface, les extensions et l'installation sont portés. Restent
-la console de configuration et quelques réglages fins (liste plus bas). Pour un usage
-quotidien complet, Loom reste la référence.
+quelques réglages fins (liste plus bas). Pour un usage quotidien complet, Loom reste la
+référence.
 
 Vérifié le 2026-11-29 en exécution réelle (modèle local Ministral 3B démarré par go-loom,
 modèle distant glm-5.2, navigateur) :
@@ -55,8 +55,14 @@ exécution réelle :
 - **multimédia** : génération d'image et de vidéo par ComfyUI, transcription sans
   sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
 
-Pas encore porté : console de configuration (`/config/effective`, WEB-56), sélecteur de
-dossier natif (WEB-58), en-tête CSP (WEB-06), todos et notes persistés dans la session
+Console de configuration (WEB-56), vérifiée le 2026-11-29 sur le binaire (curl et
+navigateur, sans modèle) : `GET /config`, `POST /config/set` et `/config/reset` écrivent
+`config/local.toml` en gardant ses commentaires, et les réglages listés par
+`/config/effective` s'appliquent sans redémarrage. Pas encore vérifié en exécution réelle :
+l'effet à chaud sur un tour de modèle (plafond de sortie et réflexion couverts par les
+tests ; permissions et maintien au chaud, lus dans `main.go`, par relecture seulement).
+
+Pas encore porté : sélecteur de dossier natif (WEB-58), en-tête CSP (WEB-06), todos et notes persistés dans la session
 (MEM-06), fenêtre des distants lue chez le fournisseur (MOD-35). `web_search` a besoin de
 SearXNG (Docker) : le repli DuckDuckGo est bloqué par son anti-robot. La spec de
 comportement, qui définit la parité avec Loom, est dans [docs/spec/](docs/spec/README.md).

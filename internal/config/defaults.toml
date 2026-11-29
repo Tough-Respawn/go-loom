@@ -60,6 +60,8 @@ plugins_root = "var/plugins"
 dispatch_models = []
 reflect_enabled = true
 reflect_min_actions = 1
+# Messages récents laissés intacts au résumé (CTX-08).
+keep_recent_messages = 6
 # Maintien au chaud du modèle local inactif (MOD-27).
 keepwarm_enabled = true
 keepwarm_interval = 150
@@ -68,6 +70,20 @@ keepwarm_interval = 150
 soul_path = "var/identity/SOUL.md"
 user_path = "var/identity/USER.md"
 memory_md_path = "var/identity/MEMORY.md"
+# recall condense ses souvenirs au-delà du seuil de résultats.
+recall_summarize = true
+recall_summarize_threshold = 5
+
+[web_search]
+# auto : SearXNG si searxng_url, sinon Tavily si clé, sinon ddgs (CFG-12).
+backend = "auto"
+searxng_url = ""
+tavily_api_key = ""
+max_results = 5
+# false : extraits des résultats ; true : pages complètes.
+fetch_pages = false
+http_timeout = 6
+max_chars_per_page = 4000
 
 [tools]
 enabled = [
