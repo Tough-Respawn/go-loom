@@ -30,14 +30,19 @@ modèle distant glm-5.2, navigateur) :
 - **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
   garde CSRF, deny-list, anti-SSRF, frontière de confiance.
 
-Vague 3, outils navigateur (vérifiés par les tests, sur Chrome et sur de vrais serveurs
-locaux, et par le binaire piloté par le faux modèle ; pas encore avec un vrai modèle) :
-`check_page` (rendu et scénario `steps`, avec le Chrome, Chromium ou Edge installé),
-`serve_and_check`, `monitor` et `read_image` armé selon la vision du modèle. Les événements
-de `monitor` n'entrent pas encore dans le fil : la boucle doit encore les tirer.
+Vague 3, déjà intégré (vérifié par les tests et par le binaire contre le faux modèle) :
 
-En cours (vague 3) : interface complète, installation et calibration, skills, plugins, MCP,
-sous-agents et workflows, image et vidéo, transcription,
+- **interface** complète (`internal/web/static/`, Preact + htm sans étape de build,
+  bibliothèques vendorées, hors ligne) : fil Markdown assaini avec code et formules, cartes
+  d'outils et de sous-agents, notes en vol, Stop, palette « / », onglets et vue partagée,
+  sessions, jauge de contexte. Banc manuel : `go run ./e2e/uibench -bin <binaire>` ;
+- **navigateur** : `check_page` (rendu et scénario `steps`, Chrome, Chromium ou Edge),
+  `serve_and_check`, `monitor` (ses événements entrent dans le fil), `read_image` selon la
+  vision du modèle ;
+- **multimédia** : génération d'image et de vidéo par ComfyUI, transcription sans
+  sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
+
+En cours : installation et calibration, skills, plugins, MCP, sous-agents et workflows,
 Âme et cache KV. `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué
 par son anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
