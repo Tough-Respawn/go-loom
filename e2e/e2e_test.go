@@ -167,8 +167,80 @@ func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
 	for _, tl := range first["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_dir,read_file" {
+	if strings.Join(names, ",") != "find_files,search_text,list_dir,read_file,write_file,append_file,edit_file,format_code,run_shell,tool_search" {
 		t.Fatalf("outils annoncés : %v", names)
+	}
+}
+
+// TestBinaryFileAndShellTools : écriture, édition, shell, recherche et outil différé
+// joués par le faux modèle à travers le vrai binaire.
+func TestBinaryFileAndShellTools(t *testing.T) {
+	calls := []fakellm.Call{
+		{ID: "c1", Name: "write_file", Args: []string{`{"path":"src/hello.py",`, `"content":"print('bonjour')\n"}`}},
+		{ID: "c2", Name: "edit_file", Args: []string{`{"path":"src/hello.py","old_string":"bonjour","new_string":"salut"}`}},
+		{ID: "c3", Name: "run_shell", Args: []string{`{"command":"cat src/hello.py"}`}},
+		{ID: "c4", Name: "find_files", Args: []string{`{"pattern":"*.py"}`}},
+		{ID: "c5", Name: "search_text", Args: []string{`{"pattern":"salut"}`}},
+		{ID: "c6", Name: "code_outline", Args: []string{`{"path":"src/hello.py"}`}},
+		{ID: "c7", Name: "tool_search", Args: []string{`{"names":["code_outline"]}`}},
+		{ID: "c8", Name: "code_outline", Args: []string{`{"path":"src/hello.py"}`}},
+		{ID: "c9", Name: "run_shell", Args: []string{`{"command":"git reset --hard"}`}},
+	}
+	var replies []fakellm.Reply
+	for _, c := range calls {
+		replies = append(replies, fakellm.Reply{Calls: []fakellm.Call{c}})
+	}
+	fake := fakellm.Start(append(replies, fakellm.Reply{Text: []string{"fini"}})...)
+	defer fake.Close()
+	root, workspace := t.TempDir(), t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(workspace)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	base := start(t, buildBinary(t), root)
+
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"crée hello.py"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	reqs := fake.Requests()
+	if len(reqs) != len(calls)+1 {
+		t.Fatalf("%d requêtes au modèle", len(reqs))
+	}
+	results := map[string]string{}
+	for _, m := range reqs[len(reqs)-1].Body["messages"].([]any) {
+		if msg := m.(map[string]any); msg["role"] == "tool" {
+			results[msg["tool_call_id"].(string)] = msg["content"].(string)
+		}
+	}
+	want := map[string]string{
+		"c1": "écrit : src/hello.py (17 caractères)",
+		"c2": "modifié : src/hello.py",
+		"c3": "print('salut')",
+		"c4": "src/hello.py",
+		"c5": "src/hello.py:1: print('salut')",
+		"c6": "erreur: outil différé 'code_outline' — charge d'abord son schéma : tool_search(names=[\"code_outline\"]).",
+		"c8": "src/hello.py : aucun symbole de niveau module.",
+		"c9": "erreur: commande interdite par la politique de sécurité",
+	}
+	for id, w := range want {
+		if results[id] != w {
+			t.Errorf("%s : %q, attendu %q", id, results[id], w)
+		}
+	}
+	if !strings.Contains(results["c7"], `"name": "code_outline"`) {
+		t.Errorf("tool_search : %q", results["c7"])
+	}
+	first, last := reqs[0].Body["tools"], reqs[len(reqs)-1].Body["tools"]
+	if fmt.Sprint(first) != fmt.Sprint(last) {
+		t.Error("liste tools modifiée en cours de session")
+	}
+	if got, _ := os.ReadFile(filepath.Join(workspace, "src", "hello.py")); string(got) != "print('salut')\n" {
+		t.Fatalf("disque : %q", got)
 	}
 }
 

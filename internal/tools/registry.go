@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Spec décrit un outil exposé au modèle. Description et Parameters sont portés
@@ -19,6 +20,7 @@ type Spec struct {
 	Description string
 	Parameters  map[string]any
 	Run         func(args map[string]any) (string, error)
+	Deferred    bool // toujours différé : schéma chargé par tool_search (OUT-08)
 }
 
 // Error est une erreur métier : le modèle reçoit « erreur: <message> ».
@@ -31,17 +33,66 @@ func Errorf(format string, a ...any) error { return &Error{Msg: fmt.Sprintf(form
 
 // Registry exécute les outils d'une session, dans l'ordre d'annonce.
 type Registry struct {
-	specs  []Spec
-	byName map[string]*Spec
+	specs       []Spec
+	byName      map[string]*Spec
+	deferred    map[string]bool
+	unavailable map[string]string
+	fixes       []string
+
+	mu       sync.Mutex // loaded : tool_search peut tourner pendant un autre appel
+	loaded   map[string]bool
+	onLoaded func([]string)
+}
+
+// Options règle un registre de session.
+type Options struct {
+	DeferAll bool           // [chat] deferred_tools : tout outil hors du cœur est différé (OUT-08)
+	Loaded   []string       // deferred_loaded de la session (schémas déjà chargés)
+	OnLoaded func([]string) // reçoit les noms chargés, triés, après chaque tool_search
+	Fixes    []string       // correctifs d'écriture du profil du modèle (OUT-11)
 }
 
 // NewRegistry crée un registre, dans l'ordre donné.
-func NewRegistry(specs ...Spec) *Registry {
-	r := &Registry{specs: specs, byName: make(map[string]*Spec, len(specs))}
+func NewRegistry(specs ...Spec) *Registry { return NewRegistryWith(Options{}, specs...) }
+
+// NewRegistryWith crée un registre ; `tool_search` est ajouté en dernier dès qu'un
+// outil est différé ou que DeferAll est vrai (OUT-08).
+func NewRegistryWith(o Options, specs ...Spec) *Registry {
+	r := &Registry{
+		deferred: map[string]bool{}, unavailable: map[string]string{}, fixes: o.Fixes,
+		loaded: map[string]bool{}, onLoaded: o.OnLoaded,
+	}
+	enabled := o.DeferAll
+	for _, s := range specs {
+		if s.Deferred || (o.DeferAll && !coreTools[s.Name]) {
+			r.deferred[s.Name] = true
+		}
+		enabled = enabled || s.Deferred
+	}
+	for _, n := range o.Loaded {
+		r.loaded[n] = true
+	}
+	r.specs = append([]Spec(nil), specs...)
+	if enabled {
+		r.specs = append(r.specs, r.toolSearch())
+	}
+	r.byName = make(map[string]*Spec, len(r.specs))
 	for i := range r.specs {
 		r.byName[r.specs[i].Name] = &r.specs[i]
 	}
 	return r
+}
+
+// MarkUnavailable déclare un outil connu mais retiré : son appel renvoie
+// `erreur: <reason>` (OUT-05 ; read_image sans vision, session privée, MCP injoignable).
+func (r *Registry) MarkUnavailable(name, reason string) { r.unavailable[name] = reason }
+
+// RequiresSchema dit si un appel doit d'abord passer par tool_search. La boucle le
+// consulte avant la permission : aucune confirmation pour un appel qui ne partira pas.
+func (r *Registry) RequiresSchema(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferred[name] && !r.loaded[name]
 }
 
 // Names rend les noms des outils, dans l'ordre d'annonce.
@@ -53,20 +104,20 @@ func (r *Registry) Names() []string {
 	return names
 }
 
-// Schemas rend les outils au format OpenAI, clés internes `x_` retirées (OUT-01).
+// Schemas rend les outils non différés au format OpenAI, clés internes `x_` retirées
+// (OUT-01). La liste reste identique toute la session, schémas chargés compris.
 func (r *Registry) Schemas() []map[string]any {
-	out := make([]map[string]any, len(r.specs))
-	for i, s := range r.specs {
-		out[i] = map[string]any{
-			"type": "function",
-			"function": map[string]any{
-				"name":        s.Name,
-				"description": s.Description,
-				"parameters":  stripInternal(s.Parameters),
-			},
+	var out []map[string]any
+	for _, s := range r.specs {
+		if !r.deferred[s.Name] {
+			out = append(out, map[string]any{"type": "function", "function": function(s)})
 		}
 	}
 	return out
+}
+
+func function(s Spec) map[string]any {
+	return map[string]any{"name": s.Name, "description": s.Description, "parameters": stripInternal(s.Parameters)}
 }
 
 func stripInternal(v any) any {
@@ -94,7 +145,13 @@ func stripInternal(v any) any {
 func (r *Registry) Run(name string, args any) (out string) {
 	spec, ok := r.byName[name]
 	if !ok {
+		if reason, gone := r.unavailable[name]; gone {
+			return "erreur: " + reason
+		}
 		return r.unknown(name)
+	}
+	if r.RequiresSchema(name) {
+		return fmt.Sprintf("erreur: outil différé '%s' — charge d'abord son schéma : tool_search(names=[\"%s\"]).", name, name)
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -103,6 +160,7 @@ func (r *Registry) Run(name string, args any) (out string) {
 	}()
 	coerced, err := validate(name, spec.Parameters, args)
 	if err == nil {
+		applyFixes(r.fixes, name, coerced)
 		if out, err = spec.Run(coerced); err == nil {
 			return out
 		}

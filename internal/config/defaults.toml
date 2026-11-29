@@ -31,11 +31,33 @@ request_timeout = 120
 max_retries = 6
 max_iters = 500
 # default_model = "<id d'un modèle>"
+# Outils longue traîne via tool_search : coupé tant que non validé par A/B.
+deferred_tools = false
 
 [tools]
-enabled = ["list_dir", "read_file"]
+enabled = [
+    "find_files", "search_text", "list_dir",
+    "read_file", "read_image", "calculate", "current_date",
+    "code_outline", "code_diagnostics",
+    "web_search", "fetch_url", "watch_video",
+    "dispatch_agent", "run_workflow", "manage_todos", "write_note", "read_note",
+    "recall", "remember",
+    "write_file", "append_file", "edit_file",
+    "format_code", "run_shell", "monitor",
+    "check_page", "serve_and_check",
+    "use_skill",
+]
 workspace_dir = "."
 read_file_max_bytes = 40000
+shell_timeout = 180
+
+[permissions]
+# allow = écritures et shell sans confirmation ; la deny-list dure reste active.
+mode = "allow"
+allow_commands = []
+allow_paths = []
+deny_commands = []
+deny_paths = []
 
 [storage]
 # Chaîne ou liste de racines ; relative à la racine de données (dossier courant).

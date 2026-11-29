@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Tough-Respawn/go-loom/internal/permissions"
 )
 
 //go:embed defaults.toml
@@ -48,6 +50,9 @@ type Config struct {
 	Workspace           string
 	ReadFileMax         int
 	Enabled             []string
+	DeferredTools       bool // [chat] deferred_tools (OUT-08)
+	ShellTimeout        int  // [tools] shell_timeout, en secondes
+	Permissions         permissions.Config
 	Server              Server
 	ModelsRoots         []string // absolues, ordonnées (MOD-01)
 	Locals              []Local  // triés par id
@@ -83,6 +88,7 @@ func Load(root string) (*Config, error) {
 		Workspace:      text(tools["workspace_dir"]),
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
+		ShellTimeout:   integer(tools["shell_timeout"]),
 		Server: Server{
 			Port:              integer(server["port"]),
 			Context:           integer(server["context"]),
@@ -97,6 +103,12 @@ func Load(root string) (*Config, error) {
 			OverrideThreads:   integer(over["threads"]),
 		},
 		contextInLocal: contextInLocal,
+	}
+	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	perm := table(merged, "permissions")
+	c.Permissions = permissions.Config{
+		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),
+		DenyCommands: strs(perm["deny_commands"]), DenyPaths: strs(perm["deny_paths"]),
 	}
 	if v, ok := over["n_gpu_layers"]; ok {
 		n := integer(v)
