@@ -112,7 +112,15 @@ func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 // sessionFile relit session.json depuis le disque.
 func sessionFile(t *testing.T, o Options, id string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(o.SessionsDir, id, "session.json"))
+	// Sous Windows, une lecture pendant le remplacement atomique échoue un instant.
+	var raw []byte
+	var err error
+	for i := 0; i < 50; i++ {
+		if raw, err = os.ReadFile(filepath.Join(o.SessionsDir, id, "session.json")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

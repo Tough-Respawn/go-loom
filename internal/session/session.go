@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -188,7 +189,7 @@ func (st *Store) Load(id string) *Session {
 	if d == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(filepath.Join(d, "session.json"))
+	raw, err := readRetry(filepath.Join(d, "session.json"))
 	if err != nil {
 		return nil
 	}
@@ -236,6 +237,19 @@ func marshal(v any, indent string) []byte {
 }
 
 func atomicWrite(path string, data []byte) error { return WriteAtomic(path, data) }
+
+// readRetry lit un fichier ; sous Windows, l'ouvrir pendant son remplacement échoue un
+// instant : la lecture est retentée tant que le fichier existe.
+// ponytail: 50 essais espacés de 10 ms, comme WriteAtomic.
+func readRetry(path string) ([]byte, error) {
+	for i := 0; ; i++ {
+		b, err := os.ReadFile(path)
+		if err == nil || errors.Is(err, fs.ErrNotExist) || i == 49 {
+			return b, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 // WriteAtomic écrit un fichier via un temporaire au nom unique puis un remplacement.
 // Sous Windows, remplacer un fichier qu'un autre lit échoue : le remplacement est
