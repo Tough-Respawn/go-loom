@@ -56,6 +56,10 @@ type Server struct {
 	UpdateCheck              bool   // veille llama.cpp (MOD-28)
 	TrackPRs                 []int  // PR ggml-org/llama.cpp suivies
 	RebuildHint              string // commande de recompilation affichée
+	// [placement] (CAL-36) : « prefill_new_tokens en moins de prefill_max_s » et
+	// plancher de confort relatif au meilleur prefill ; 0 = aucune contrainte.
+	PrefillNewTokens               int
+	PrefillMaxS, PrefillFloorRatio float64
 }
 
 // Config est la configuration effective.
@@ -203,6 +207,8 @@ func Load(root string) (*Config, error) {
 		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),
 		DenyCommands: strs(perm["deny_commands"]), DenyPaths: strs(perm["deny_paths"]),
 	}
+	pl := table(merged, "placement")
+	c.Server.PrefillNewTokens, c.Server.PrefillMaxS, c.Server.PrefillFloorRatio = integer(pl["prefill_new_tokens"]), number(pl["prefill_max_s"]), number(pl["prefill_floor_ratio"])
 	if v, ok := over["n_gpu_layers"]; ok {
 		n := integer(v)
 		c.Server.OverrideNGL = &n
