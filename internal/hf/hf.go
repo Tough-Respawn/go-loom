@@ -125,6 +125,70 @@ func (c *Client) Search(ctx context.Context, query string) ([]Repo, error) {
 	return hits, nil
 }
 
+// FamilyHit est un résultat de SearchFamily : paramètres et architecture lus par Hugging
+// Face dans un GGUF du dépôt (parfois un auxiliaire : clip, dflash), modèle de base.
+type FamilyHit struct {
+	ID        string
+	Downloads int
+	Params    int64
+	Arch      string
+	Base      string
+}
+
+// SearchFamily rend les 40 dépôts GGUF les plus téléchargés pour query, en un seul
+// appel, pour proposer des alternatives (CAL-21).
+func (c *Client) SearchFamily(ctx context.Context, query string) ([]FamilyHit, error) {
+	q := url.Values{"search": {query}, "filter": {"gguf"}, "sort": {"downloads"}, "limit": {"40"}, "expand": {"gguf", "downloads", "tags"}}
+	var raw []struct {
+		ID        string `json:"id"`
+		Downloads int    `json:"downloads"`
+		GGUF      struct {
+			Total int64  `json:"total"`
+			Arch  string `json:"architecture"`
+		} `json:"gguf"`
+		Tags []string `json:"tags"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models?"+q.Encode(), &raw); err != nil {
+		return nil, showable("recherche Hugging Face", err)
+	}
+	out := make([]FamilyHit, len(raw))
+	for i, m := range raw {
+		out[i] = FamilyHit{ID: m.ID, Downloads: m.Downloads, Params: m.GGUF.Total, Arch: m.GGUF.Arch}
+		for _, t := range m.Tags {
+			if strings.HasPrefix(t, "base_model:") {
+				out[i].Base = t[strings.LastIndexByte(t, ':')+1:]
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// BaseModel rend le parent déclaré par les balises `base_model` d'un dépôt et sa
+// relation (quantized, finetune, merge, adapter, "" sans relation), une relation
+// explicite d'abord ; ok faux si aucun parent n'est déclaré.
+func (c *Client) BaseModel(ctx context.Context, repo string) (relation, parent string, ok bool, err error) {
+	var info struct {
+		Tags []string `json:"tags"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models/"+path(repo)+"?expand=tags", &info); err != nil {
+		return "", "", false, showable(fmt.Sprintf("filiation de « %s »", repo), err)
+	}
+	for _, t := range info.Tags {
+		p := strings.Split(t, ":")
+		if p[0] != "base_model" || (len(p) != 2 && len(p) != 3) {
+			continue
+		}
+		if !ok || (relation == "" && len(p) == 3) {
+			parent, relation, ok = p[len(p)-1], "", true
+			if len(p) == 3 {
+				relation = p[1]
+			}
+		}
+	}
+	return relation, parent, ok, nil
+}
+
 var paramsRe = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*[bB]\b`)
 
 // EstimateMinMB : plus grand nombre suivi de `B` dans le nom x 450 Mo (sur un MoE

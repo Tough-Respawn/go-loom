@@ -518,22 +518,36 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 		vram = hw.TotalMB
 	}
 	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU}
-	qs := Recommend(repo, files, Analyze(ctx, s.HF, repo, files, sup), sup, m)
+	a := Analyze(ctx, s.HF, repo, files, sup)
+	qs := Recommend(repo, files, a, sup, m)
 	if len(qs) == 0 {
 		s.add("modèle", "manuel", "aucun GGUF dans "+repo)
 		return
 	}
-	s.say("  Quants de %s :", repo)
-	for _, l := range strings.Split(strings.TrimSpace(Inventory(qs)), "\n") {
-		s.say("    %s", l)
-	}
-	def := "1"
+	def, text := "", Inventory(qs)
 	for i, q := range qs {
 		if q.Recommended {
 			def = strconv.Itoa(i + 1)
 		}
 	}
-	n, err := strconv.Atoi(s.ask("Quant ?", def))
+	var alts []Alternative
+	if def == "" { // rien ne convient : même famille (CAL-21)
+		def = "1"
+		alts = Alternatives(ctx, s.HF, repo, a, func(r string, f []hf.File) []Quant {
+			return Recommend(r, f, Analyze(ctx, s.HF, r, f, sup), sup, m)
+		})
+		text += AlternativesText(alts)
+	}
+	s.say("  Quants de %s :", repo)
+	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
+		s.say("    %s", l)
+	}
+	answer := s.ask("Quant ?", def)
+	if i := letterIndex(answer); i >= 0 && i < len(alts) {
+		s.installRepo(alts[i].Repo, hw, cfg)
+		return
+	}
+	n, err := strconv.Atoi(answer)
 	if err != nil || n < 1 || n > len(qs) {
 		n, _ = strconv.Atoi(def)
 	}

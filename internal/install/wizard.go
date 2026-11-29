@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ type Wizard struct {
 	hits   []hf.Repo
 	repo   string
 	quants []Quant
+	alts   []string // dépôts proposés par lettre quand rien n'est recommandé (CAL-21)
 	pick   Quant
 	mmproj string
 	id     string
@@ -121,6 +123,10 @@ func (w *Wizard) Step(msg string) (reply string, choices []string, secret, done,
 		r, c := w.search(msg) // texte libre : nouvelle recherche
 		return r, c, false, false, false
 	case "quant":
+		if i := letterIndex(msg); i >= 0 && i < len(w.alts) { // alternative (CAL-21)
+			r, c := w.inventory(w.alts[i])
+			return r, c, false, false, false
+		}
 		n, err := strconv.Atoi(msg)
 		if err != nil || n < 1 || n > len(w.quants) {
 			return "Choisis un numéro de la liste.", numbers(len(w.quants)), false, false, false
@@ -226,7 +232,8 @@ func (w *Wizard) inventory(repo string) (string, []string) {
 		sup = SupportedFormats(w.d.ServerBin())
 	}
 	a := Analyze(ctx, w.d.HF, repo, files, sup)
-	w.repo, w.quants, w.mmproj = repo, Recommend(repo, files, a, sup, w.machine()), ""
+	m := w.machine()
+	w.repo, w.quants, w.mmproj, w.alts = repo, Recommend(repo, files, a, sup, m), "", nil
 	var mm []string
 	for _, f := range files {
 		if f.MMProj {
@@ -242,7 +249,18 @@ func (w *Wizard) inventory(repo string) (string, []string) {
 		return "Le dépôt « " + repo + " » n'expose aucun GGUF chargeable. Une autre recherche ?", nil
 	}
 	w.state = "quant"
-	return "Quants de " + repo + " :\n" + Inventory(w.quants) + "Choisis un numéro (le choix reste libre, même « ne tiendra pas »).", numbers(len(w.quants))
+	text, choices := "Quants de "+repo+" :\n"+Inventory(w.quants), numbers(len(w.quants))
+	if !slices.ContainsFunc(w.quants, func(q Quant) bool { return q.Recommended }) {
+		alts := Alternatives(ctx, w.d.HF, repo, a, func(r string, f []hf.File) []Quant {
+			return Recommend(r, f, Analyze(ctx, w.d.HF, r, f, sup), sup, m)
+		})
+		text += AlternativesText(alts)
+		for i, al := range alts {
+			w.alts = append(w.alts, al.Repo)
+			choices = append(choices, string(rune('a'+i)))
+		}
+	}
+	return text + "Choisis un numéro (le choix reste libre, même « ne tiendra pas »).", choices
 }
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$`)

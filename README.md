@@ -93,6 +93,9 @@ calibre ; si un conteneur SearXNG géré existe, il propose sa mise à jour quan
 publie une autre image ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
 binaire ni modèle local et sans distant, go-loom le propose au premier lancement dans un
 terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent un modèle.
+Quand aucun quant d'un dépôt ne convient à la machine, l'installeur et `/add-model`
+proposent jusqu'à trois dépôts de la même famille (réponse `a`, `b` ou `c`), en signalant
+une variante publiée par un tiers.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
