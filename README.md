@@ -20,9 +20,13 @@ llama-server, et dans un navigateur) :
 - les outils `list_dir` et `read_file` (texte, encodages Windows, lecture par fenêtre) ;
 - le flux SSE de `POST /chat` et une page minimale qui l'affiche.
 
-Pas encore là : le serveur llama.cpp géré par go-loom, la persistance des sessions, les
-autres outils, la composition complète du prompt système, le rendu markdown, et le reste
-de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
+Ajouté ensuite (vérifié le 2026-11-29 avec un faux modèle, par HTTP et dans un
+navigateur) : sessions persistées sous `var/sessions/<id>/` (`session.json`,
+`timeline.jsonl`), liste, création, ouverture et suppression dans la page, titre inféré
+après la réponse, prompt système composé et figé par session, export et import `.zip`.
+
+Pas encore là : le serveur llama.cpp géré par go-loom, les autres outils, le rendu
+markdown, et le reste de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
 
 ## Démarrer
