@@ -78,6 +78,9 @@ func (t *turn) runParallel(calls []llm.ToolCall) {
 	for _, tc := range calls {
 		t.emit(Event{"tool_call", map[string]any{"id": tc.ID, "name": tc.Name}})
 	}
+	orig, mu := t.emit, sync.Mutex{} // l'activité des sous-agents arrive de plusieurs fils
+	t.emit = func(e Event) { mu.Lock(); orig(e); mu.Unlock() }
+	defer func() { t.emit = orig }()
 	results, argMaps := make([]string, len(calls)), make([]map[string]any, len(calls))
 	var wg sync.WaitGroup
 	for i, tc := range calls {
@@ -88,7 +91,7 @@ func (t *turn) runParallel(calls []llm.ToolCall) {
 				return
 			}
 			argMaps[i], _ = args.(map[string]any)
-			results[i] = t.a.Tools.Run(tc.Name, args)
+			results[i] = t.exec(tc.ID, tc.Name, args)
 		})
 	}
 	wg.Wait()
@@ -148,12 +151,12 @@ func (t *turn) runSequential(calls []llm.ToolCall) {
 			}
 			t.emit(Event{"tool_request", map[string]any{"id": tc.ID, "name": name, "summary": summary}})
 			if t.a.Confirm != nil && t.a.Confirm(t.ctx, tc.ID, name, args) {
-				result = t.a.Tools.Run(name, raw)
+				result = t.exec(tc.ID, name, raw)
 			} else {
 				result = "refusé par l'utilisateur"
 			}
 		default:
-			result = t.a.Tools.Run(name, raw)
+			result = t.exec(tc.ID, name, raw)
 		}
 		ok, content := tools.OK(result), result
 		if rest, isImage := strings.CutPrefix(result, InlineImagePrefix); isImage { // AGT-11
@@ -196,6 +199,60 @@ func (t *turn) runSequential(calls []llm.ToolCall) {
 		}
 	}
 	t.convo = append(t.convo, images...)
+}
+
+// exec exécute un outil ; un outil streamant voit son activité relayée en tool_stream
+// et sa télémétrie subagent_* transmise. Si le dernier subagent_end relayé n'est pas
+// `completed`, le résultat devient une erreur de sous-agent (EXT-40, EXT-55,
+// `loom/agent/toolrun.py:65-103`).
+func (t *turn) exec(id, name string, args any) string {
+	if !t.a.Tools.Streaming(name) {
+		return t.a.Tools.Run(name, args)
+	}
+	var end map[string]any
+	out := t.a.Tools.RunStream(t.ctx, name, args, func(typ string, f map[string]any) {
+		switch typ {
+		case "tool_stream":
+			t.emit(Event{"tool_stream", map[string]any{"id": id, "text": f["text"]}})
+		case "sub_usage":
+			t.subUsage(f)
+		default:
+			if typ == "subagent_end" {
+				end = f
+			}
+			t.emit(Event{typ, f})
+		}
+	})
+	if end != nil && end["status"] != "completed" {
+		status, reason := str(end["status"]), str(end["stop_reason"])
+		if status == "" {
+			status = "failed"
+		}
+		if reason == "" {
+			reason = "unknown"
+		}
+		out = fmt.Sprintf("erreur: sous-agent %s (stop_reason=%s).\nSynthèse partielle non fiable :\n%s", status, reason, out)
+	}
+	return out
+}
+
+// subUsage compte l'usage d'un sous-agent dans les totaux, hors jauge.
+func (t *turn) subUsage(f map[string]any) {
+	num := func(k string) int { n, _ := f[k].(int); return n }
+	p, c, cached := num("prompt_tokens"), num("completion_tokens"), num("cached_tokens")
+	t.usageMu.Lock()
+	if t.a.SubUsage != nil {
+		t.a.SubUsage(p, c, cached)
+	}
+	var tot map[string]any
+	if t.a.Counters != nil {
+		t.a.Counters.Add(p, c, cached, t.a.Prices, false)
+		tot = t.a.Counters.Totals(t.a.Window, t.windowSource())
+	}
+	t.usageMu.Unlock()
+	if tot != nil {
+		t.emit(Event{"totals", tot})
+	}
 }
 
 func (t *turn) toolMsg(id, content string) {

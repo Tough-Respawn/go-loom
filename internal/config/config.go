@@ -92,7 +92,10 @@ type Config struct {
 	SlotKV, HotResume, RestoreSafe bool
 	KeepWarmEnabled                bool
 	KeepWarmInterval               int // secondes
-	UserSkillsDir                  string
+	// Extensions (09-extensions-delegation.md) ; chemins relatifs à la racine de données.
+	SkillsDir, UserSkillsDir, PluginsRoot string
+	DispatchModels                        []string    // [chat] dispatch_models (MOD-38)
+	MCPServers                            []MCPServer // [[mcp_servers]] activés (EXT-21)
 }
 
 // WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
@@ -164,9 +167,15 @@ func Load(root string) (*Config, error) {
 		RestoreSafe:       server["restore_safe"] == true,
 		KeepWarmEnabled:   chat["keepwarm_enabled"] == true,
 		KeepWarmInterval:  integer(chat["keepwarm_interval"]),
+		SkillsDir:         text(chat["skills_dir"]),
 		UserSkillsDir:     text(chat["user_skills_dir"]),
+		PluginsRoot:       text(chat["plugins_root"]),
+		DispatchModels:    strs(chat["dispatch_models"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	if c.MCPServers, err = parseMCP(merged["mcp_servers"]); err != nil {
+		return nil, err
+	}
 	perm := table(merged, "permissions")
 	c.Permissions = permissions.Config{
 		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),

@@ -381,6 +381,13 @@ func childEnv(offline bool) []string {
 	return env
 }
 
+// StartTree et KillTree exposent le démarrage d'un processus dans son propre arbre (Job
+// Object sous Windows) et l'arrêt de tout l'arbre, comme run_shell (serveurs MCP, EXT-22).
+func StartTree(cmd *exec.Cmd) error { return startTree(cmd) }
+
+// KillTree tue un processus et sa descendance.
+func KillTree(cmd *exec.Cmd) { killTree(cmd) }
+
 // ShellOptions règle run_shell.
 type ShellOptions struct {
 	Shell   Shell           // zéro = DetectShell()

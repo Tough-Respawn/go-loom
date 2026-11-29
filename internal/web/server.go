@@ -148,6 +148,7 @@ func New(o Options) http.Handler {
 	s.mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { serveStatic(w, r, "favicon.svg") })
 	s.ameRoutes()
 	s.startCache()
+	s.extRoutes()
 	return s
 }
 

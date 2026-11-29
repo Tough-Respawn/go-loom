@@ -8,6 +8,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
@@ -37,6 +38,10 @@ type ToolEnv struct {
 	Active    []string // outils actifs de la session, dans l'ordre d'annonce
 	Private   bool     // session privée : outils sortants retirés (SEC-21 à SEC-24)
 	Vision    bool     // le modèle du tour voit les images : read_image armé (OUT-20)
+	// Skills de la session (use_skill ne voit que les actifs, overrides appliqués, EXT-04).
+	DisabledSkills []string
+	SkillOverrides map[string]string
+	Model          string // id du modèle du tour : repli final de la délégation (MOD-38)
 }
 
 // Options configure le serveur.
@@ -59,6 +64,7 @@ type Options struct {
 	// noms connus (/skills). Nil : aucun skill.
 	Skills     func(disabled []string, overrides map[string]string) string
 	SkillNames func() []string
+	SkillStore *skills.Store // routes /skill* (WEB-57) ; nil = aucune
 
 	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17).
 	IdentitySoul, IdentityUser, IdentityMemory string
@@ -91,6 +97,8 @@ type Options struct {
 	// Points d'accroche d'autres domaines ; nil = sans effet.
 	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)
 	CancelSubagents func(sessionID string) // STOP : annule les sous-agents de la session
+	// CancelSubagent demande l'arrêt d'un seul sous-agent (WEB-27) : "cancelling" ou "unknown".
+	CancelSubagent func(sessionID, agentID string) string
 	// Compact réduit l'historique sans appel modèle (CTX-11) ; rend les messages et les
 	// tokens libérés estimés.
 	Compact func(messages []map[string]any, system string, targetChars int) ([]map[string]any, int)

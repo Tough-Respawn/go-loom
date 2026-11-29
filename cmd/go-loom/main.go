@@ -11,22 +11,28 @@ import (
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/delegate"
 	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/mcp"
 	"github.com/Tough-Respawn/go-loom/internal/media"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
+	"github.com/Tough-Respawn/go-loom/internal/plugins"
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/searxng"
+	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 	"github.com/Tough-Respawn/go-loom/internal/web"
+	"github.com/Tough-Respawn/go-loom/internal/workflow"
 )
 
 func main() {
@@ -48,6 +54,13 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("[loom] config illisible : %w", err)
 	}
+	pluginStore := &plugins.Store{Root: filepath.Join(root, cfg.PluginsRoot)}
+	if filepath.IsAbs(cfg.PluginsRoot) {
+		pluginStore.Root = cfg.PluginsRoot
+	}
+	if len(os.Args) > 1 && os.Args[1] == "plugins" { // EXT-20 : administration du store
+		os.Exit(plugins.Main(os.Args[2:], pluginStore.Root, os.Stdout))
+	}
 	for _, line := range cfg.Ignored {
 		fmt.Fprintln(os.Stderr, line)
 	}
@@ -61,6 +74,14 @@ func run() error {
 	// avec go-loom (Job Object, Pdeathsig) et à Ctrl+C (DEP-02).
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
 	defer mgr.Stop()
+	// Serveurs MCP : lancés à la première construction d'un registre, fermés à l'arrêt (EXT-22).
+	var servers []mcp.Server
+	for _, s := range cfg.MCPServers {
+		servers = append(servers, mcp.Server{Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env,
+			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted})
+	}
+	hub := &mcp.Hub{Servers: servers, Log: os.Stderr}
+	defer hub.Close()
 	awake := runtime.NewStayAwake()
 	// Monitors et serveurs de serve_and_check : tués à l'arrêt de go-loom (OUT-31, OUT-35).
 	history := cfg.HistoryPath
@@ -68,9 +89,9 @@ func run() error {
 		history = filepath.Join(root, history)
 	}
 	monitors := tools.NewMonitorHub(filepath.Join(filepath.Dir(history), "logs", "monitors"))
-	servers := tools.NewServers()
+	checkServers := tools.NewServers() // serveurs lancés par serve_and_check (OUT-35)
 	defer monitors.StopAll()
-	defer servers.StopAll()
+	defer checkServers.StopAll()
 	// Moteurs multimédia externes, lancés à la demande et tués avec go-loom (DEP-02) :
 	// ComfyUI par couple (comfy_dir, comfy_port) (MOD-40), whisper-server (OUT-39).
 	var engines media.Engines
@@ -92,9 +113,10 @@ func run() error {
 		<-sig
 		mgr.Stop()
 		monitors.StopAll()
-		servers.StopAll()
+		checkServers.StopAll()
 		engines.StopAll()
 		whisper.Stop()
+		hub.Close()
 		os.Exit(0)
 	}()
 
@@ -166,15 +188,28 @@ func run() error {
 		mediaOpts.Add(web.MediaModel{Media: m, Engine: engines.For(m.ComfyDir, m.ComfyPort)})
 	}
 
-	// Outils construits par session, liés à son dossier de travail (WEB-31).
 	browserOpts := func(env web.ToolEnv) tools.BrowserOptions { return tools.BrowserOptions{Offline: env.Private} }
+	skillStore := &skills.Store{LoomDir: abs(cfg.SkillsDir), UserDir: abs(cfg.UserSkillsDir), LearnedDir: abs(cfg.LearnedSkillsDir)}
+	if err := skillStore.Materialize(); err != nil { // EXT-11 : skills livrés sur une installation neuve
+		fmt.Fprintf(os.Stderr, "[go-loom] skills livrés non écrits dans %s : %v\n", skillStore.LoomDir, err)
+	}
+	skillStore.Plugins = func() []skills.PluginSkills { // EXT-02 : skills des plugins installés, relus à chaque appel
+		var out []skills.PluginSkills
+		for _, p := range pluginStore.Discover() {
+			out = append(out, skills.PluginSkills{Name: p.Name, Files: p.Skills})
+		}
+		return out
+	}
+
+	// Outils construits par session, liés à son dossier de travail (WEB-31).
+	var toolNames []string // tous les outils connus : use_skill y reconnaît un outil pris pour un skill
 	makers := map[string]func(web.ToolEnv) tools.Spec{
 		// read_image : modèle vision seulement, sinon retiré du préfixe (OUT-20, voir newTools).
 		"read_image": func(env web.ToolEnv) tools.Spec { return tools.ReadImage(env.Workspace, 10<<20) },
 		"monitor":    func(env web.ToolEnv) tools.Spec { return monitors.Tool(env.SessionID, env.Workspace, env.Private) },
 		"check_page": func(env web.ToolEnv) tools.Spec { return tools.CheckPage(env.Workspace, browserOpts(env)) },
 		"serve_and_check": func(env web.ToolEnv) tools.Spec {
-			return tools.ServeAndCheck(env.Workspace, servers, browserOpts(env))
+			return tools.ServeAndCheck(env.Workspace, checkServers, browserOpts(env))
 		},
 		"find_files":       func(env web.ToolEnv) tools.Spec { return tools.FindFiles(env.Workspace) },
 		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace) },
@@ -215,18 +250,111 @@ func run() error {
 			return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold)
 		},
 		"remember": func(web.ToolEnv) tools.Spec { return tools.Remember(mem, identity) },
+		"use_skill": func(env web.ToolEnv) tools.Spec { // EXT-04 : skills actifs de la session, relus à chaque appel
+			return skills.UseSkill(func() []skills.Skill {
+				return skills.Effective(skillStore.All(), env.DisabledSkills, env.SkillOverrides)
+			}, toolNames)
+		},
 	}
 	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
 	work := map[string]func(*tools.Work) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
-	// Outils retirés d'une session privée et raison renvoyée au modèle (SEC-21, SEC-22).
-	const offline = "session privée : cet outil enverrait des données hors de la machine, il est coupé. " +
-		"Travaille avec ce qui est déjà sur la machine, ou dis à l'utilisateur ce qui manque."
-	egress := map[string]string{
-		"web_search": offline, "fetch_url": offline, "watch_video": offline,
-		"remember": "session privée : la mémoire partagée est en lecture seule (recall reste permis), " +
-			"rien de cette session n'y est écrit. Pour retenir quelque chose dans cette session, utilise write_note.",
+	// Session privée : la mémoire partagée est en lecture seule (SEC-22).
+	const rememberPrivate = "session privée : la mémoire partagée est en lecture seule (recall reste permis), " +
+		"rien de cette session n'y est écrit. Pour retenir quelque chose dans cette session, utilise write_note."
+	// Un outil MCP de serveur de confiance ne demande pas confirmation (EXT-25).
+	permission := hub.Permission(func(name string, args map[string]any) agent.Decision {
+		d := permissions.Evaluate(cfg.Permissions, name, args)
+		return agent.Decision{Action: d.Action, Reason: d.Reason}
+	})
+	// mcpSpecs rend les outils MCP d'un registre et les outils indisponibles avec leur
+	// cause ; session privée : tous coupés (EXT-24, EXT-27, EXT-34).
+	mcpSpecs := func(env web.ToolEnv) ([]tools.Spec, map[string]string) {
+		if len(servers) == 0 {
+			return nil, nil
+		}
+		specs, gone := hub.Build()
+		if !env.Private {
+			return specs, gone
+		}
+		var names []string
+		for _, s := range specs {
+			names = append(names, s.Name)
+		}
+		for n := range gone {
+			names = append(names, n)
+		}
+		return nil, delegate.PrivateUnavailable(names)
+	}
+
+	// Session privée : outils réseau, MCP, run_workflow et remember coupés avec leur message
+	// (SEC-21, SEC-22, EXT-34).
+	privateCut := func(env web.ToolEnv) map[string]string {
+		if !env.Private {
+			return nil
+		}
+		cut := delegate.PrivateUnavailable(env.Active)
+		if slices.Contains(env.Active, "remember") {
+			cut["remember"] = rememberPrivate
+		}
+		return cut
+	}
+	markCut := func(reg *tools.Registry, cut map[string]string) *tools.Registry {
+		for name, msg := range cut {
+			reg.MarkUnavailable(name, msg)
+		}
+		return reg
+	}
+
+	// Délégation (EXT-29 à EXT-44, MOD-38) : l'ouvrier reçoit les outils actifs de la
+	// session (les décochés restent absents) moins ceux réservés au fil principal.
+	subSystem := prompts.Subagent() + "\n\n" + tools.SystemBlock()
+	var tiers []delegate.Model
+	for _, m := range models {
+		tiers = append(tiers, delegate.Model{ID: m.ID, Name: m.Name, Client: m.Client, Extra: m.Extra, Remote: !m.Local,
+			Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context})
+	}
+	workerExcluded := map[string]bool{"dispatch_agent": true, "run_workflow": true, "manage_todos": true, "list_plugins": true,
+		"add_marketplace": true, "install_plugin": true, "monitor": true, "write_note": true, "read_note": true,
+		"recall": true, "remember": true, "use_skill": true}
+	runnerFor := func(env web.ToolEnv) *delegate.Runner {
+		return &delegate.Runner{Models: tiers, Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
+			SessionID: env.SessionID, System: subSystem, MaxTokens: cfg.MaxTokens, Context: cfg.Server.Context,
+			Permission: permission,
+			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+				var specs []tools.Spec
+				cut := privateCut(env)
+				for _, name := range env.Active {
+					switch {
+					case workerExcluded[name] || cut[name] != "":
+					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
+						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
+					case makers[name] != nil:
+						specs = append(specs, makers[name](env))
+					}
+				}
+				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi
+				specs = append(append(specs, ext...), extra...)
+				return markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
+			}}
+	}
+	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
+	for name, spec := range plugins.Tools(pluginStore) { // EXT-19 : hors des outils activés par défaut
+		makers[name] = func(web.ToolEnv) tools.Spec { return spec }
+	}
+	local := map[string]bool{}
+	for _, m := range models {
+		local[m.ID] = m.Local
+	}
+	makers["run_workflow"] = func(env web.ToolEnv) tools.Spec { // EXT-47 : 1 agent à la fois en local (EXT-37)
+		return workflow.Tool(workflow.Config{Runner: runnerFor(env), Workspace: env.Workspace, Remote: !local[env.Model]})
+	}
+	for name := range makers {
+		toolNames = append(toolNames, name)
+	}
+	for name := range work {
+		toolNames = append(toolNames, name)
 	}
 	var missing, available []string
 	for _, name := range cfg.Enabled {
@@ -239,18 +367,22 @@ func run() error {
 	if len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "[go-loom] outils pas encore portés, ignorés : %s\n", strings.Join(missing, ", "))
 	}
+	for _, name := range []string{"list_plugins", "add_marketplace", "install_plugin"} { // activables par /tools (EXT-19)
+		if !slices.Contains(available, name) {
+			available = append(available, name)
+		}
+	}
 	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
 		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
-		var cut []string
+		cut := privateCut(env)
 		blind := false
 		for _, name := range env.Active {
-			if env.Private && egress[name] != "" {
-				cut = append(cut, name)
+			if cut[name] != "" {
 				continue
 			}
-			if name == "read_image" && !env.Vision {
+			if name == "read_image" && !env.Vision { // OUT-20 : seulement pour un modèle qui voit
 				blind = true
 				continue
 			}
@@ -260,10 +392,8 @@ func run() error {
 				specs = append(specs, wk(w))
 			}
 		}
-		reg := tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
-		for _, name := range cut { // schéma absent, raison renvoyée au modèle (SEC-21, SEC-22)
-			reg.MarkUnavailable(name, egress[name])
-		}
+		ext, gone := mcpSpecs(env)
+		reg := markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, ext...)...), cut), gone)
 		if blind {
 			reg.MarkUnavailable("read_image", tools.VisionUnavailable)
 		}
@@ -291,12 +421,12 @@ func run() error {
 			}
 			return out
 		},
-		Ensure: mgr.Ensure,
-		Permission: func(name string, args map[string]any) agent.Decision {
-			d := permissions.Evaluate(cfg.Permissions, name, args)
-			return agent.Decision{Action: d.Action, Reason: d.Reason}
-		},
-		StayAwake: func() func() { awake.Acquire(); return awake.Release },
+		SkillStore: skillStore, Skills: skillStore.Catalog, SkillNames: skillStore.Names,
+		Ensure:          mgr.Ensure,
+		Permission:      permission, // même politique pour le fil principal et ses ouvriers (EXT-31)
+		CancelSubagents: func(sid string) { delegate.Default.CancelSession(sid) },
+		CancelSubagent:  delegate.Default.Request,
+		StayAwake:       func() func() { awake.Acquire(); return awake.Release },
 		Remember: func(text, source string) error {
 			mem.Remember(text, "episodic", source)
 			return nil

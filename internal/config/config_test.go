@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -79,6 +80,54 @@ func TestSessionKeys(t *testing.T) {
 	c, _ = Load(root)
 	if c.HistoryPath != "D:/data/conv.json" || c.ReflectEnabled {
 		t.Fatalf("surcharge : %+v", c)
+	}
+}
+
+// EXT-02, EXT-12, MOD-38 : clés des extensions, défauts de Loom.
+func TestExtensionKeys(t *testing.T) {
+	c, _ := Load(t.TempDir())
+	if c.SkillsDir != "var/skills" || c.UserSkillsDir != "var/skills_user" || c.PluginsRoot != "var/plugins" || len(c.DispatchModels) != 0 {
+		t.Fatalf("défauts : %+v", c)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\ndispatch_models = [\"a\", \"b\"]\n")
+	if c, _ = Load(root); len(c.DispatchModels) != 2 || c.DispatchModels[1] != "b" {
+		t.Fatalf("surcharge : %v", c.DispatchModels)
+	}
+}
+
+// EXT-21, EXT-28 : serveurs MCP, déclaration fautive = refus de démarrer.
+func TestMCPServers(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[[mcp_servers]]\nname = \"a\"\ncommand = \"srv\"\nargs = [\"-x\"]\n"+
+		"env = { K = \"v\" }\ntimeout_s = 0.01\ndanger_override = false\n[[mcp_servers]]\nname = \"off\"\nenabled = false\ntransport = \"http\"\nurl = \"http://x\"\n")
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.MCPServers) != 1 {
+		t.Fatalf("serveurs : %+v", c.MCPServers)
+	}
+	s := c.MCPServers[0]
+	if s.Name != "a" || s.Command != "srv" || s.Args[0] != "-x" || s.Env["K"] != "v" || s.TimeoutS != 0.1 || !s.Trusted {
+		t.Fatalf("serveur : %+v", s)
+	}
+	if c, _ = Load(t.TempDir()); len(c.MCPServers) != 0 {
+		t.Fatal("serveur par défaut")
+	}
+	for body, want := range map[string]string{
+		"[[mcp_servers]]\ncommand = \"x\"\n": "mcp_servers: champ 'name' obligatoire",
+		"[[mcp_servers]]\nname = \"a\"\ncommand = \"x\"\n[[mcp_servers]]\nname = \"a\"\ncommand = \"y\"\n": "mcp_servers: chaque 'name' doit être unique",
+		"[[mcp_servers]]\nname = \"a\"\ntransport = \"ws\"\n":                                              "serveur MCP 'a' : transport attendu 'stdio' ou 'http'",
+		"[[mcp_servers]]\nname = \"a\"\ntransport = \"stdio\"\n":                                           "serveur MCP 'a' : champ 'command' obligatoire",
+		"[[mcp_servers]]\nname = \"a\"\ntransport = \"http\"\n":                                            "serveur MCP 'a' : champ 'url' obligatoire",
+		"[[mcp_servers]]\nname = \"h\"\ntransport = \"http\"\nurl = \"http://x\"\n":                        "serveur MCP 'h'",
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "config", "local.toml"), body)
+		if _, err := Load(root); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q : %v", body, err)
+		}
 	}
 }
 

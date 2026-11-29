@@ -46,9 +46,15 @@ history_path = "var/conversation.json"
 identity_max_tokens = 1200
 project_memory_max_tokens = 600
 learned_skills_dir = "var/skills_learned"
+user_skills_dir = "var/skills_user"
+# Skills livrés, écrits ici s'ils manquent (EXT-11) ; store de plugins (EXT-12). Sous var/
+# (données machine, ignoré par git) : Loom les gardait dans son paquet loom/.
+skills_dir = "var/skills"
+plugins_root = "var/plugins"
+# Délégation : ids distants essayés dans l'ordre avant le modèle de la session (MOD-38).
+dispatch_models = []
 reflect_enabled = true
 reflect_min_actions = 1
-user_skills_dir = "var/skills_user"
 # Maintien au chaud du modèle local inactif (MOD-27).
 keepwarm_enabled = true
 keepwarm_interval = 150

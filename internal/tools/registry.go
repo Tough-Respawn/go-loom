@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,13 @@ type Spec struct {
 	Parameters  map[string]any
 	Run         func(args map[string]any) (string, error)
 	Deferred    bool // toujours différé : schéma chargé par tool_search (OUT-08)
+	// Stream exécute un outil streamant (sous-agent, workflow) : emit relaie son activité
+	// (événements subagent_*, lignes "tool_stream" {text}, "sub_usage"). Nil = Run.
+	Stream func(ctx context.Context, args map[string]any, emit Emit) (string, error)
 }
+
+// Emit relaie un événement d'un outil streamant.
+type Emit func(typ string, fields map[string]any)
 
 // Error est une erreur métier : le modèle reçoit « erreur: <message> ».
 type Error struct{ Msg string }
@@ -142,7 +149,22 @@ func stripInternal(v any) any {
 
 // Run exécute un outil et rend toujours un texte : jamais d'erreur ni de panique qui
 // remonte à la boucle (OUT-04).
-func (r *Registry) Run(name string, args any) (out string) {
+func (r *Registry) Run(name string, args any) string {
+	return r.run(name, args, func(s *Spec, a map[string]any) (string, error) { return s.Run(a) })
+}
+
+// Streaming dit si l'outil relaie son activité pendant son exécution.
+func (r *Registry) Streaming(name string) bool {
+	s, ok := r.byName[name]
+	return ok && s.Stream != nil
+}
+
+// RunStream exécute un outil streamant avec les mêmes garanties que Run.
+func (r *Registry) RunStream(ctx context.Context, name string, args any, emit Emit) string {
+	return r.run(name, args, func(s *Spec, a map[string]any) (string, error) { return s.Stream(ctx, a, emit) })
+}
+
+func (r *Registry) run(name string, args any, call func(*Spec, map[string]any) (string, error)) (out string) {
 	spec, ok := r.byName[name]
 	if !ok {
 		if reason, gone := r.unavailable[name]; gone {
@@ -161,7 +183,7 @@ func (r *Registry) Run(name string, args any) (out string) {
 	coerced, err := validate(name, spec.Parameters, args)
 	if err == nil {
 		applyFixes(r.fixes, name, coerced)
-		if out, err = spec.Run(coerced); err == nil {
+		if out, err = call(spec, coerced); err == nil {
 			return out
 		}
 	}

@@ -96,6 +96,9 @@ type Agent struct {
 	Notes func() []string
 	// Monitor vide les événements monitor en attente (AGT-31).
 	Monitor func() []MonitorEvent
+	// SubUsage reçoit l'usage d'un sous-agent (outil streamant) : il compte dans les
+	// totaux et le coût de la session, jamais dans la jauge (CTX-28, EXT-40).
+	SubUsage func(prompt, completion, cached int)
 
 	// StopKind est rempli par Turn quand la raison est api_error (AGT-25).
 	StopKind string
@@ -126,6 +129,7 @@ type turn struct {
 	executed, debugForced, refocusDone, reasoning, sawCompaction bool
 	filesWritten                                                 map[string]bool
 	metrics                                                      liveMetrics
+	usageMu                                                      sync.Mutex // usage des sous-agents parallèles
 }
 
 // Turn joue un tour complet : il rend l'historique mis à jour (sans le prompt
