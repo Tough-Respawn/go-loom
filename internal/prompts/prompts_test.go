@@ -15,6 +15,15 @@ func TestPromptsAreLFOnly(t *testing.T) {
 	}
 }
 
+// EXT-29 : prompt sous-agent porté tel quel, bords nettoyés comme `_load`.
+func TestSubagentPrompt(t *testing.T) {
+	s := Subagent()
+	if !strings.HasPrefix(s, "You are a Loom sub-agent.") || strings.Contains(s, "\r") || s != strings.TrimSpace(s) ||
+		!strings.Contains(s, "# TRUST BOUNDARY") {
+		t.Fatalf("prompt sous-agent : %.80q", s)
+	}
+}
+
 // CTX-14 : prompt local ou fort.
 func TestLocalAndStrongPrompts(t *testing.T) {
 	if !strings.Contains(Local(), "FUNDAMENTAL RULE") {

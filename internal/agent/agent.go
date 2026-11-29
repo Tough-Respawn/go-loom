@@ -96,6 +96,9 @@ type Agent struct {
 	Notes func() []string
 	// Monitor vide les événements monitor en attente (AGT-31).
 	Monitor func() []MonitorEvent
+	// SubUsage reçoit l'usage d'un sous-agent (outil streamant) : il compte dans les
+	// totaux et le coût de la session, jamais dans la jauge (CTX-28, EXT-40).
+	SubUsage func(prompt, completion, cached int)
 
 	// StopKind est rempli par Turn quand la raison est api_error (AGT-25).
 	StopKind string
@@ -126,6 +129,7 @@ type turn struct {
 	executed, debugForced, refocusDone, reasoning, sawCompaction bool
 	filesWritten                                                 map[string]bool
 	metrics                                                      liveMetrics
+	usageMu                                                      sync.Mutex // usage des sous-agents parallèles
 }
 
 // Turn joue un tour complet : il rend l'historique mis à jour (sans le prompt
@@ -364,12 +368,15 @@ func (t *turn) injectMonitor() int {
 	for _, ev := range events {
 		id := "monitor_event_" + ev.ID
 		args := `{"action": "event", "monitor_id": ` + pyJSON(ev.MonitorID) + `}`
-		t.convo = append(t.convo,
-			map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+		pair := []map[string]any{
+			{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
 				"id": id, "type": "function", "function": map[string]any{"name": "monitor", "arguments": args}}}},
-			map[string]any{"role": "tool", "tool_call_id": id, "content": ev.ModelContent})
+			{"role": "tool", "tool_call_id": id, "content": ev.ModelContent},
+		}
+		t.convo = append(t.convo, pair...)
+		// `_pair` : champ interne pour la persistance (session.json), retiré avant diffusion.
 		t.emit(Event{"monitor_event", map[string]any{"monitor_id": ev.MonitorID, "description": ev.Description,
-			"text": ev.Text, "final": ev.Final}})
+			"text": ev.Text, "final": ev.Final, "_pair": pair}})
 	}
 	return len(events)
 }

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Tough-Respawn/go-loom/internal/prompt"
@@ -48,6 +49,8 @@ func (s *server) routes() {
 	m.HandleFunc("POST /model", s.setModel)
 	m.HandleFunc("POST /skills", s.setSkills)
 	m.HandleFunc("GET /commands", s.commands)
+	s.mediaRoutes(m)
+	s.adminRoutes()
 }
 
 // target rend la session d'un `session_id` explicite, sinon la session focus (créée au
@@ -234,6 +237,7 @@ func (s *server) importSession(w http.ResponseWriter, r *http.Request) {
 	}
 	l := s.get(sess.ID)
 	s.setFocus(l.id)
+	s.primeAsync(l, 0) // amorçage en fond si le serveur local tourne (WEB-53)
 	writeJSON(w, http.StatusOK, s.row(l))
 }
 
@@ -271,7 +275,7 @@ func (s *server) sessionNew(w http.ResponseWriter, r *http.Request) {
 	if wanted != "" && wanted != def && s.known(wanted) {
 		s.store.SetLastModel(wanted)
 	}
-	// ponytail: amorçage du cache en fond (WEB-53) hors de cette tranche.
+	s.primeAsync(l, 0) // amorçage en fond si le serveur local tourne (WEB-53)
 	writeJSON(w, http.StatusOK, s.row(l))
 }
 
@@ -292,6 +296,7 @@ func (s *server) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.SetActive(l.id)
 	s.setFocus(l.id)
+	s.primeAsync(l, 0) // amorçage en fond si le serveur local tourne (WEB-53)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"id": l.id, "title": l.s.Title, "workspace": l.s.Workspace, "model": l.s.Conv.Model})
@@ -507,7 +512,12 @@ func (s *server) setModel(w http.ResponseWriter, r *http.Request) {
 	s.save(l)
 	l.mu.Unlock()
 	s.store.SetLastModel(id)
-	// ponytail: amorçage local (WEB-53) et préchauffage image (WEB-21) hors de cette tranche.
+	wait := s.o.PrimeWait
+	if wait == 0 {
+		wait = 90 * time.Second
+	}
+	s.primeAsync(l, wait) // modèle local choisi : démarre le serveur et amorce (WEB-53)
+	// ponytail: préchauffage d'un modèle image (WEB-21) hors de cette tranche.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, s.modelsFragment(id))
 }
@@ -532,7 +542,7 @@ func asciiJSON(b []byte) string {
 
 func (s *server) modelsFragment(current string) string {
 	var local, remote []string
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		sel := ""
 		if m.ID == current {
 			sel = " selected"
@@ -544,6 +554,7 @@ func (s *server) modelsFragment(current string) string {
 			remote = append(remote, opt)
 		}
 	}
+	local = append(local, s.mediaOptionsHTML(current)...) // texte, puis image, puis vidéo
 	var b strings.Builder
 	b.WriteString(`<select id="model-select" name="model">`)
 	for _, g := range []struct {

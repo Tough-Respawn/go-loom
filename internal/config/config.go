@@ -46,13 +46,16 @@ func number(v any) float64 {
 type Server struct {
 	Port, Context, NParallel int
 	Bin                      string
-	LogVerbosity             int  // -lv du journal par modèle, 0 = aucun fichier
-	HeadroomMB               int  // gpu_kv_headroom_mb
-	StartTimeout             int  // secondes (CFG-19)
-	UBatch, Batch            int  // 0 = absent
-	CheckpointMinStep        int  // 0 = absent
-	OverrideNGL              *int // [override] n_gpu_layers, nil = auto
-	OverrideThreads          int  // [override] threads, 0 = auto
+	LogVerbosity             int    // -lv du journal par modèle, 0 = aucun fichier
+	HeadroomMB               int    // gpu_kv_headroom_mb
+	StartTimeout             int    // secondes (CFG-19)
+	UBatch, Batch            int    // 0 = absent
+	CheckpointMinStep        int    // 0 = absent
+	OverrideNGL              *int   // [override] n_gpu_layers, nil = auto
+	OverrideThreads          int    // [override] threads, 0 = auto
+	UpdateCheck              bool   // veille llama.cpp (MOD-28)
+	TrackPRs                 []int  // PR ggml-org/llama.cpp suivies
+	RebuildHint              string // commande de recompilation affichée
 }
 
 // Config est la configuration effective.
@@ -74,6 +77,8 @@ type Config struct {
 	Locals              []Local  // triés par id
 	Ignored             []string // une ligne par local ignoré, pour stderr (MOD-02)
 	Remotes             []Remote // triés par id
+	Media               []Media  // modèles image et vidéo, triés par id (MOD-39)
+	Transcription       Transcription
 
 	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
 	WebSearch      WebSearch
@@ -85,6 +90,15 @@ type Config struct {
 	LearnedSkillsDir                    string
 	ReflectEnabled                      bool
 	ReflectMinActions                   int
+
+	// Cache KV local, maintien au chaud, skills utilisateur (CTX-22, MOD-27, CFG-10).
+	SlotKV, HotResume, RestoreSafe bool
+	KeepWarmEnabled                bool
+	KeepWarmInterval               int // secondes
+	// Extensions (09-extensions-delegation.md) ; chemins relatifs à la racine de données.
+	SkillsDir, UserSkillsDir, PluginsRoot string
+	DispatchModels                        []string    // [chat] dispatch_models (MOD-38)
+	MCPServers                            []MCPServer // [[mcp_servers]] activés (EXT-21)
 }
 
 // WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
@@ -143,6 +157,8 @@ func Load(root string) (*Config, error) {
 			Batch:             integer(server["batch"]),
 			CheckpointMinStep: integer(server["checkpoint_min_step"]),
 			OverrideThreads:   integer(over["threads"]),
+			UpdateCheck:       boolOr(server["update_check"], true),
+			RebuildHint:       text(server["rebuild_hint"]),
 		},
 		contextInLocal:    contextInLocal,
 		HistoryPath:       text(chat["history_path"]),
@@ -151,8 +167,25 @@ func Load(root string) (*Config, error) {
 		LearnedSkillsDir:  text(chat["learned_skills_dir"]),
 		ReflectEnabled:    chat["reflect_enabled"] == true,
 		ReflectMinActions: integer(chat["reflect_min_actions"]),
+		SlotKV:            server["slot_kv"] == true,
+		HotResume:         server["hot_resume"] == true,
+		RestoreSafe:       server["restore_safe"] == true,
+		KeepWarmEnabled:   chat["keepwarm_enabled"] == true,
+		KeepWarmInterval:  integer(chat["keepwarm_interval"]),
+		SkillsDir:         text(chat["skills_dir"]),
+		UserSkillsDir:     text(chat["user_skills_dir"]),
+		PluginsRoot:       text(chat["plugins_root"]),
+		DispatchModels:    strs(chat["dispatch_models"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	if c.MCPServers, err = parseMCP(merged["mcp_servers"]); err != nil {
+		return nil, err
+	}
+	if prs, ok := server["track_prs"].([]any); ok { // chaque élément converti en entier (CFG-02)
+		for _, p := range prs {
+			c.Server.TrackPRs = append(c.Server.TrackPRs, integer(p))
+		}
+	}
 	perm := table(merged, "permissions")
 	c.Permissions = permissions.Config{
 		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),
@@ -170,6 +203,10 @@ func Load(root string) (*Config, error) {
 	}
 	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
 	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
+	var mediaIgnored []string
+	c.Media, mediaIgnored = DiscoverMedia(c.ModelsRoots)
+	c.Ignored = append(c.Ignored, mediaIgnored...)
+	c.Transcription = transcription(table(merged, "transcription"))
 	c.DefaultModel = defaultModel(text(chat["default_model"]), c.Locals, c.Remotes)
 	// Défauts codés de Loom (`loom/tools/web.py:70-79`, `loom/config.py:67-77`) et CFG-19.
 	ws, me := table(merged, "web_search"), table(merged, "memory")

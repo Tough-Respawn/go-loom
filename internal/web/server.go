@@ -110,6 +110,10 @@ type server struct {
 	thinks  map[string]bool      // modèles qui raisonnent malgré la consigne (AGT-35)
 
 	machine machine
+	cache   cacheState // cache KV local et fenêtres des fournisseurs (cache.go)
+
+	catMu sync.RWMutex // catalogue s.o.Models, modifiable à chaud
+	admin adminState   // panneaux modèles et calibration (models.go)
 }
 
 // New construit le serveur HTTP (07-api-web.md).
@@ -144,6 +148,10 @@ func New(o Options) http.Handler {
 	s := &server{o: o, mux: http.NewServeMux(), store: &session.Store{Root: o.SessionsDir},
 		live: map[string]*live{}, pending: map[string]chan bool{}, thinks: map[string]bool{}}
 	s.routes()
+	s.mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { serveStatic(w, r, "favicon.svg") })
+	s.ameRoutes()
+	s.startCache()
+	s.extRoutes()
 	return s
 }
 
@@ -249,12 +257,13 @@ func (s *server) create(workspace, title, model string) (*live, error) {
 }
 
 func (s *server) known(id string) bool {
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		if m.ID == id {
 			return true
 		}
 	}
-	return false
+	_, media := s.mediaModel(id)
+	return media
 }
 
 // defaultModel : dernier modèle choisi s'il est encore connu, sinon `[chat]
@@ -265,31 +274,49 @@ func (s *server) defaultModel() string {
 			return id
 		}
 	}
-	if len(s.o.Models) > 0 {
-		return s.o.Models[0].ID
+	if cat := s.catalogue(); len(cat) > 0 {
+		return cat[0].ID
 	}
 	return ""
 }
 
 // model rend le modèle d'id donné, sinon le premier du catalogue (WEB-09).
 func (s *server) model(id string) Model {
-	for _, m := range s.o.Models {
+	cat := s.catalogue()
+	for _, m := range cat {
 		if m.ID == id {
 			return m
 		}
 	}
-	if len(s.o.Models) == 0 {
+	if len(cat) == 0 {
 		return Model{}
 	}
-	return s.o.Models[0]
+	return cat[0]
+}
+
+// catalogue rend le catalogue du sélecteur ; il change à chaud (WEB-48, WEB-49).
+func (s *server) catalogue() []Model {
+	s.catMu.RLock()
+	defer s.catMu.RUnlock()
+	return s.o.Models
+}
+
+// setCatalogue remplace le catalogue (modèle ajouté, édité ou supprimé).
+func (s *server) setCatalogue(models []Model) {
+	s.catMu.Lock()
+	s.o.Models = models
+	s.catMu.Unlock()
 }
 
 // kind rend le type d'un modèle pour l'interface (WEB-29).
 func (s *server) kind(id string) string {
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		if m.ID == id && !m.Local {
 			return "remote"
 		}
+	}
+	if mm, ok := s.mediaModel(id); ok {
+		return mm.Kind // image ou video
 	}
 	return "local"
 }
@@ -325,16 +352,16 @@ func (s *server) totals(c *session.Conversation) map[string]any {
 		pct = int(float64(c.TokensCached)/float64(c.TokensIn)*100 + 0.5)
 	}
 	m := s.model(c.Model)
-	source := "config"
+	window, source := m.Context, "config"
 	if m.Local {
 		source = "local"
+	} else if w := s.cachedWindow(m.ID); w > 0 {
+		window, source = w, "provider" // publiée par le fournisseur (CTX-29)
 	}
-	// ponytail: fenêtre déclarée seulement ; la fenêtre publiée par le fournisseur
-	// (context_source "provider") viendra avec les modèles distants complets (MOD-31).
 	return map[string]any{
 		"tokens_in": c.TokensIn, "tokens_out": c.TokensOut, "tokens_cached": c.TokensCached, "cache_pct": pct,
 		"cost_usd": float64(int64(c.CostUSD*1e4+0.5)) / 1e4, "api_calls": c.APICalls, "context_tokens": c.ContextTokens,
-		"context_window": m.Context, "context_source": source,
+		"context_window": window, "context_source": source,
 	}
 }
 
@@ -372,8 +399,13 @@ func (m *machine) state() (string, func()) {
 // maintenance en cours est préempté, une vraie génération est attendue et le flux le
 // dit une fois (WEB-23). Faux si ctx se termine avant.
 func (s *server) acquireMachine(ctx context.Context, write func(agent.Event)) bool {
+	return s.acquireMachineAs(ctx, write, "génération")
+}
+
+// acquireMachineAs prend le verrou local pour la raison donnée (`génération`, `image`).
+func (s *server) acquireMachineAs(ctx context.Context, write func(agent.Event), why string) bool {
 	toldAbort, toldBusy := false, false
-	for !s.machine.try("génération", nil) {
+	for !s.machine.try(why, nil) {
 		reason, abort := s.machine.state()
 		switch {
 		case (reason == "prime" || reason == "keepwarm" || reason == "maintenance") && abort != nil:
@@ -460,7 +492,10 @@ func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
 		http.NotFound(w, r)
 		return
 	}
-	ct := mime.TypeByExtension(path.Ext(name))
+	ct := staticTypes[path.Ext(name)]
+	if ct == "" {
+		ct = mime.TypeByExtension(path.Ext(name))
+	}
 	if ct == "" {
 		ct = http.DetectContentType(b)
 	}
@@ -468,6 +503,10 @@ func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(b)
 }
+
+// staticTypes fixe le type des statiques de l'interface : le registre Windows peut
+// associer .js à text/plain, ce que le navigateur refuse pour un module ES.
+var staticTypes = map[string]string{".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".html": "text/html"}
 
 // withCharset ajoute `; charset=utf-8` à un type textuel qui n'en déclare pas (WEB-07).
 func withCharset(ct string) string {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -130,6 +131,9 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusNotFound, "session supprimée")
 		return
 	}
+	if s.mediaTurn(w, r, l, message) { // modèle image ou vidéo (WEB-21)
+		return
+	}
 	s.turn(w, r, l, message, display, note)
 }
 
@@ -140,6 +144,17 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	l.mu.Lock()
 	c := &l.s.Conv
 	m := s.model(c.Model)
+	switch {
+	case m.Client == nil:
+		l.mu.Unlock()
+		plain(w, http.StatusConflict, "Aucun modèle au catalogue : ajoute-en un avec /add-model.")
+		return
+	case c.Model != "" && m.ID != c.Model && !m.Local:
+		// Écart avec Loom (WEB-09) : jamais de bascule silencieuse vers un distant.
+		l.mu.Unlock()
+		plain(w, http.StatusConflict, "Le modèle « "+c.Model+" » n'est plus installé : choisis un modèle avant d'envoyer (l'historique ne part pas chez un autre fournisseur sans ton choix).")
+		return
+	}
 	c.Model = m.ID
 	private := c.LocalOnly
 	if private && !m.Local {
@@ -230,7 +245,9 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		l.mu.Lock()
 		l.active, l.cancel = false, nil
 		l.mu.Unlock()
+		s.touch() // activité réelle : le maintien au chaud repart d'ici (CTX-27)
 	}()
+	s.window(m) // fenêtre publiée par un distant, demandée une fois, avant le premier usage (CTX-29)
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -273,12 +290,17 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 			return
 		}
 		defer s.machine.release()
+		if n := s.freeImageEngines(m.ID); n != "" { // VRAM rendue par les moteurs image (MOD-43)
+			write(agent.Event{Type: "notice", Fields: map[string]any{"text": n}})
+		}
 		// Démarrage ou bascule du serveur local sous le verrou machine (WEB-13, WEB-23).
 		if s.o.Ensure != nil {
-			seq := 0
 			err := s.o.Ensure(pctx, m.ID, func(text string) {
+				seq := 0 // rang courant de serve.log : le bloc terminal relit la suite (MOD-26)
+				if s.o.Admin != nil {
+					seq = len(LogLines(s.o.Admin.Root))
+				}
 				write(agent.Event{Type: "notice", Fields: map[string]any{"text": text, "terminal": true, "seq": seq}})
-				seq++
 			})
 			pcancel()
 			switch {
@@ -295,6 +317,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 			}
 		}
 		pcancel()
+		s.hotResume(ctx, m, l) // slot froid : reprise de la sauvegarde de fin de tour (CTX-24)
 	}
 	for {
 		tctx, cancel := context.WithCancel(ctx)
@@ -400,7 +423,8 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l.mu.Lock()
 	history := slices.Clone(l.s.Conv.Messages)
 	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
-		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly}
+		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly, Vision: t.m.Vision,
+		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	if len(history) == 0 || history[len(history)-1]["role"] != "user" {
@@ -424,6 +448,15 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 		Private:       env.Private, Window: window, WindowSource: source, RefocusHandled: refocus,
 		// metrics et totals viennent de la couche web (turn.on) : pas de Counters ici.
 		Confirm: t.confirm,
+		SubUsage: func(p, c, cached int) { // EXT-40 : coût du sous-agent compté, jauge intacte (CTX-28)
+			l.mu.Lock()
+			gauge := l.s.Conv.ContextTokens
+			l.s.Conv.AddUsage(p, c, cached, t.m.PriceIn, t.m.PriceOut, t.m.PriceCached)
+			l.s.Conv.ContextTokens = gauge
+			tot := s.totals(&l.s.Conv)
+			l.mu.Unlock()
+			t.write(agent.Event{Type: "totals", Fields: tot})
+		},
 		Notes: func() []string { // AGT-27 : la note d'origine suit son texte jusqu'à midNote
 			notes := l.drain()
 			texts := make([]string, len(notes))
@@ -433,6 +466,9 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 			t.notes = append(t.notes, notes...)
 			return texts
 		},
+	}
+	if s.o.MonitorEvents != nil {
+		a.Monitor = func() []agent.MonitorEvent { return s.o.MonitorEvents(l.id) }
 	}
 	if s.o.Permission != nil {
 		a.Permission = func(name string, args map[string]any) agent.Decision {
@@ -456,6 +492,9 @@ func extra(m Model, thinking bool) map[string]any {
 	}
 	if !thinking && m.Local {
 		out["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	}
+	if m.Local {
+		out["id_slot"] = 0 // fil principal, amorçage et sauvegarde sur le slot 0 (CTX-20)
 	}
 	return out
 }
@@ -526,14 +565,32 @@ func (t *turn) on(e agent.Event) {
 		t.write(e)
 		t.write(agent.Event{Type: "metrics", Fields: map[string]any{"sent": t.sent, "recv": t.recv, "tok_s": t.rate}})
 		t.write(agent.Event{Type: "totals", Fields: tot})
+	case "sub_usage":
+		// Usage d'un sous-agent : totaux et coût, jamais la jauge (CTX-28).
+		t.l.mu.Lock()
+		t.l.s.Conv.AddSubUsage(num(e.Fields["prompt_tokens"]), num(e.Fields["completion_tokens"]), num(e.Fields["cached_tokens"]),
+			t.m.PriceIn, t.m.PriceOut, t.m.PriceCached)
+		tot := t.s.totals(&t.l.s.Conv)
+		t.l.mu.Unlock()
+		t.write(agent.Event{Type: "totals", Fields: tot})
 	case "note":
 		if len(t.notes) > 0 {
 			e.Fields["note"], t.notes = t.notes[0], t.notes[1:]
 		}
 		t.midNote(e)
+	case "monitor_event":
+		// La paire appel/résultat vue par le modèle est persistée à sa position, après la
+		// réponse déjà reçue ; le flux ne garde que les champs de WEB-11 (AGT-31).
+		if pair, ok := e.Fields["_pair"].([]map[string]any); ok {
+			delete(e.Fields, "_pair")
+			t.persist()
+			t.s.update(t.l, func(s *session.Session) { s.Conv.Messages = append(s.Conv.Messages, pair...) })
+			t.answer, t.idx, t.a0 = "", -1, len(t.actions)
+		}
+		t.tl(e.Type, e.Fields)
 	case "user", "tool_request":
 		// Émis côté web : midNote persiste et diffuse la note, confirm diffuse la demande.
-	case "tool_call", "parallel", "harness", "monitor_event", "artifact", "subagent_start", "subagent_tool_call",
+	case "tool_call", "parallel", "harness", "artifact", "subagent_start", "subagent_tool_call",
 		"subagent_tool_result", "subagent_usage", "subagent_end":
 		t.tl(e.Type, e.Fields)
 	default:

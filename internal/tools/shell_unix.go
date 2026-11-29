@@ -10,8 +10,13 @@ import (
 	"syscall"
 )
 
-// newProcessGroup isole la commande dans son groupe pour tuer toute sa descendance.
-func newProcessGroup(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+// startTree démarre la commande dans son propre groupe, pour tuer toute sa descendance.
+func startTree(cmd *exec.Cmd) error {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return cmd.Start()
+}
+
+func waitTree(cmd *exec.Cmd) error { return cmd.Wait() }
 
 // killTree envoie SIGKILL au groupe, sinon au seul processus (OUT-30).
 func killTree(cmd *exec.Cmd) {

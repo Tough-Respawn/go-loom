@@ -18,19 +18,6 @@ func call(id, name, args string) fakellm.Call {
 	return fakellm.Call{ID: id, Name: name, Args: []string{args}}
 }
 
-// toolMessages rend le contenu des messages `tool` de la dernière requête reçue.
-func toolMessages(fake *fakellm.Server) map[string]string {
-	reqs := fake.Requests()
-	out := map[string]string{}
-	for _, m := range reqs[len(reqs)-1].Body["messages"].([]any) {
-		msg := m.(map[string]any)
-		if msg["role"] == "tool" {
-			out[msg["tool_call_id"].(string)], _ = msg["content"].(string)
-		}
-	}
-	return out
-}
-
 func chat(t *testing.T, base, message string) string {
 	t.Helper()
 	resp, err := http.PostForm(base+"chat", url.Values{"message": {message}})
@@ -102,7 +89,7 @@ func TestBinaryRunsCalcDateNotesMemoryAndSSRFGuard(t *testing.T) {
 			t.Errorf("%s : %q", id, first[id])
 		}
 	}
-	second := toolMessages(fake)
+	second := toolResults(fake) // la réflexion de fin de tour peut écrire au modèle après done
 	if second["d1"] != "Notes (1) :\n1. port=8765" || second["d2"] != "Souvenirs pertinents :\n- le build exige uv  [remember]" ||
 		second["d3"] != "consigné dans profile (mémoire durable always-on)." {
 		t.Fatalf("second lot : %q", second)

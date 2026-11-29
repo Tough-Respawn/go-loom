@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/prompt"
 	"github.com/Tough-Respawn/go-loom/internal/session"
@@ -22,6 +23,10 @@ import (
 // titre et réflexion en parallèle, sans verrou. Les tâches héritent du drapeau privé.
 func (s *server) afterTurn(l *live, m Model, private bool, msgs []map[string]any, actions []string, answer string,
 	doReflect, doTitle bool, titleMsg, provisional string) {
+	if m.Local && s.runtimeAttached() { // cache KV : le slot 0 est remis en état à chaque tour (CTX-21)
+		s.maintain(l, m, private, msgs, actions, answer, doReflect, doTitle, titleMsg, provisional)
+		return
+	}
 	if !doReflect && !doTitle {
 		return
 	}
@@ -82,8 +87,8 @@ func annex(m Model, extra map[string]any) map[string]any {
 	for k, v := range extra {
 		out[k] = v
 	}
-	if m.Local && m.Slots >= 2 {
-		out["id_slot"] = 1
+	if m.Local {
+		out["id_slot"] = kv.Annex(m.Slots) // 1 avec deux slots, sinon 0 (CTX-20)
 	}
 	return out
 }

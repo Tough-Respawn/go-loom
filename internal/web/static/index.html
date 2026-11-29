@@ -3,24 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>go-loom</title>
-<link rel="stylesheet" href="/static/style.css">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<title>Loom</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="alternate icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/css/base.css">
+<link rel="stylesheet" href="/static/css/layout.css">
+<link rel="stylesheet" href="/static/css/thread.css">
+<link rel="stylesheet" href="/static/css/overlays.css">
+<script src="/static/boot.js"></script>
+<script src="/static/vendor/marked.min.js" defer></script>
+<script src="/static/vendor/purify.min.js" defer></script>
+<script src="/static/vendor/mathjax-tex-svg.js" async></script>
 <script id="loom-init" type="application/json">{{INIT}}</script>
-<script src="/static/app.js" defer></script>
+<script type="module" src="/static/app.js"></script>
 </head>
 <body>
-<aside id="sidebar">
-  <button id="new-session" type="button">Nouvelle session</button>
-  <ul id="sessions" aria-label="Sessions"></ul>
-</aside>
-<div id="main">
-  <header><span id="title" class="brand">go-loom</span><span id="usage" class="usage"></span></header>
-  <main id="thread"></main>
-  <form id="composer">
-    <textarea id="input" rows="3" aria-label="Message" autofocus
-      placeholder="Message (Entrée pour envoyer, Maj+Entrée pour aller à la ligne)"></textarea>
-    <button id="send" type="submit">Envoyer</button>
-  </form>
-</div>
+<div id="app"></div>
 </body>
 </html>

@@ -80,7 +80,7 @@ func TestRealLlamaServer(t *testing.T) {
 	log, _ := os.ReadFile(filepath.Join(root, "var", "logs", "serve.log"))
 	head := strings.SplitN(string(log), "\n", 3)
 	t.Logf("serve.log :\n%s\n%s", head[0], head[1])
-	pidA := m.cur.cmd.Process.Pid
+	pidA := m.cur.child.Cmd.Process.Pid
 	if st := m.State(); !st.Ready || !st.Managed || st.Model != "ministral-a" {
 		t.Fatalf("état : %+v", st)
 	}
@@ -94,7 +94,7 @@ func TestRealLlamaServer(t *testing.T) {
 	if err := m.Ensure(context.Background(), "ministral-b", notice); err != nil {
 		t.Fatal(err)
 	}
-	pidB := m.cur.cmd.Process.Pid
+	pidB := m.cur.child.Cmd.Process.Pid
 	t.Logf("bascule vers ministral-b en %s ; PID %d -> %d", time.Since(t0).Round(time.Millisecond), pidA, pidB)
 	if processAlive(pidA) || pidA == pidB {
 		t.Fatalf("l'ancien llama-server (PID %d) tourne encore", pidA)

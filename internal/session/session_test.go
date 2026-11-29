@@ -136,6 +136,26 @@ func TestTimeline(t *testing.T) {
 
 // Sous Windows, une sauvegarde pendant qu'un autre lit session.json ne doit pas se
 // perdre (constaté au banc e2e : rename refusé, titre jamais écrit).
+// Sous Windows, ouvrir session.json pendant son remplacement échoue un instant : la
+// session ne doit pas disparaître de Load ni de la liste (constaté au banc web).
+func TestLoadWhileSaving(t *testing.T) {
+	st := newStore(t)
+	s, _ := st.Create(".", "", NewConversation())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			st.Save(s)
+		}
+	}()
+	for i := 0; i < 300; i++ {
+		if st.Load(s.ID) == nil {
+			t.Fatalf("lecture %d : session absente pendant une sauvegarde", i)
+		}
+	}
+	<-done
+}
+
 func TestSaveWhileReading(t *testing.T) {
 	st := newStore(t)
 	s, _ := st.Create(".", "", NewConversation())

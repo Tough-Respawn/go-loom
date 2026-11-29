@@ -42,15 +42,17 @@ func TestBinaryServesLocalModels(t *testing.T) {
 	fake := fakellm.Start(fakellm.Reply{Text: []string{"bonjour"}})
 	defer fake.Close()
 	u, _ := url.Parse(fake.URL)
-	root, web := t.TempDir(), freePort(t)
+	root, web, bin := t.TempDir(), freePort(t), buildBinary(t)
+	// [server] bin : un fichier existant, sinon la machine est « à installer » (CAL-01) ;
+	// le faux serveur occupe le port, donc rien n'est lancé.
 	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
-		"[chat]\nweb_port = %d\nmax_tokens = 4096\n[server]\nport = %s\n", web, u.Port()))
+		"[chat]\nweb_port = %d\nmax_tokens = 4096\n[server]\nport = %s\nbin = %q\n", web, u.Port(), filepath.ToSlash(bin)))
 	writeFile(t, filepath.Join(root, "models", "local", "text", "ok", "model.toml"),
 		"repo = \"org/ok\"\nfilename = \"ok.gguf\"\nn_layers = 4\nsize_mb = 1\n")
 	writeFile(t, filepath.Join(root, "models", "local", "text", "ko", "model.toml"),
 		"repo = \"org/ko\"\nfilename = \"ko.gguf\"\nsize_mb = 1\n")
 
-	cmd := exec.Command(buildBinary(t))
+	cmd := exec.Command(bin)
 	cmd.Dir = root
 	stdout, _ := cmd.StdoutPipe()
 	var stderr syncBuffer

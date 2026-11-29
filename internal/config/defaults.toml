@@ -7,6 +7,13 @@
 context = 8192
 # Slots de base ; 2 au moins pour un modèle `cache_isolation = true` (MOD-17).
 n_parallel = 1
+# Cache KV du slot 0 (CTX-22) : save et restore à chaque tour, coupé (nuisible aux
+# hybrides, inutile avec le cache de prompt natif) ; reprise à chaud sur slot froid
+# seulement, coupée par défaut ; hybrides admis à la reprise seulement avec un binaire
+# qui garde leurs checkpoints (PR ggml-org #26004).
+slot_kv = false
+hot_resume = false
+restore_safe = false
 # Journal par modèle var/logs/llama/<id>.log : 4 = décisions de cache, 0 = aucun fichier.
 log_verbosity = 4
 # Marge VRAM hors couches GPU de la reco -ngl (MOD-12).
@@ -17,6 +24,11 @@ port = 8080
 bin = "llama-server"
 # Attente maximale du démarrage d'un modèle, en secondes (WEB-13, CFG-19).
 start_timeout = 600
+# Veille des mises à jour llama.cpp : compare la build du binaire à la dernière release
+# stable, suit `track_prs` ; affiche un bandeau, n'installe rien (MOD-28).
+update_check = true
+track_prs = []
+rebuild_hint = ""
 # Défauts machine mesurés (CFG-12), absents par défaut : ubatch, batch, checkpoint_min_step.
 
 [override]
@@ -39,8 +51,18 @@ history_path = "var/conversation.json"
 identity_max_tokens = 1200
 project_memory_max_tokens = 600
 learned_skills_dir = "var/skills_learned"
+user_skills_dir = "var/skills_user"
+# Skills livrés, écrits ici s'ils manquent (EXT-11) ; store de plugins (EXT-12). Sous var/
+# (données machine, ignoré par git) : Loom les gardait dans son paquet loom/.
+skills_dir = "var/skills"
+plugins_root = "var/plugins"
+# Délégation : ids distants essayés dans l'ordre avant le modèle de la session (MOD-38).
+dispatch_models = []
 reflect_enabled = true
 reflect_min_actions = 1
+# Maintien au chaud du modèle local inactif (MOD-27).
+keepwarm_enabled = true
+keepwarm_interval = 150
 
 [memory]
 soul_path = "var/identity/SOUL.md"

@@ -3,26 +3,41 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/delegate"
+	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/install"
+	"github.com/Tough-Respawn/go-loom/internal/kv"
+	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/mcp"
+	"github.com/Tough-Respawn/go-loom/internal/media"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
+	"github.com/Tough-Respawn/go-loom/internal/plugins"
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/searxng"
+	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 	"github.com/Tough-Respawn/go-loom/internal/web"
+	"github.com/Tough-Respawn/go-loom/internal/workflow"
 )
 
 func main() {
@@ -40,60 +55,134 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "searxng" { // MOD-45
 		os.Exit((&searxng.Manager{Root: root, Out: os.Stdout}).Main(os.Args[2:]))
 	}
+	setup := func(yes bool) int { // installeur guidé (CAL-01, CAL-02)
+		return (&install.Setup{Root: root, In: os.Stdin, Out: os.Stdout, Yes: yes, GOOS: goruntime.GOOS, Arch: llamacpp.Arch(goruntime.GOARCH)}).Run()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "setup" {
+		os.Exit(setup(len(os.Args) > 2 && os.Args[2] == "--yes"))
+	}
 	cfg, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("[loom] config illisible : %w", err)
 	}
+	pluginStore := &plugins.Store{Root: filepath.Join(root, cfg.PluginsRoot)}
+	if filepath.IsAbs(cfg.PluginsRoot) {
+		pluginStore.Root = cfg.PluginsRoot
+	}
+	if len(os.Args) > 1 && os.Args[1] == "plugins" { // EXT-20 : administration du store
+		os.Exit(plugins.Main(os.Args[2:], pluginStore.Root, os.Stdout))
+	}
 	for _, line := range cfg.Ignored {
 		fmt.Fprintln(os.Stderr, line)
 	}
-	// ponytail: l'installation guidée d'une machine vierge (WEB-01, MOD-29) vient
-	// avec la vague installation.
-	if len(cfg.Locals) == 0 && len(cfg.Remotes) == 0 {
-		return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant : aucun modèle sous les racines %q (attendu : <racine>/local/text/<id>/model.toml ou <racine>/remote/<id>/model.toml)", cfg.ModelsRoots)
+	// Machine à installer (binaire introuvable ou aucun local) et aucun distant : un
+	// distant suffit pour discuter (CAL-01, MOD-29).
+	if install.NeedsSetup(cfg) && len(cfg.Remotes) == 0 {
+		if !runtime.IsTerminal(os.Stdin) { // NUL et /dev/null ne sont pas des terminaux
+			return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant — lance '%s' pour l'installation guidée (racines des modèles : %q).", llamacpp.SetupCommand, cfg.ModelsRoots)
+		}
+		fmt.Println("[loom] Premier lancement : installation guidée…")
+		setup(false)
+		if cfg, err = config.Load(root); err != nil {
+			return fmt.Errorf("[loom] config illisible : %w", err)
+		}
+		if install.NeedsSetup(cfg) && len(cfg.Remotes) == 0 {
+			return fmt.Errorf("[loom] Configuration incomplète — relance '%s' (ou complète config/local.toml à la main).", llamacpp.SetupCommand)
+		}
 	}
 
 	// Serveur llama.cpp local : rien n'est lancé avant le premier Ensure ; il meurt
 	// avec go-loom (Job Object, Pdeathsig) et à Ctrl+C (DEP-02).
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
 	defer mgr.Stop()
+	// Serveurs MCP : lancés à la première construction d'un registre, fermés à l'arrêt (EXT-22).
+	var servers []mcp.Server
+	for _, s := range cfg.MCPServers {
+		servers = append(servers, mcp.Server{Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env,
+			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted})
+	}
+	hub := &mcp.Hub{Servers: servers, Log: os.Stderr}
+	defer hub.Close()
 	awake := runtime.NewStayAwake()
+	// Monitors et serveurs de serve_and_check : tués à l'arrêt de go-loom (OUT-31, OUT-35).
+	history := cfg.HistoryPath
+	if !filepath.IsAbs(history) {
+		history = filepath.Join(root, history)
+	}
+	monitors := tools.NewMonitorHub(filepath.Join(filepath.Dir(history), "logs", "monitors"))
+	checkServers := tools.NewServers() // serveurs lancés par serve_and_check (OUT-35)
+	defer monitors.StopAll()
+	defer checkServers.StopAll()
+	// Moteurs multimédia externes, lancés à la demande et tués avec go-loom (DEP-02) :
+	// ComfyUI par couple (comfy_dir, comfy_port) (MOD-40), whisper-server (OUT-39).
+	var engines media.Engines
+	defer engines.StopAll()
+	tr := cfg.Transcription
+	whisperModel := tr.Model
+	if !filepath.IsAbs(whisperModel) {
+		whisperModel = filepath.Join(root, whisperModel)
+	}
+	whisper := &media.Whisper{Bin: tr.Bin, Model: whisperModel, Threads: tr.Threads, FFmpeg: tr.FFmpeg,
+		LogPath: filepath.Join(root, "var", "logs", "whisper.log")}
+	if whisper.Threads <= 0 {
+		whisper.Threads = max(1, goruntime.NumCPU()/2) // cœurs physiques : mieux que tous les fils (banc 2026-11-29)
+	}
+	defer whisper.Stop()
+	// Poids manquants téléchargés au lancement, garde-éveil tenu (MOD-05).
+	mgr.Fetch, mgr.Awake = (&hf.Client{}).Ensure, awake
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sig
-		mgr.Stop()
+		shutdown([]func(){monitors.StopAll, checkServers.StopAll, engines.StopAll, whisper.Stop, hub.Close,
+			func() { mgr.Stop() }}, 5*time.Second, sig)
 		os.Exit(0)
 	}()
 
-	timeout := time.Duration(cfg.RequestTimeout) * time.Second
-	var models []web.Model
-	for _, l := range cfg.Locals {
-		window := l.Context
-		if window == 0 {
-			window = cfg.Server.Context
+	// Catalogue du sélecteur, reconstruit à chaud après un ajout ou une édition (WEB-48 à WEB-50).
+	var hybrid sync.Map // id local -> restore qui perd les checkpoints (CTX-24), lu par le cache KV
+	var sizes sync.Map  // id local -> taille en Mo, pour la garde RAM des modèles image (MOD-43)
+	// liveModels : dernier catalogue construit ; délégation et workflows le relisent à chaque
+	// appel (un modèle ajouté à chaud sert aussi aux ouvriers).
+	var live atomic.Pointer[[]web.Model]
+	liveModels := func() []web.Model { return *live.Load() }
+	build := func(cfg *config.Config) []web.Model {
+		timeout := time.Duration(cfg.RequestTimeout) * time.Second
+		var models []web.Model
+		for _, l := range cfg.Locals {
+			window := l.Context
+			if window == 0 {
+				window = cfg.Server.Context
+			}
+			slots := kv.Slots(cfg.Server.NParallel, l.CacheIsolation)
+			hybrid.Store(l.ID, l.CacheIsolation)
+			sizes.Store(l.ID, l.SizeMB)
+			models = append(models, web.Model{
+				ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
+				Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
+				// Le prefill local peut rester muet des minutes : lecture max(600, request_timeout) (MOD-32).
+				Client: &llm.Client{BaseURL: mgr.URL(), APIKey: "loom-local", MaxRetries: cfg.MaxRetries,
+					ConnectTimeout: timeout, ReadTimeout: max(600*time.Second, timeout)},
+			})
 		}
-		slots := max(cfg.Server.NParallel, 1)
-		if l.CacheIsolation {
-			slots = max(slots, 2)
+		for _, r := range cfg.Remotes {
+			models = append(models, web.Model{
+				ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
+				Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
+				PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
+				Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
+					ConnectTimeout: timeout, ReadTimeout: timeout},
+			})
 		}
-		models = append(models, web.Model{
-			ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
-			Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
-			// Le prefill local peut rester muet des minutes : lecture max(600, request_timeout) (MOD-32).
-			Client: &llm.Client{BaseURL: mgr.URL(), APIKey: "loom-local", MaxRetries: cfg.MaxRetries,
-				ConnectTimeout: timeout, ReadTimeout: max(600*time.Second, timeout)},
-		})
+		return models
 	}
-	for _, r := range cfg.Remotes {
-		models = append(models, web.Model{
-			ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
-			Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
-			PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
-			Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
-				ConnectTimeout: timeout, ReadTimeout: timeout},
-		})
+	catalogue := func(cfg *config.Config) []web.Model {
+		ms := build(cfg)
+		live.Store(&ms)
+		return ms
 	}
+	models := catalogue(cfg)
+	admin := newAdmin(root, cfg, mgr, catalogue, func() func() { awake.Acquire(); return awake.Release })
 
 	abs := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
@@ -107,15 +196,21 @@ func run() error {
 	}
 	identity := tools.IdentityPaths{Memory: abs(cfg.Memory.MemoryMDPath), User: abs(cfg.Memory.UserPath), Soul: abs(cfg.Memory.SoulPath)}
 	var summarize tools.Summarizer
-	if cfg.Memory.RecallSummarize && len(models) > 0 {
-		m := models[0]
-		for _, x := range models {
-			if x.ID == cfg.DefaultModel {
-				m = x
+	if cfg.Memory.RecallSummarize { // modèle relu à chaque appel : le catalogue change à chaud
+		summarize = func(query string, hits []memory.Hit) (string, error) {
+			ms := liveModels()
+			if len(ms) == 0 {
+				return "", fmt.Errorf("aucun modèle") // recall rend alors les souvenirs bruts
 			}
+			m := ms[0]
+			for _, x := range ms {
+				if x.ID == cfg.DefaultModel {
+					m = x
+				}
+			}
+			// ponytail: thinking non coupé (extra nil) ; dépend du profil du modèle (MOD).
+			return tools.RecallSummarizer(m.Client, m.Name, nil)(query, hits)
 		}
-		// ponytail: thinking non coupé (extra nil) ; dépend du profil du modèle (MOD).
-		summarize = tools.RecallSummarizer(m.Client, m.Name, nil)
 	}
 	ws := cfg.WebSearch
 	webCfg := tools.DefaultWebConfig()
@@ -124,11 +219,36 @@ func run() error {
 	webCfg.FetchPages, webCfg.MaxCharsPerPage, webCfg.FetchMaxBytes = ws.FetchPages, ws.MaxCharsPerPage, ws.FetchMaxBytes
 	webCfg.EnsureSearxng = (&searxng.Manager{Root: root}).EnsureRunning
 	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
+	// Modèles image et vidéo : choix du sélecteur, générés par ComfyUI (WEB-21, MOD-39 à MOD-43).
+	mediaOpts := &web.MediaOptions{RefinePrompt: prompts.ImageRefine(), UnloadLocal: mgr.Unload,
+		RAMAvailableMB: media.RAMAvailableMB, LocalSizeMB: func(id string) int { v, _ := sizes.Load(id); n, _ := v.(int); return n }}
+	for _, m := range cfg.Media {
+		mediaOpts.Add(web.MediaModel{Media: m, Engine: engines.For(m.ComfyDir, m.ComfyPort)})
+	}
+
+	browserOpts := func(env web.ToolEnv) tools.BrowserOptions { return tools.BrowserOptions{Offline: env.Private} }
+	skillStore := &skills.Store{LoomDir: abs(cfg.SkillsDir), UserDir: abs(cfg.UserSkillsDir), LearnedDir: abs(cfg.LearnedSkillsDir)}
+	if err := skillStore.Materialize(); err != nil { // EXT-11 : skills livrés sur une installation neuve
+		fmt.Fprintf(os.Stderr, "[go-loom] skills livrés non écrits dans %s : %v\n", skillStore.LoomDir, err)
+	}
+	skillStore.Plugins = func() []skills.PluginSkills { // EXT-02 : skills des plugins installés, relus à chaque appel
+		var out []skills.PluginSkills
+		for _, p := range pluginStore.Discover() {
+			out = append(out, skills.PluginSkills{Name: p.Name, Files: p.Skills})
+		}
+		return out
+	}
 
 	// Outils construits par session, liés à son dossier de travail (WEB-31).
-	// ponytail: read_image absent tant que la session ne connaît pas la vision du modèle
-	// (tools.ReadImage + Registry.MarkUnavailable(VisionUnavailable), OUT-20).
+	var toolNames []string // tous les outils connus : use_skill y reconnaît un outil pris pour un skill
 	makers := map[string]func(web.ToolEnv) tools.Spec{
+		// read_image : modèle vision seulement, sinon retiré du préfixe (OUT-20, voir newTools).
+		"read_image": func(env web.ToolEnv) tools.Spec { return tools.ReadImage(env.Workspace, 10<<20) },
+		"monitor":    func(env web.ToolEnv) tools.Spec { return monitors.Tool(env.SessionID, env.Workspace, env.Private) },
+		"check_page": func(env web.ToolEnv) tools.Spec { return tools.CheckPage(env.Workspace, browserOpts(env)) },
+		"serve_and_check": func(env web.ToolEnv) tools.Spec {
+			return tools.ServeAndCheck(env.Workspace, checkServers, browserOpts(env))
+		},
 		"find_files":       func(env web.ToolEnv) tools.Spec { return tools.FindFiles(env.Workspace) },
 		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace) },
 		"list_dir":         func(env web.ToolEnv) tools.Spec { return tools.ListDir(env.Workspace) },
@@ -151,7 +271,15 @@ func run() error {
 		"web_search":   func(web.ToolEnv) tools.Spec { return tools.WebSearch(webCfg) },
 		"fetch_url":    func(web.ToolEnv) tools.Spec { return tools.FetchURL(webCfg) },
 		"watch_video": func(env web.ToolEnv) tools.Spec {
-			return tools.WatchVideo(tools.VideoConfig{Workspace: env.Workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg})
+			return tools.WatchVideo(tools.VideoConfig{Workspace: env.Workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg,
+				Transcribe: func(ctx context.Context, path string) ([]tools.Speech, string, error) {
+					segs, lang, err := whisper.Transcribe(ctx, path)
+					out := make([]tools.Speech, len(segs))
+					for i, s := range segs {
+						out[i] = tools.Speech(s)
+					}
+					return out, lang, err
+				}})
 		},
 		"recall": func(env web.ToolEnv) tools.Spec {
 			if env.Private { // SEC-22 : pas de résumé par un modèle en session privée
@@ -160,18 +288,116 @@ func run() error {
 			return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold)
 		},
 		"remember": func(web.ToolEnv) tools.Spec { return tools.Remember(mem, identity) },
+		"use_skill": func(env web.ToolEnv) tools.Spec { // EXT-04 : skills actifs de la session, relus à chaque appel
+			return skills.UseSkill(func() []skills.Skill {
+				return skills.Effective(skillStore.All(), env.DisabledSkills, env.SkillOverrides)
+			}, toolNames)
+		},
 	}
 	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
 	work := map[string]func(*tools.Work) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
-	// Outils retirés d'une session privée et raison renvoyée au modèle (SEC-21, SEC-22).
-	const offline = "session privée : cet outil enverrait des données hors de la machine, il est coupé. " +
-		"Travaille avec ce qui est déjà sur la machine, ou dis à l'utilisateur ce qui manque."
-	egress := map[string]string{
-		"web_search": offline, "fetch_url": offline, "watch_video": offline,
-		"remember": "session privée : la mémoire partagée est en lecture seule (recall reste permis), " +
-			"rien de cette session n'y est écrit. Pour retenir quelque chose dans cette session, utilise write_note.",
+	// Session privée : la mémoire partagée est en lecture seule (SEC-22).
+	const rememberPrivate = "session privée : la mémoire partagée est en lecture seule (recall reste permis), " +
+		"rien de cette session n'y est écrit. Pour retenir quelque chose dans cette session, utilise write_note."
+	// Un outil MCP de serveur de confiance ne demande pas confirmation (EXT-25).
+	permission := hub.Permission(func(name string, args map[string]any) agent.Decision {
+		d := permissions.Evaluate(cfg.Permissions, name, args)
+		return agent.Decision{Action: d.Action, Reason: d.Reason}
+	})
+	// mcpSpecs rend les outils MCP d'un registre et les outils indisponibles avec leur
+	// cause ; session privée : tous coupés (EXT-24, EXT-27, EXT-34).
+	mcpSpecs := func(env web.ToolEnv) ([]tools.Spec, map[string]string) {
+		if len(servers) == 0 {
+			return nil, nil
+		}
+		specs, gone := hub.Build()
+		if !env.Private {
+			return specs, gone
+		}
+		var names []string
+		for _, s := range specs {
+			names = append(names, s.Name)
+		}
+		for n := range gone {
+			names = append(names, n)
+		}
+		return nil, delegate.PrivateUnavailable(names)
+	}
+
+	// Session privée : outils réseau, MCP, run_workflow et remember coupés avec leur message
+	// (SEC-21, SEC-22, EXT-34).
+	privateCut := func(env web.ToolEnv) map[string]string {
+		if !env.Private {
+			return nil
+		}
+		cut := delegate.PrivateUnavailable(env.Active)
+		if slices.Contains(env.Active, "remember") {
+			cut["remember"] = rememberPrivate
+		}
+		return cut
+	}
+	markCut := func(reg *tools.Registry, cut map[string]string) *tools.Registry {
+		for name, msg := range cut {
+			reg.MarkUnavailable(name, msg)
+		}
+		return reg
+	}
+
+	// Délégation (EXT-29 à EXT-44, MOD-38) : l'ouvrier reçoit les outils actifs de la
+	// session (les décochés restent absents) moins ceux réservés au fil principal.
+	subSystem := prompts.Subagent() + "\n\n" + tools.SystemBlock()
+	tiers := func() []delegate.Model {
+		var out []delegate.Model
+		for _, m := range liveModels() {
+			out = append(out, delegate.Model{ID: m.ID, Name: m.Name, Client: m.Client, Extra: m.Extra, Remote: !m.Local,
+				Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context})
+		}
+		return out
+	}
+	workerExcluded := map[string]bool{"dispatch_agent": true, "run_workflow": true, "manage_todos": true, "list_plugins": true,
+		"add_marketplace": true, "install_plugin": true, "monitor": true, "write_note": true, "read_note": true,
+		"recall": true, "remember": true, "use_skill": true}
+	runnerFor := func(env web.ToolEnv) *delegate.Runner {
+		return &delegate.Runner{Models: tiers(), Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
+			SessionID: env.SessionID, System: subSystem, MaxTokens: cfg.MaxTokens, Context: cfg.Server.Context,
+			Permission: permission,
+			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+				var specs []tools.Spec
+				cut := privateCut(env)
+				for _, name := range env.Active {
+					switch {
+					case workerExcluded[name] || cut[name] != "":
+					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
+						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
+					case makers[name] != nil:
+						specs = append(specs, makers[name](env))
+					}
+				}
+				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi
+				specs = append(append(specs, ext...), extra...)
+				return markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
+			}}
+	}
+	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
+	for name, spec := range plugins.Tools(pluginStore) { // EXT-19 : hors des outils activés par défaut
+		makers[name] = func(web.ToolEnv) tools.Spec { return spec }
+	}
+	makers["run_workflow"] = func(env web.ToolEnv) tools.Spec { // EXT-47 : 1 agent à la fois en local (EXT-37)
+		remote := true
+		for _, m := range liveModels() {
+			if m.ID == env.Model {
+				remote = !m.Local
+			}
+		}
+		return workflow.Tool(workflow.Config{Runner: runnerFor(env), Workspace: env.Workspace, Remote: remote})
+	}
+	for name := range makers {
+		toolNames = append(toolNames, name)
+	}
+	for name := range work {
+		toolNames = append(toolNames, name)
 	}
 	var missing, available []string
 	for _, name := range cfg.Enabled {
@@ -184,14 +410,23 @@ func run() error {
 	if len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "[go-loom] outils pas encore portés, ignorés : %s\n", strings.Join(missing, ", "))
 	}
+	for _, name := range []string{"list_plugins", "add_marketplace", "install_plugin"} { // activables par /tools (EXT-19)
+		if !slices.Contains(available, name) {
+			available = append(available, name)
+		}
+	}
 	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
 		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
-		var cut []string
+		cut := privateCut(env)
+		blind := false
 		for _, name := range env.Active {
-			if env.Private && egress[name] != "" {
-				cut = append(cut, name)
+			if cut[name] != "" {
+				continue
+			}
+			if name == "read_image" && !env.Vision { // OUT-20 : seulement pour un modèle qui voit
+				blind = true
 				continue
 			}
 			if mk := makers[name]; mk != nil {
@@ -200,9 +435,10 @@ func run() error {
 				specs = append(specs, wk(w))
 			}
 		}
-		reg := tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
-		for _, name := range cut { // schéma absent, raison renvoyée au modèle (SEC-21, SEC-22)
-			reg.MarkUnavailable(name, egress[name])
+		ext, gone := mcpSpecs(env)
+		reg := markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, ext...)...), cut), gone)
+		if blind {
+			reg.MarkUnavailable("read_image", tools.VisionUnavailable)
 		}
 		return reg
 	}
@@ -218,19 +454,40 @@ func run() error {
 		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens,
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
+		Media:            mediaOpts,
 		SystemBlock:      tools.SystemBlock(),
-		Ensure:           mgr.Ensure,
-		Permission: func(name string, args map[string]any) agent.Decision {
-			d := permissions.Evaluate(cfg.Permissions, name, args)
-			return agent.Decision{Action: d.Action, Reason: d.Reason}
+		StopMonitors:     func(id string) { monitors.StopSession(id) },
+		MonitorEvents: func(id string) []agent.MonitorEvent {
+			var out []agent.MonitorEvent
+			for _, e := range monitors.Drain(id) {
+				out = append(out, agent.MonitorEvent(e))
+			}
+			return out
 		},
-		StayAwake: func() func() { awake.Acquire(); return awake.Release },
+		Admin:      admin,
+		SkillStore: skillStore, Skills: skillStore.Catalog, SkillNames: skillStore.Names,
+		Ensure:          mgr.Ensure,
+		Permission:      permission, // même politique pour le fil principal et ses ouvriers (EXT-31)
+		CancelSubagents: func(sid string) { delegate.Default.CancelSession(sid) },
+		CancelSubagent:  delegate.Default.Request,
+		StayAwake:       func() func() { awake.Acquire(); return awake.Release },
 		Remember: func(text, source string) error {
 			mem.Remember(text, "episodic", source)
 			return nil
 		},
 		Compact: func(msgs []map[string]any, system string, _ int) ([]map[string]any, int) {
 			return agent.CompactManual(msgs, system)
+		},
+		SoulOptions: web.SoulOptions{MemoryDB: abs(cfg.Memory.DBPath), UserSkillsDir: abs(cfg.UserSkillsDir)},
+		CacheOptions: web.CacheOptions{
+			Slots: &kv.Cache{Root: strings.TrimSuffix(mgr.URL(), "/v1"), Dir: filepath.Join(root, "var", "cache", "slots"),
+				SlotKV: cfg.SlotKV, HotResume: cfg.HotResume, RestoreSafe: cfg.RestoreSafe, Console: os.Stdout,
+				Hybrid: func(id string) bool { v, _ := hybrid.Load(id); b, _ := v.(bool); return b }},
+			LocalReady: func() bool { return mgr.State().Reachable },
+			// ponytail: réglages lus au démarrage ; relus à chaud avec la console de config (WEB-56).
+			KeepWarm: func() (bool, time.Duration) {
+				return cfg.KeepWarmEnabled, time.Duration(cfg.KeepWarmInterval) * time.Second
+			},
 		},
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
@@ -242,4 +499,22 @@ func run() error {
 	}
 	fmt.Printf("[loom-chat] http://127.0.0.1:%d/  (modèle: http://127.0.0.1:%d/v1)\n", cfg.WebPort, cfg.ServerPort)
 	return http.Serve(ln, handler)
+}
+
+// shutdown exécute les arrêts dans l'ordre, au plus `wait` ou jusqu'à un second signal :
+// mgr.Stop attend la fin d'un téléchargement de poids. Sortir sans attendre est sûr, les
+// enfants meurent avec go-loom (Job Object, Pdeathsig ; DEP-02).
+func shutdown(steps []func(), wait time.Duration, again <-chan os.Signal) {
+	done := make(chan struct{})
+	go func() {
+		for _, f := range steps {
+			f()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-again:
+	case <-time.After(wait):
+	}
 }
