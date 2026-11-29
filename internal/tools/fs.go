@@ -370,27 +370,99 @@ func splitLines(s string) []string {
 
 // decodeText applique OUT-19 ; ok=false pour un fichier binaire.
 func decodeText(data []byte) (string, bool) {
+	s, _, err := decodeTextEnc(data, false)
+	return s, err == nil
+}
+
+var errBinary = errors.New("binaire")
+
+// invalidBytes : octets invalides après un BOM, en mode strict (édition).
+type invalidBytes struct{ enc string }
+
+func (e invalidBytes) Error() string { return "octets invalides (" + e.enc + ")" }
+
+// decodeTextEnc décode et rend l'encodage pour réécrire à l'identique (OUT-19,
+// OUT-23) ; strict refuse les octets invalides après un BOM au lieu de les remplacer.
+func decodeTextEnc(data []byte, strict bool) (string, string, error) {
 	switch {
 	case len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF:
-		return string([]rune(string(data[3:]))), true
+		if strict && !utf8.Valid(data[3:]) {
+			return "", "", invalidBytes{"utf-8"}
+		}
+		return string([]rune(string(data[3:]))), "utf-8-sig", nil
 	case len(data) >= 2 && data[0] == 0xFF && data[1] == 0xFE:
-		s, _ := decodeUTF16(data[2:], false, false)
-		return s, true
+		s, ok := decodeUTF16(data[2:], false, strict)
+		if !ok {
+			return "", "", invalidBytes{"utf-16-le"}
+		}
+		return s, "utf-16-le-bom", nil
 	case len(data) >= 2 && data[0] == 0xFE && data[1] == 0xFF:
-		s, _ := decodeUTF16(data[2:], true, false)
-		return s, true
+		s, ok := decodeUTF16(data[2:], true, strict)
+		if !ok {
+			return "", "", invalidBytes{"utf-16-be"}
+		}
+		return s, "utf-16-be-bom", nil
 	}
 	if utf8.Valid(data) {
-		return string(data), true
+		return string(data), "utf-8", nil
 	}
 	if len(data) > 0 && strings.Count(string(data), "\x00") > len(data)/4 {
-		for _, be := range []bool{false, true} {
-			if s, ok := decodeUTF16(data, be, true); ok {
-				return s, true
+		for _, enc := range []string{"utf-16-le", "utf-16-be"} {
+			if s, ok := decodeUTF16(data, enc == "utf-16-be", true); ok {
+				return s, enc, nil
 			}
 		}
 	}
-	return decodeCP1252(data)
+	if s, ok := decodeCP1252(data); ok {
+		return s, "cp1252", nil
+	}
+	return "", "", errBinary
+}
+
+// encodeText encode pour réécrire un fichier dans son encodage d'origine.
+func encodeText(s, enc string) ([]byte, error) {
+	switch enc {
+	case "utf-8-sig":
+		return append([]byte{0xEF, 0xBB, 0xBF}, s...), nil
+	case "utf-16-le-bom", "utf-16-be-bom", "utf-16-le", "utf-16-be":
+		be := strings.HasPrefix(enc, "utf-16-be")
+		units := utf16.Encode([]rune(s))
+		var out []byte
+		if strings.HasSuffix(enc, "-bom") {
+			units = append([]uint16{0xFEFF}, units...)
+		}
+		for _, u := range units {
+			if be {
+				out = append(out, byte(u>>8), byte(u))
+			} else {
+				out = append(out, byte(u), byte(u>>8))
+			}
+		}
+		return out, nil
+	case "cp1252":
+		out := make([]byte, 0, len(s))
+		for _, r := range s {
+			b, ok := cp1252Byte(r)
+			if !ok {
+				return nil, fmt.Errorf("'charmap' codec can't encode character %q", r)
+			}
+			out = append(out, b)
+		}
+		return out, nil
+	}
+	return []byte(s), nil
+}
+
+func cp1252Byte(r rune) (byte, bool) {
+	if r < 0x80 || (r >= 0xA0 && r <= 0xFF) {
+		return byte(r), true
+	}
+	for i, c := range cp1252High {
+		if c == r && c != 0 {
+			return byte(0x80 + i), true
+		}
+	}
+	return 0, false
 }
 
 // decodeUTF16 décode de l'UTF-16 ; strict=true échoue sur une donnée invalide, sinon
