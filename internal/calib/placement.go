@@ -188,17 +188,21 @@ func batchCouples(ub, b int) [][2]int {
 	return out
 }
 
-// threadOptions : l'actuel d'abord, puis deux au plus de {physiques/2, physiques,
-// logiques}.
-//
-// ponytail: cœurs physiques non lus (aucune lecture de topologie CPU) : physiques =
-// logiques, comme Loom sans psutil ; à lire si une machine hybride P+E le réclame.
-func threadOptions(cur, logical int) []int {
-	phys := logical
-	cands := []int{max(1, phys/2), phys, logical}
+// threadCandidates : {physiques/2, physiques, logiques}, triés, sans doublon ;
+// physiques inconnus (0) : les logiques (CAL-32, CAL-35).
+func threadCandidates(logical, physical int) []int {
+	if physical <= 0 {
+		physical = logical
+	}
+	cands := []int{max(1, physical/2), physical, logical}
 	slices.Sort(cands)
+	return slices.Compact(cands)
+}
+
+// threadOptions : l'actuel d'abord, puis deux au plus des candidats.
+func threadOptions(cur, logical, physical int) []int {
 	out := []int{cur}
-	for _, c := range slices.Compact(cands) {
+	for _, c := range threadCandidates(logical, physical) {
 		if c != cur && len(out) < 3 {
 			out = append(out, c)
 		}
@@ -216,22 +220,31 @@ func usefulContext(model, server, limit int) int {
 	return max(floorCtx, ctx)
 }
 
+// kvBPE : octets par élément du cache KV de l'exécutant, q8_0 sous profil GPU, f16 sinon.
+func kvBPE(hw runtime.Hardware) float64 {
+	if hw.GPU {
+		return 34.0 / 32
+	}
+	return 2
+}
+
+// checkpointsPerSlot : `ctx_checkpoints` du modèle, 32 s'il n'est pas fixé (CAL-31).
+func checkpointsPerSlot(m config.Local) int {
+	if m.CtxCheckpoints != nil {
+		return max(0, *m.CtxCheckpoints)
+	}
+	return 32
+}
+
 // finalDepth : profondeur de la finale, moitié du contexte, bornée à [256, 16384].
 func finalDepth(ctx int) int { return max(256, min(16384, ctx/2)) }
 
-// kvMB : cache KV au contexte utile, au type de l'exécutant (q8_0 sous profil GPU, f16
-// sinon), couches à fenêtre bornées à la fenêtre ; dimensions inconnues : forfait de
-// 150 000 octets par token (CAL-27).
-//
-// ponytail: ni état récurrent ni checkpoints (CAL-34 les compte côté device et hôte) ;
-// à ajouter quand un hybride récurrent voit un candidat refusé par le serveur.
-func kvMB(s gguf.Summary, ctx, slots int, gpu bool) int {
+// kvMB : cache KV au contexte ctx par slot, à bpe octets par élément, couches à fenêtre
+// bornées à la fenêtre ; dimensions inconnues : forfait de 150 000 octets par token
+// (CAL-27). Sert la faisabilité par proportion, sans catalogue.
+func kvMB(s gguf.Summary, ctx, slots int, bpe float64) int {
 	if s.KVPerToken == 0 && s.KVSWAPerToken == 0 {
 		return int(150000 * float64(ctx) * float64(slots) / (1 << 20))
-	}
-	bpe := 2.0
-	if gpu {
-		bpe = 34.0 / 32
 	}
 	w := s.SWAWindow
 	if w == 0 {
@@ -258,12 +271,50 @@ func skippedText(s []Skip) string {
 type planIn struct {
 	MoE              bool
 	Layers           int
-	SizeMB, KVMB     int
+	SizeMB, KVMB     int     // KVMB : contexte côté device (KV et état récurrent vivant)
+	HostExtraMB      int     // checkpoints d'état récurrent, gardés en RAM
 	ExpertShare      float64 // part des experts dans les poids (catalogue), 0 = inconnue
+	Lay              *layout // ventilation couche par couche ; nil = proportion du fichier
 	GPU, UMA         bool
 	DeviceMB, HostMB int // budgets (CAL-30)
 	MmprojMB         int // chargé en RAM (--no-mmproj-offload)
 	Current          *Placement
+}
+
+// planInput : faisabilité au contexte ctx par slot : KV à bpe octets par élément et état
+// récurrent vivant côté device, `checkpoints` instantanés de cet état par slot côté hôte,
+// projecteur en RAM (CAL-34). f nil : en-tête illisible, proportion seule.
+func (o Options) planInput(f *gguf.File, m config.Local, ctx, slots int, bpe float64, checkpoints int, cur *Placement) planIn {
+	var meta gguf.Meta
+	var sum gguf.Summary
+	nRec := 0
+	if f != nil {
+		meta, sum = f.Meta(), f.Summary()
+		if w := f.Weights(); w != nil {
+			nRec = len(w.RecurrentLayers)
+		} else if iv := meta.FullAttentionInterval; iv > 0 {
+			nRec = meta.Layers - meta.Layers/iv
+		}
+	}
+	layers := cmp.Or(meta.Layers, m.NLayers)
+	rec := float64(recurrentStateBytes(meta, nRec))
+	gpu := o.HW.GPU && o.HW.TotalMB > 0
+	host := math.MaxInt32 // RAM inconnue : côté hôte non vérifié
+	if o.RAMTotalMB > 0 {
+		host = max(0, o.RAMTotalMB-osRAMMB)
+	}
+	mmproj := 0
+	if m.Mmproj != "" {
+		mmproj = fileMB(weightsPath(m.Dir, m.Mmproj))
+	}
+	in := planIn{MoE: meta.ExpertCount > 0, Layers: layers, SizeMB: weightsMB(o),
+		KVMB: kvMB(sum, ctx, slots, bpe) + int(rec*float64(slots)/(1<<20)), HostExtraMB: int(rec * float64(checkpoints*slots) / (1 << 20)),
+		ExpertShare: sum.FExp, Lay: newLayout(f, ctx, slots, bpe), GPU: gpu, UMA: gpu && !o.HW.Discrete,
+		DeviceMB: Budget(TopoGPU, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, gpu && !o.HW.Discrete), HostMB: host, MmprojMB: mmproj, Current: cur}
+	if in.Lay != nil {
+		in.KVMB = in.Lay.ctxMB()
+	}
+	return in
 }
 
 type plan struct {
@@ -271,14 +322,15 @@ type plan struct {
 	Skipped []Skip      `json:"non_explores"`
 }
 
-// fits : le placement contre les deux plafonds, device (poids offloadés + KV de leurs
-// couches) et hôte (poids CPU + KV des couches CPU + projecteur) ; mémoire unifiée : la
-// somme bornée par la RAM.
-//
-// ponytail: proportion de la taille du fichier (la part des experts vient du catalogue),
-// pas la recherche couche par couche du catalogue des tenseurs de CAL-34 ; à faire si
-// un partiel estimé déborde en réel.
+// fits : le placement contre les deux plafonds, device (poids offloadés + KV et état
+// vivant de leurs couches) et hôte (poids CPU + contexte des couches CPU + checkpoints +
+// projecteur) ; mémoire unifiée : la somme bornée par la RAM. Catalogue des tenseurs
+// s'il existe (couche par couche), sinon proportion de la taille du fichier, marquée `~`.
 func (in planIn) fits(p Placement) (bool, string) {
+	if in.Lay != nil {
+		d, h := in.Lay.split(p)
+		return in.judge(p, int(d/(1<<20)), int(h/(1<<20))+in.HostExtraMB+in.MmprojMB, "catalogue : ")
+	}
 	size, kv, layers := float64(in.SizeMB), float64(in.KVMB), float64(max(1, in.Layers))
 	frac := 1.0 // part des couches, donc du KV, sur le device
 	switch p.Label {
@@ -301,15 +353,19 @@ func (in planIn) fits(p Placement) (bool, string) {
 		hostW = size * share * float64(p.NCPUMoE) / layers
 		devW = size - hostW
 	}
-	dev, host := int(devW+kv*frac), int(hostW+kv*(1-frac))+in.MmprojMB
+	return in.judge(p, int(devW+kv*frac), int(hostW+kv*(1-frac))+in.HostExtraMB+in.MmprojMB, "~")
+}
+
+// judge : device et hôte contre leurs plafonds, avec la trace chiffrée.
+func (in planIn) judge(p Placement, dev, host int, mark string) (bool, string) {
 	if p.Label == "cpu" {
-		return host <= in.HostMB, fmt.Sprintf("~%d Mo hôte (poids + KV) pour %d Mo de RAM", host, in.HostMB)
+		return host <= in.HostMB, fmt.Sprintf("%s%d Mo hôte (poids + KV) pour %d Mo de RAM", mark, host, in.HostMB)
 	}
 	ok := dev <= in.DeviceMB && host <= in.HostMB
 	if in.UMA {
 		ok = dev <= in.DeviceMB && dev+host <= in.HostMB
 	}
-	return ok, fmt.Sprintf("~%d Mo device (poids + KV) pour %d Mo, ~%d Mo hôte pour %d Mo de RAM", dev, in.DeviceMB, host, in.HostMB)
+	return ok, fmt.Sprintf("%s%d Mo device (poids + KV) pour %d Mo, %d Mo hôte pour %d Mo de RAM", mark, dev, in.DeviceMB, host, in.HostMB)
 }
 
 // planPlacements : candidats faisables au contexte utile, configuration actuelle en base
@@ -876,17 +932,18 @@ func compare(in compareIn) PlacementResult {
 	if len(thNotes) > 0 {
 		notes += " ; threads réglés avant la finale : " + strings.Join(thNotes, ", ")
 	}
-	cfgs := configs(finalists)
-	var mes map[string]Agg
+	// La finale garde son propre budget : ses tours de base sont toujours mesurés au
+	// contexte utile, même budget épuisé (seuls l'affinage et les threads s'y arrêtent) ;
+	// rien n'est élu sur une présélection prise à un autre contexte.
 	if !time.Now().Before(c.deadline) {
-		notes += fmt.Sprintf(" ; budget temps (%g s) épuisé : finalistes non remesurés au contexte utile", in.Budget.Seconds())
-	} else {
-		mes, _ = c.rounds(cfgs, Placement.Key, ctxF, depthF, placementReps)
+		notes += fmt.Sprintf(" ; budget temps (%g s) épuisé : finale sans affinage", in.Budget.Seconds())
 	}
+	cfgs := configs(finalists)
+	mes, _ := c.rounds(cfgs, Placement.Key, ctxF, depthF, placementReps)
 	if nValid(mes) == 0 {
-		mes, cfgs = phase1, presel
-		notes += " ; décision sur la présélection (aucun finaliste remesuré)"
-		r.CtxFinal, r.DepthFinal = probeCtx, probeDepth
+		r.Measures = mes
+		r.Mechanism = fmt.Sprintf("aucun finaliste mesuré au contexte utile %d : rien d'élu sur la présélection à %d%s%s", ctxF, probeCtx, notes, skipped)
+		return r
 	}
 	return decide(mes, cfgs, "", notes)
 }
@@ -895,10 +952,10 @@ func compare(in compareIn) PlacementResult {
 // (CAL-35, CAL-36) avec les flags exacts de l'exécutant ; erreur : aucun candidat ne
 // tient alors que l'estimation est complète (arrêt explicite).
 func comparePlacements(o Options, m config.Local, incertain bool, payload map[string]any, say func(string)) (PlacementResult, error) {
+	f, _ := gguf.Open(weightsPath(m.Dir, m.Filename))
 	var meta gguf.Meta
-	var sum gguf.Summary
-	if f, err := gguf.Open(weightsPath(m.Dir, m.Filename)); err == nil {
-		meta, sum = f.Meta(), f.Summary()
+	if f != nil {
+		meta = f.Meta()
 	}
 	layers := cmp.Or(meta.Layers, m.NLayers)
 	slots := max(1, o.Server.NParallel)
@@ -906,28 +963,20 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 		slots = max(slots, 2)
 	}
 	useful := usefulContext(m.Context, o.Server.Context, meta.ContextLength)
-	gpu := o.HW.GPU && o.HW.TotalMB > 0
-	kv := kvMB(sum, useful, slots, o.HW.GPU)
-	host := math.MaxInt32 // RAM inconnue : côté hôte non vérifié
-	if o.RAMTotalMB > 0 {
-		host = max(0, o.RAMTotalMB-osRAMMB)
-	}
-	mmproj := 0
-	if m.Mmproj != "" {
-		mmproj = fileMB(weightsPath(m.Dir, m.Mmproj))
-	}
 	cur, threads := executant(o, m, layers)
-	in := planIn{MoE: meta.ExpertCount > 0, Layers: layers, SizeMB: weightsMB(o), KVMB: kv, ExpertShare: sum.FExp, GPU: gpu,
-		UMA: gpu && !o.HW.Discrete, DeviceMB: Budget(TopoGPU, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, gpu && !o.HW.Discrete),
-		HostMB: host, MmprojMB: mmproj, Current: &cur}
+	in := o.planInput(f, m, useful, slots, kvBPE(o.HW), checkpointsPerSlot(m), &cur)
 	pl := planPlacements(in)
-	payload["contexte_utile"], payload["kv_estime_mb"], payload["placement_avant"], payload["plan"] = useful, kv, cur.Key(), pl
+	payload["contexte_utile"], payload["kv_estime_mb"], payload["placement_avant"], payload["plan"] = useful, in.KVMB, cur.Key(), pl
 	if len(pl.Cands) == 0 {
-		why := fmt.Sprintf("le contexte utile %d (%d slot(s)) ne tient avec aucun placement (KV estimé %d Mo)%s", useful, slots, kv, skippedText(pl.Skipped))
+		why := fmt.Sprintf("le contexte utile %d (%d slot(s)) ne tient avec aucun placement (KV et état vivant estimés %d Mo, checkpoints %d Mo)%s",
+			useful, slots, in.KVMB, in.HostExtraMB, skippedText(pl.Skipped))
 		if !incertain {
 			var levers []string
 			if useful > floorCtx {
 				levers = append(levers, "un context plus bas")
+			}
+			if in.HostExtraMB > 0 {
+				levers = append(levers, "un ctx_checkpoints plus bas")
 			}
 			if slots > 1 {
 				levers = append(levers, "moins de slots")
@@ -943,12 +992,30 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 	}
 	var th []int
 	if o.HW.Threads > 0 {
-		th = threadOptions(threads, o.HW.Threads)
+		th = threadOptions(threads, o.HW.Threads, physicalCores())
 	}
 	r := compare(compareIn{Cands: pl.Cands, Skipped: pl.Skipped, Useful: useful,
 		Couples: batchCouples(cmp.Or(m.UBatch, o.Server.UBatch), cmp.Or(m.Batch, o.Server.Batch)), Threads: th,
 		Constraint: Constraint{o.Server.PrefillNewTokens, o.Server.PrefillMaxS, o.Server.PrefillFloorRatio}, Budget: o.TimeBudget, Say: say,
 		Measure: func(p Placement, ctx, depth int) (Point, error) { return o.sonde(p.model(m)).Run(ctx, depth) }})
 	r.Before = cur.Key()
+	if r.Elected == nil && incertain {
+		payload["repli_calibration"] = map[string]any{"raison": "métadonnées incomplètes : rien n'est conclu"}
+	}
+	if r.Elected == nil && !incertain {
+		// Repli sur les flags actuels : jugé au plus grand barreau de pente, chargement nu
+		// (sans checkpoint), projecteur en RAM ; condamné, rien n'est lancé (CAL-37).
+		ctx := slices.Max(SlopeCtx)
+		ok, why := o.planInput(f, m, ctx, slots, kvBPE(o.HW), 0, nil).fits(cur)
+		payload["repli_calibration"] = map[string]any{"tient": ok, "ctx": ctx, "slots": slots, "raison": why}
+		if !ok {
+			s := ""
+			if slots > 1 {
+				s = "s"
+			}
+			return r, fmt.Errorf("[échec] aucun placement validé (%s) et le repli sur la configuration actuelle ne tient pas aux chargements de pente de la calibration (%d x %d slot%s) d'après l'estimation : %s",
+				r.Mechanism, ctx, slots, s, why)
+		}
+	}
 	return r, nil
 }

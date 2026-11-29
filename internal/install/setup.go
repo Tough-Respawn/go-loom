@@ -518,7 +518,8 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 	if hw.Discrete {
 		vram = hw.TotalMB
 	}
-	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU}
+	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU,
+		Evaluations: filepath.Join(s.Root, "var", "model-evaluations"), Env: EnvironmentKey(cfg.Server.Bin), MaxTokens: cfg.MaxTokens}
 	a := Analyze(ctx, s.HF, repo, files, sup)
 	qs := Recommend(repo, files, a, sup, m)
 	if len(qs) == 0 {
@@ -637,8 +638,13 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	if bin == "" {
 		bin = cfg.Server.Bin
 	}
+	// llama-bench du binaire du modèle : absent, la calibration continue sans lui (CAL-32).
+	lb := calib.FindLlamaBench(bin)
+	if lb == "" {
+		s.say("  [attention] llama-bench introuvable à côté de %s : threads et offload de départ non mesurés.", bin)
+	}
 	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: runtime.ForCalibration(hw, bin), LoadMode: runtime.LoadMode(bin),
-		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }}
+		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }, LlamaBench: lb}
 	out := calib.Run(o)
 	if out.Err != "" {
 		s.add("calibration", "echec", firstLine(out.Err))

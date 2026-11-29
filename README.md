@@ -76,6 +76,19 @@ le 2026-11-29 par `/rebench` sur Ministral 3B Q4_K_M (RTX 2060 6 Go, `n_gpu_laye
 imposé) : tout-GPU élu (36,1 contre 12,1 t/s au contexte 16384), ub 2048/b 4096 départagé
 au prefill, 9 min 37 s, puis appliqué. Pas vérifié en réel : un MoE, une machine sans GPU.
 
+Vague 6, fin de la calibration : `go-loom setup` mesure d'abord threads et offload avec
+`llama-bench` (CAL-32, sauté s'il manque) ; la faisabilité des placements se ventile couche
+par couche depuis le catalogue des tenseurs, état récurrent et checkpoints compris
+(CAL-34) ; un repli qui ne tiendrait pas aux chargements de pente arrête tout (CAL-37) ;
+le réglage final est validé avant toute écriture et « déjà au top » est dit quand toutes
+les preuves sont là (CAL-41, CAL-50) ; une évaluation publiée dans
+`var/model-evaluations/` prime sur l'estimation du quant (CAL-20) ; les cœurs physiques
+sont lus (Windows, Linux). Les commentaires humains d'un `model.toml` survivent à
+l'application. Vérifié en réel le 2026-11-29 sur Ministral 3B Q4_K_M (RTX 2060 6 Go) :
+installeur avec `llama-bench` en 4 min 47 s (llama-bench 24 s, `-t 3 -ngl 99` élus), puis
+`/rebench` du `model.toml` appliqué en 4 min 03 s. Pas observé en réel : « déjà au top »
+(le second passage a encore changé le contexte), un MoE, une machine sans GPU.
+
 Console de configuration (WEB-56), vérifiée le 2026-11-29 sur le binaire (curl et
 navigateur, sans modèle) : `GET /config`, `POST /config/set` et `/config/reset` écrivent
 `config/local.toml` en gardant ses commentaires, et les réglages listés par

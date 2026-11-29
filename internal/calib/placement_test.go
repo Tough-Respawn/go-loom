@@ -138,11 +138,26 @@ func TestComparePlacements(t *testing.T) { // CAL-35
 		t.Fatalf("candidat cassé : %+v", r)
 	}
 
-	// Budget temps épuisé (0 : toujours dépassé) : décision sur la présélection, et c'est dit.
+	// Budget temps épuisé (0 : toujours dépassé) : les threads ne sont pas réglés, mais la
+	// finale est toujours mesurée au contexte utile ; jamais d'élu sur la seule présélection.
 	b = &bench{tg: map[string][]float64{"gpu_partiel_ngl20": {20}, "gpu_total": {30}}}
-	r = compare(compareIn{Cands: []Placement{base, total}, Useful: 32768, Couples: couples, Budget: 0, Measure: b.measure})
-	if len(b.calls) != 4 || r.Elected == nil || r.Elected.Label != "gpu_total" || !strings.Contains(r.Mechanism, "budget temps") || !strings.Contains(r.Mechanism, "présélection") {
+	r = compare(compareIn{Cands: []Placement{base, total}, Useful: 32768, Couples: couples, Threads: []int{6, 12}, Budget: 0, Measure: b.measure})
+	if r.Elected == nil || r.Elected.Label != "gpu_total" || r.CtxFinal != 32768 || !strings.Contains(strings.Join(b.calls, "\n"), "gpu_total@ub512@b2048 32768/16384") ||
+		!strings.Contains(r.Threads["gpu_partiel_ngl20"].Skipped, "budget temps") || strings.Contains(r.Mechanism, "décision sur la présélection") {
 		t.Fatalf("budget : %v %+v", b.calls, r)
+	}
+	// Finale toute en échec au contexte utile : aucun élu (repli de CAL-37), même si la
+	// présélection à 8192 avait mesuré.
+	b = &bench{tg: map[string][]float64{"gpu_partiel_ngl20": {20}, "gpu_total": {30}}, fail: map[string]bool{}}
+	measure := func(p Placement, ctx, depth int) (Point, error) {
+		if ctx != probeCtx {
+			return Point{}, errors.New("health timeout")
+		}
+		return b.measure(p, ctx, depth)
+	}
+	r = compare(compareIn{Cands: []Placement{base, total}, Useful: 32768, Couples: couples, Budget: time.Hour, Measure: measure})
+	if r.Elected != nil || !strings.Contains(r.Mechanism, "contexte utile") {
+		t.Fatalf("finale en échec : %+v", r)
 	}
 }
 
@@ -247,7 +262,7 @@ func TestRunElectsAndAppliesPlacement(t *testing.T) { // CAL-35, CAL-36, CAL-44,
 	dir := filepath.Join(root, "models", "local", "text", "m")
 	os.MkdirAll(dir, 0o755)
 	tinyGGUF(t, filepath.Join(dir, "m.gguf"), 26)
-	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("filename = \"m.gguf\"\nn_layers = 26\nsize_mb = 1\ncontext = 16384\nn_gpu_layers = 20\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("filename = \"m.gguf\"\nn_layers = 26\nsize_mb = 1\ncontext = 16384\n# placement à revoir\nn_gpu_layers = 20  # ne pas toucher\n"), 0o644)
 	ngl := 20
 	m := config.Local{ID: "m", Dir: dir, Filename: "m.gguf", NLayers: 26, SizeMB: 1, Context: 16384, NGPULayers: &ngl}
 	var seen []config.Local
@@ -276,7 +291,7 @@ func TestRunElectsAndAppliesPlacement(t *testing.T) { // CAL-35, CAL-36, CAL-44,
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "model.toml"))
 	s := string(b)
-	if !strings.Contains(s, "n_gpu_layers = 999") || !strings.Contains(s, "ubatch = 2048") || !strings.Contains(s, "batch = 4096") ||
+	if !strings.Contains(s, "n_gpu_layers = 999  # ne pas toucher") || !strings.Contains(s, "# placement à revoir\n") || !strings.Contains(s, "ubatch = 2048") || !strings.Contains(s, "batch = 4096") ||
 		strings.Count(s, "# placement élu par la sonde") != 1 || strings.Count(s, "# ubatch/batch élus") != 1 || strings.Contains(s, "cpu_moe") {
 		t.Fatalf("model.toml :\n%s", s)
 	}
