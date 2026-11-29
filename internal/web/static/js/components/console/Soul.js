@@ -2,6 +2,7 @@
 // (UI-76 à UI-78).
 import { html, useEffect, useRef, useState } from '../../../vendor/preact-htm.js';
 import { call, errorOf } from '../../lib/api.js';
+import { Icon } from '../../lib/icons.js';
 import { refreshSessions } from '../../state/sessions.js';
 import { Gate, useLoad } from './common.js';
 
@@ -31,12 +32,13 @@ function Passphrase({ value, setValue, confirm, setConfirm, onVerdict, withConfi
     setValue(r.data.passphrase);
     setConfirm(r.data.passphrase);
     setShown(false);
-    setVerdict({ text: 'phrase générée, clique « voir » pour la lire et la mémoriser', ok: false });
+    setVerdict({ text: 'phrase générée, clique l\'œil pour la lire et la mémoriser', ok: false });
   };
   const type = shown ? 'text' : 'password';
+  const eye = shown ? 'Masquer la phrase de passe' : 'Afficher la phrase de passe';
   return html`<label class="field"><span>Phrase de passe</span><span class="pass">
       <input type=${type} value=${value} autocomplete="off" onInput=${(e) => setValue(e.target.value)} />
-      <button type="button" class="btn-mini" aria-pressed=${shown} title=${shown ? 'Masquer' : 'Afficher'} onClick=${() => setShown(!shown)}>${shown ? 'masquer' : 'voir'}</button>
+      <button type="button" class="icon-btn" aria-pressed=${shown} aria-label=${eye} title=${eye} onClick=${() => setShown(!shown)}><${Icon} name=${shown ? 'eyeOff' : 'eye'} /></button>
       ${withConfirm ? html`<button type="button" class="btn-mini" onClick=${generate}>générer</button>` : null}</span></label>
     ${withConfirm ? html`<label class="field"><span>Confirmation</span><input type=${type} value=${confirm} autocomplete="off" onInput=${(e) => setConfirm(e.target.value)} /></label>
       <p class=${'small ' + (verdict.ok ? 'good' : 'error-text')}>${verdict.text}</p>` : null}`;

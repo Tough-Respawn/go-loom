@@ -54,6 +54,54 @@ func send(t *testing.T, ctx context.Context, msg string) {
 	}
 }
 
+// waitJS attend qu'une expression JS rende true (10 s).
+func waitJS(t *testing.T, ctx context.Context, js, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](js))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("jamais vrai : %s", what)
+}
+
+// clickText clique le premier bouton dont le texte vaut text, dès qu'il existe.
+func clickText(t *testing.T, ctx context.Context, text string) {
+	t.Helper()
+	waitJS(t, ctx, fmt.Sprintf(`(() => { const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === %q);
+		if (!b) return false; b.click(); return true; })()`, text), "bouton "+text)
+}
+
+// UI-77 : « générer » remplit les deux champs sans les révéler ; l'œil, une icône sans
+// texte, bascule masqué et visible.
+func TestSoulPassphraseEye(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer fake.Close()
+	ctx, _ := openUI(t, fake)
+	clickText(t, ctx, "gérer")
+	clickText(t, ctx, "Sessions")
+	waitJS(t, ctx, `!!document.querySelector('.pass')`, "champ de phrase de passe")
+	// Le message de « générer » cède au verdict 250 ms plus tard : on note tous les textes.
+	waitJS(t, ctx, `(() => { window.__seen = []; new MutationObserver(() => document.querySelectorAll('p.small')
+		.forEach((p) => window.__seen.push(p.textContent))).observe(document.body, { subtree: true, childList: true, characterData: true });
+		return true; })()`, "observateur")
+	clickText(t, ctx, "générer")
+	waitJS(t, ctx, `window.__seen.includes("phrase générée, clique l'œil pour la lire et la mémoriser")`, "message après générer")
+	eye := `document.querySelector('.pass button[aria-pressed]')`
+	waitJS(t, ctx, `(() => { const e = `+eye+`; return !!e.querySelector('svg') && e.textContent.trim() === ''
+		&& e.getAttribute('aria-label') === 'Afficher la phrase de passe'
+		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'password').length === 2; })()`, "œil fermé, champs masqués")
+	waitJS(t, ctx, eye+`.click() || true`, "clic sur l'œil")
+	waitJS(t, ctx, `(() => { const e = `+eye+`; return e.getAttribute('aria-label') === 'Masquer la phrase de passe'
+		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'text').length === 2; })()`, "champs révélés")
+}
+
 // TestComposerEnterSendsFreshText : Entrée juste après la frappe (même image, avant le
 // rendu différé par requestAnimationFrame) envoie le texte saisi, pas le brouillon du
 // rendu précédent (UI-12).
