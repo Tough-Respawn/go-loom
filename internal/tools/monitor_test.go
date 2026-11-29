@@ -129,7 +129,9 @@ func TestMonitorListStopAndErrors(t *testing.T) {
 	if got := r.Run("monitor", map[string]any{"action": "stop", "monitor_id": id}); got != "monitor "+id+" arrêté (process et descendance tués)" {
 		t.Fatalf("stop : %q", got)
 	}
-	time.Sleep(500 * time.Millisecond)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && r.Run("monitor", map[string]any{"action": "list"}) != "[]"; {
+		time.Sleep(50 * time.Millisecond)
+	}
 	if evs := h.Drain("s1"); len(evs) != 0 {
 		t.Fatalf("un arrêt demandé n'est pas une erreur : %+v", evs)
 	}
@@ -157,7 +159,15 @@ func TestMonitorStopSessionDropsPendingAndCapsQueue(t *testing.T) {
 	h, r, ws := monitorRegistry(t)
 	h.MaxPending = 2
 	startMonitor(t, r, map[string]any{"command": "echo 1; sleep 0.4; echo 2; sleep 0.4; echo 3; sleep 30"})
-	time.Sleep(1500 * time.Millisecond)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		h.mu.Lock()
+		q := h.events["s1"]
+		third := len(q) > 0 && q[len(q)-1].Text == "3"
+		h.mu.Unlock()
+		if third {
+			break
+		}
+	}
 	evs := h.Drain("s1")
 	if len(evs) != 2 || evs[0].Text != "2" || evs[1].Text != "3" {
 		t.Fatalf("file bornée : %+v", evs)

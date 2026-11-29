@@ -50,6 +50,7 @@ type monitorProc struct {
 	cmd                                               *exec.Cmd
 	started                                           time.Time
 	stopped, running                                  atomic.Bool
+	done                                              chan struct{} // fermé quand le lecteur a récolté le processus
 }
 
 // NewMonitorHub crée le registre des monitors avec les valeurs de Loom.
@@ -109,16 +110,15 @@ func (h *MonitorHub) start(session, command, description, workspace string, time
 	argv := DetectShell().Argv(command)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env, cmd.Stderr = workspace, childEnv(offline), stderr
-	newProcessGroup(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err == nil {
-		err = cmd.Start()
+		err = startTree(cmd)
 	}
 	if err != nil {
 		return nil, Errorf("impossible de lancer le monitor : %v", err)
 	}
 	m := &monitorProc{id: id, session: session, command: command, description: description, log: log, workspace: workspace,
-		timeout: timeout, persistent: persistent, cmd: cmd, started: time.Now()}
+		timeout: timeout, persistent: persistent, cmd: cmd, started: time.Now(), done: make(chan struct{})}
 	m.running.Store(true)
 	h.mu.Lock()
 	if h.monitors[session] == nil {
@@ -212,7 +212,7 @@ loop:
 		}
 	}()
 	done := make(chan struct{})
-	go func() { m.cmd.Wait(); close(done) }()
+	go func() { waitTree(m.cmd); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -230,6 +230,7 @@ loop:
 	h.mu.Lock()
 	delete(h.monitors[m.session], m.id)
 	h.mu.Unlock()
+	close(m.done)
 }
 
 func (h *MonitorHub) stop(session, id string) bool {
@@ -246,22 +247,28 @@ func (h *MonitorHub) stop(session, id string) bool {
 	return true
 }
 
-// StopSession tue les monitors d'une session et jette ses événements en attente
-// (réinitialisation, suppression) ; rend le nombre de monitors arrêtés.
+// StopSession tue les monitors d'une session, attend leur fin (5 s max chacun) et jette
+// ses événements en attente (réinitialisation, suppression) ; rend le nombre arrêté.
 func (h *MonitorHub) StopSession(session string) int {
 	h.mu.Lock()
-	var ids []string
-	for id := range h.monitors[session] {
-		ids = append(ids, id)
+	var mons []*monitorProc
+	for _, m := range h.monitors[session] {
+		mons = append(mons, m)
 	}
 	h.mu.Unlock()
-	for _, id := range ids {
-		h.stop(session, id)
+	for _, m := range mons {
+		h.stop(session, m.id)
+	}
+	for _, m := range mons {
+		select {
+		case <-m.done:
+		case <-time.After(5 * time.Second):
+		}
 	}
 	h.mu.Lock()
 	delete(h.events, session)
 	h.mu.Unlock()
-	return len(ids)
+	return len(mons)
 }
 
 // StopAll tue tous les monitors (arrêt de go-loom).

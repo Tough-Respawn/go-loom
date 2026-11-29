@@ -233,14 +233,13 @@ func serveAndCheck(workspace string, srv *Servers, o BrowserOptions, args map[st
 	argv := DetectShell().Argv(command)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = workdir, childEnv(o.Offline), logf, logf
-	newProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := startTree(cmd); err != nil {
 		logf.Close()
 		os.Remove(logf.Name())
 		return "", Errorf("impossible de lancer le serveur : %v", err)
 	}
 	l := &liveServer{url: u, log: logf.Name(), cmd: cmd, logf: logf, started: time.Now(), done: make(chan struct{})}
-	go func() { cmd.Wait(); close(l.done) }()
+	go func() { waitTree(cmd); close(l.done) }()
 	handedOff := false
 	defer func() {
 		if !handedOff {
