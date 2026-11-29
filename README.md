@@ -20,7 +20,9 @@ llama-server, et dans un navigateur) :
 - les outils `list_dir` et `read_file` (texte, encodages Windows, lecture par fenêtre) ;
 - le flux SSE de `POST /chat` et une page minimale qui l'affiche.
 
-Pas encore là : le serveur llama.cpp géré par go-loom, la persistance des sessions, les
+Pas encore là : le démarrage du serveur llama.cpp depuis le chat (le gestionnaire
+`internal/runtime` lance, bascule et arrête llama-server, mais l'interface ne l'appelle pas
+encore), la persistance des sessions, les
 autres outils, la composition complète du prompt système, le rendu markdown, et le reste
 de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
@@ -43,11 +45,24 @@ api_key_env = "MA_CLE"                 # facultatif : variable qui porte la clé
 strong = false                         # petit modèle : prompt complet de Loom
 ```
 
+Un modèle local se déclare dans `models/local/text/<id>/model.toml` (schéma complet :
+[MOD-03](docs/spec/03-modeles.md)) ; il est servi par `llama-server` sur
+`127.0.0.1:<[server] port>`, que go-loom lance et arrête lui-même (voir « Pas encore là ») :
+
+```toml
+repo = "org/modele-GGUF"
+filename = "modele-Q4_K_M.gguf"        # relatif au dossier du modèle, ou chemin absolu
+n_layers = 26
+size_mb = 2048
+```
+
 Réglages facultatifs dans `config/local.toml`, par exemple :
 
 ```toml
 [chat]
 web_port = 8123
+[server]
+bin = "C:/chemin/llama-server.exe"     # si llama-server n'est pas sur le PATH
 [tools]
 workspace_dir = "C:/chemin/du/projet"
 ```
@@ -56,7 +71,9 @@ Puis lance `go-loom.exe` et ouvre l'adresse affichée (`http://127.0.0.1:8000/` 
 défaut).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
-serveur modèle).
+serveur modèle). Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA`
+(binaire), `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par
+défaut), puis `go test -run TestRealLlamaServer -v ./internal/runtime/`.
 
 ## Cap
 

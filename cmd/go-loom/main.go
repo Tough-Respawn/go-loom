@@ -7,13 +7,16 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
+	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 	"github.com/Tough-Respawn/go-loom/internal/web"
 )
@@ -34,19 +37,43 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("[loom] config illisible : %w", err)
 	}
-	// ponytail: modèles distants seulement ; le serveur llama.cpp local géré et
-	// l'installation guidée (WEB-01, MOD-09) viennent dans une tranche suivante.
-	if len(cfg.Remotes) == 0 {
-		return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant")
+	for _, line := range cfg.Ignored {
+		fmt.Fprintln(os.Stderr, line)
 	}
+	// ponytail: l'installation guidée d'une machine vierge (WEB-01, MOD-29) vient
+	// avec la vague installation.
+	if len(cfg.Locals) == 0 && len(cfg.Remotes) == 0 {
+		return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant : aucun modèle sous les racines %q (attendu : <racine>/local/text/<id>/model.toml ou <racine>/remote/<id>/model.toml)", cfg.ModelsRoots)
+	}
+
+	// Serveur llama.cpp local : rien n'est lancé avant le premier Ensure ; il meurt
+	// avec go-loom (Job Object, Pdeathsig) et à Ctrl+C (DEP-02).
+	mgr := runtime.New(root, cfg.Server, cfg.Locals)
+	defer mgr.Stop()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sig
+		mgr.Stop()
+		os.Exit(0)
+	}()
+
 	timeout := time.Duration(cfg.RequestTimeout) * time.Second
-	models := make([]web.Model, len(cfg.Remotes))
-	for i, r := range cfg.Remotes {
-		models[i] = web.Model{
+	var models []web.Model
+	for _, l := range cfg.Locals {
+		models = append(models, web.Model{
+			ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
+			// Le prefill local peut rester muet des minutes : lecture max(600, request_timeout) (MOD-32).
+			Client: &llm.Client{BaseURL: mgr.URL(), APIKey: "loom-local", MaxRetries: cfg.MaxRetries,
+				ConnectTimeout: timeout, ReadTimeout: max(600*time.Second, timeout)},
+		})
+	}
+	for _, r := range cfg.Remotes {
+		models = append(models, web.Model{
 			ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
 			Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
 				ConnectTimeout: timeout, ReadTimeout: timeout},
-		}
+		})
 	}
 
 	workspace := cfg.Workspace
@@ -84,6 +111,9 @@ func run() error {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
 	if err != nil {
 		return err
+	}
+	if w := cfg.ContextWarning(); w != "" {
+		fmt.Println(w)
 	}
 	fmt.Printf("[loom-chat] http://127.0.0.1:%d/  (modèle: http://127.0.0.1:%d/v1)\n", cfg.WebPort, cfg.ServerPort)
 	return http.Serve(ln, handler)
