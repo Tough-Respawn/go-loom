@@ -111,6 +111,34 @@ func TestChatRefusesSilentSwitchToRemote(t *testing.T) {
 	}
 }
 
+// WEB-49 : le test d'un distant ne réutilise la clé enregistrée que vers son propre
+// base_url ; un autre base_url avec le même id ne la reçoit jamais (fuite de clé).
+func TestRemoteTestKeepsKeyOnItsBaseURL(t *testing.T) {
+	auth := func() (*httptest.Server, *string) {
+		got := new(string)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			*got = r.Header.Get("Authorization")
+			w.Write([]byte(`{"choices":[]}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv, got
+	}
+	own, ownAuth := auth()
+	other, otherAuth := auth()
+	h, _ := adminServer(t, nil, nil)
+	if rec := postJSON(h, "/models/remote", `{"id": "t1", "base_url": "`+own.URL+`/", "model": "m", "api_key": "sk-abcd1234"}`); rec.Code != 200 {
+		t.Fatalf("création : %d %s", rec.Code, rec.Body)
+	}
+	postJSON(h, "/models/remote/test", `{"id": "t1", "base_url": "`+other.URL+`", "model": "m"}`)
+	if *otherAuth != "" {
+		t.Fatalf("clé envoyée à un autre base_url : %q", *otherAuth)
+	}
+	postJSON(h, "/models/remote/test", `{"id": "t1", "base_url": "`+own.URL+`", "model": "m"}`)
+	if *ownAuth != "Bearer sk-abcd1234" {
+		t.Fatalf("clé non reprise vers son base_url : %q", *ownAuth)
+	}
+}
+
 func del(h http.Handler, path string) *httptest.ResponseRecorder {
 	return serve(h, httptest.NewRequest(http.MethodDelete, path, nil))
 }

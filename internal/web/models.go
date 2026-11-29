@@ -420,8 +420,8 @@ func (s *server) remoteTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := req.APIKey
-	if key == "" {
-		if m, ok := s.remoteDef(req.ID); ok {
+	if key == "" { // clé enregistrée : vers son propre base_url seulement (fuite sinon)
+		if m, ok := s.remoteDef(req.ID); ok && cleanURL(m.BaseURL) == cleanURL(req.BaseURL) {
 			key = m.APIKey
 		}
 	}
