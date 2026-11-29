@@ -52,6 +52,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	setConsoleTitle() // WEB-01
 	if len(os.Args) > 1 && os.Args[1] == "searxng" { // MOD-45
 		os.Exit((&searxng.Manager{Root: root, Out: os.Stdout}).Main(os.Args[2:]))
 	}
