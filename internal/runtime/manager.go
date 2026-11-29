@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/hf"
 )
 
 // Textes des notices de démarrage, portés de loom/web/routes/chat.py:625-690.
@@ -40,6 +41,12 @@ const keepArchives = 40
 // changer de modèle local = l'arrêter puis le relancer (MOD-09, MOD-20). Un serveur
 // lancé hors go-loom n'est jamais arrêté.
 type Manager struct {
+	// Fetch télécharge un fichier de poids manquant dans le dossier du modèle (MOD-05,
+	// typiquement hf.Client.Ensure) ; nil = un fichier absent est une erreur.
+	Fetch func(ctx context.Context, repo, name, dir string) error
+	// Awake est tenu pendant ces téléchargements (MOD-47) ; nil = rien.
+	Awake *StayAwake
+
 	root string
 	sem  chan struct{} // sérialise décision, arrêt et lancement (pas l'attente)
 	http *http.Client
@@ -150,7 +157,7 @@ func (m *Manager) prepare(ctx context.Context, id string, notice func(string)) (
 		return nil, false, fmt.Errorf("modèle local inconnu : %s", id)
 	}
 	srv.StartTimeout, cold = 0, true
-	if err := missingFile(def); err != nil {
+	if err := m.ensureFiles(ctx, def, notice); err != nil {
 		return nil, false, err // avant tout arrêt : le modèle en cours reste servi
 	}
 	if cur.alive() {
@@ -274,17 +281,31 @@ func (m *Manager) launch(def config.Local, srv config.Server) (*proc, error) {
 	return p, nil
 }
 
-// missingFile vérifie le GGUF et le projecteur du modèle.
-//
-// ponytail: pas de téléchargement automatique (MOD-05) ; il vient avec l'installation.
-func missingFile(def config.Local) error {
-	files := []string{weights(def.Dir, def.Filename)}
+// ensureFiles vérifie chaque partie du GGUF et le projecteur, et télécharge ce qui
+// manque dans le dossier du modèle, garde-éveil tenu (MOD-05).
+func (m *Manager) ensureFiles(ctx context.Context, def config.Local, notice func(string)) error {
+	names := hf.Parts(def.Filename)
 	if def.Mmproj != "" {
-		files = append(files, weights(def.Dir, def.Mmproj))
+		names = append(names, def.Mmproj)
 	}
-	for _, f := range files {
-		if _, err := os.Stat(f); err != nil {
-			return fmt.Errorf("[loom] modèle %s : fichier absent : %s (à poser là, source : https://huggingface.co/%s)", def.ID, f, def.Repo)
+	for _, name := range names {
+		path := weights(def.Dir, name)
+		if _, err := os.Stat(path); err == nil {
+			continue
+		}
+		if m.Fetch == nil || filepath.IsAbs(name) {
+			return fmt.Errorf("[loom] modèle %s : fichier absent : %s (à poser là, source : https://huggingface.co/%s)", def.ID, path, def.Repo)
+		}
+		notice("téléchargement du modèle manquant : " + name + " (la réponse attendra la fin)")
+		if m.Awake != nil {
+			m.Awake.Acquire()
+		}
+		err := m.Fetch(ctx, def.Repo, name, def.Dir)
+		if m.Awake != nil {
+			m.Awake.Release()
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil

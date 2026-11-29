@@ -1,0 +1,216 @@
+package hf
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+// fakeHub sert l'API et les fichiers d'un faux Hugging Face.
+type fakeHub struct {
+	files    map[string][]byte // "org/repo/fichier" -> contenu
+	cutAfter atomic.Int64      // coupe le prochain téléchargement après n octets (0 = jamais)
+	served   atomic.Int64
+	mu       sync.Mutex
+	paths    []string
+}
+
+func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	h.paths = append(h.paths, r.URL.String())
+	h.mu.Unlock()
+	switch {
+	case r.URL.Path == "/api/models":
+		q := r.URL.Query()
+		if q.Get("filter") != "gguf" || q.Get("sort") != "downloads" || q.Get("limit") != "8" {
+			http.Error(w, "paramètres", 400)
+			return
+		}
+		fmt.Fprint(w, `[{"id":"x/Qwen-32B-GGUF","downloads":900,"likes":9},{"id":"x/Qwen-4B-GGUF","downloads":500,"likes":5},{"id":"x/sans-taille","downloads":1}]`)
+	case r.URL.Path == "/api/models/org/m" && r.URL.Query().Get("blobs") == "true":
+		fmt.Fprint(w, `{"siblings":[
+			{"rfilename":"m-Q8_0-00002-of-00002.gguf","size":8589934592,"lfs":{"sha256":"b"}},
+			{"rfilename":"m-Q8_0-00001-of-00002.gguf","size":10737418240,"lfs":{"sha256":"a"}},
+			{"rfilename":"imatrix.gguf","size":1048576,"lfs":{"sha256":"i"}},
+			{"rfilename":"mmproj-f16.gguf","size":838860800,"lfs":{"sha256":"p"}},
+			{"rfilename":"m-Q4_K_M.gguf","size":4724464025,"lfs":{"sha256":"q4"}},
+			{"rfilename":"README.md","size":10}]}`)
+	case strings.Contains(r.URL.Path, "/resolve/main/"):
+		repo, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/resolve/main/")
+		body, ok := h.files[repo+"/"+name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		start := 0
+		if rg := r.Header.Get("Range"); rg != "" {
+			start, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(body)-1, len(body)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)-start))
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		}
+		part := body[start:]
+		if cut := h.cutAfter.Swap(0); cut > 0 && int(cut) < len(part) {
+			w.Write(part[:cut])
+			h.served.Add(cut)
+			if hj, ok := w.(http.Hijacker); ok {
+				w.(http.Flusher).Flush()
+				c, _, _ := hj.Hijack()
+				c.Close()
+			}
+			return
+		}
+		w.Write(part)
+		h.served.Add(int64(len(part)))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func newHub(t *testing.T) (*fakeHub, *Client) {
+	h := &fakeHub{files: map[string][]byte{}}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return h, &Client{Base: srv.URL, HTTP: srv.Client()}
+}
+
+func TestParseRepo(t *testing.T) { // CAL-15
+	for in, want := range map[string]string{
+		"https://huggingface.co/org/repo/tree/main": "org/repo",
+		"hf.co/org/repo?x=1":                        "org/repo",
+		"www.huggingface.co/org/re.po":              "org/re.po",
+		"org/repo-GGUF":                             "org/repo-GGUF",
+		"qwen 4b":                                   "",
+	} {
+		if got, _ := ParseRepo(in); got != want {
+			t.Fatalf("%q : %q, attendu %q", in, got, want)
+		}
+	}
+}
+
+func TestSearchFilteredByBudget(t *testing.T) { // CAL-15
+	_, c := newHub(t)
+	hits, err := c.Search(context.Background(), "qwen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, hidden := FilterByBudget(hits, 6000)
+	if hidden != 1 || len(kept) != 2 || kept[0].ID != "x/Qwen-4B-GGUF" || kept[0].EstMB != 1800 || kept[1].EstMB != 0 {
+		t.Fatalf("filtrés : %+v, masqués %d", kept, hidden)
+	}
+	if est, ok := EstimateMinMB("org/Qwen3-Next-80B-A3B-GGUF"); !ok || est != 36000 {
+		t.Fatalf("MoE 80B-A3B : %d", est)
+	}
+}
+
+func TestFilesGroupsPartsAndMarksAux(t *testing.T) { // CAL-16
+	_, c := newHub(t)
+	files, err := c.Files(context.Background(), "org/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 4 {
+		t.Fatalf("fichiers : %+v", files)
+	}
+	imat, mm, q4, q8 := files[0], files[1], files[2], files[3] // tri par taille
+	if !imat.Aux || imat.MMProj || !mm.Aux || !mm.MMProj || q4.Aux || q4.SHA256 != "q4" {
+		t.Fatalf("auxiliaires : %+v %+v %+v", imat, mm, q4)
+	}
+	if q8.Filename != "m-Q8_0-00001-of-00002.gguf" || len(q8.Parts) != 2 || q8.SizeMB != 18432 || q8.SHA256 != "" {
+		t.Fatalf("Q8_0 en deux parties : %+v", q8)
+	}
+	if imat.SizeMB != 1 {
+		t.Fatalf("taille minimale 1 Mo : %+v", imat)
+	}
+}
+
+func TestDownloadResumesAfterCut(t *testing.T) { // CAL-22, CAL-23
+	h, c := newHub(t)
+	body := bytes.Repeat([]byte("0123456789"), 100_000) // 1 Mo
+	h.files["org/m/sub/m.gguf"] = body
+	dir := t.TempDir()
+	h.cutAfter.Store(int64(len(body) * 4 / 10))
+	if err := c.Fetch(context.Background(), "org/m", "sub/m.gguf", dir); err == nil {
+		t.Fatal("téléchargement coupé sans erreur")
+	}
+	part := filepath.Join(dir, ".cache", "huggingface", "download", "sub", "m.gguf.incomplete")
+	fi, err := os.Stat(part)
+	if err != nil || fi.Size() != int64(len(body)*4/10) {
+		t.Fatalf("fichier partiel : %v %v", fi, err)
+	}
+	if got := ProgressMB(dir); got != 0 {
+		t.Fatalf("progression : %d Mo", got)
+	}
+	before := h.served.Load()
+	if err := c.Fetch(context.Background(), "org/m", "sub/m.gguf", dir); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "sub", "m.gguf"))
+	if !bytes.Equal(got, body) {
+		t.Fatalf("contenu : %d octets", len(got))
+	}
+	if resumed := h.served.Load() - before; resumed != int64(len(body)*6/10) {
+		t.Fatalf("reprise : %d octets retransférés", resumed)
+	}
+	if _, err := os.Stat(part); !os.IsNotExist(err) {
+		t.Fatal("le fichier partiel reste")
+	}
+	// Présent : aucun accès réseau.
+	n := len(h.paths)
+	if err := c.Fetch(context.Background(), "org/m", "sub/m.gguf", dir); err != nil || len(h.paths) != n {
+		t.Fatalf("fichier présent : %v, %d requêtes", err, len(h.paths)-n)
+	}
+}
+
+func TestEnsureMessages(t *testing.T) { // MOD-05, CAL-23
+	h, c := newHub(t)
+	dir := t.TempDir()
+	err := c.Ensure(context.Background(), "org/mon-modele-GGUF", "x.gguf", dir)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "x.gguf")) || !strings.Contains(err.Error(), "gabarit") || len(h.paths) != 0 {
+		t.Fatalf("gabarit : %v, %d requêtes", err, len(h.paths))
+	}
+	err = c.Ensure(context.Background(), "org/absent", "x.gguf", dir)
+	msg := fmt.Sprint(err)
+	if !strings.Contains(msg, "Pose le fichier ici : "+filepath.Join(dir, "x.gguf")) || !strings.Contains(msg, "https://huggingface.co/org/absent") || !strings.Contains(msg, "cause : ") {
+		t.Fatalf("absent : %s", msg)
+	}
+}
+
+func TestParts(t *testing.T) {
+	if got := Parts("d/m-Q8_0-00001-of-00003.gguf"); strings.Join(got, ",") != "d/m-Q8_0-00001-of-00003.gguf,d/m-Q8_0-00002-of-00003.gguf,d/m-Q8_0-00003-of-00003.gguf" {
+		t.Fatalf("parties : %v", got)
+	}
+	if got := Parts("m.gguf"); len(got) != 1 || got[0] != "m.gguf" {
+		t.Fatalf("une partie : %v", got)
+	}
+}
+
+func TestProgressAndDownloads(t *testing.T) { // CAL-22, MOD-05
+	dir := t.TempDir()
+	cache := filepath.Join(dir, ".cache", "huggingface", "download")
+	os.MkdirAll(cache, 0o755)
+	os.WriteFile(filepath.Join(dir, "a-00001-of-00002.gguf"), make([]byte, 3<<20), 0o644)
+	os.WriteFile(filepath.Join(cache, "a-00002-of-00002.gguf.incomplete"), make([]byte, 2<<20), 0o644)
+	os.WriteFile(filepath.Join(cache, "mmproj.gguf.incomplete"), make([]byte, 1<<20), 0o644)
+	if got := ProgressMB(dir); got != 6 {
+		t.Fatalf("somme : %d Mo", got)
+	}
+	d, ok := InProgress(dir, "a-00002-of-00002.gguf", 10)
+	if !ok || d.DoneMB != 2 || d.TotalMB != 10 || d.Pct == nil || *d.Pct != 20 {
+		t.Fatalf("en cours : %+v %v", d, ok)
+	}
+	if _, ok := InProgress(dir, "a-00001-of-00002.gguf", 10); ok {
+		t.Fatal("fichier déjà présent : rien en cours")
+	}
+}

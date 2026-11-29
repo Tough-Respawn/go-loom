@@ -1,0 +1,400 @@
+// Package hf parle à Hugging Face : recherche de dépôts GGUF, inventaire des fichiers
+// d'un dépôt et téléchargement reprenable (CAL-15, CAL-16, CAL-22, CAL-23, MOD-05).
+// API publique, sans clé. Toute erreur devient un message montrable, jamais une trace.
+package hf
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Client interroge Hugging Face ; Base vide = https://huggingface.co.
+type Client struct {
+	Base string
+	HTTP *http.Client
+}
+
+func (c *Client) base() string {
+	if c.Base == "" {
+		return "https://huggingface.co"
+	}
+	return strings.TrimRight(c.Base, "/")
+}
+
+func (c *Client) http() *http.Client {
+	if c.HTTP == nil {
+		return http.DefaultClient
+	}
+	return c.HTTP
+}
+
+// path échappe chaque segment d'un chemin `org/repo` ou `dossier/fichier`.
+func path(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
+}
+
+var (
+	urlRe  = regexp.MustCompile(`^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co)/([^/\s]+/[^/\s?#]+)`)
+	repoRe = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
+)
+
+// ParseRepo rend `org/repo` d'une URL Hugging Face ou d'un id collé tel quel ; false
+// pour une recherche libre (CAL-15).
+func ParseRepo(text string) (string, bool) {
+	t := strings.TrimRight(strings.TrimSpace(text), "/")
+	if m := urlRe.FindStringSubmatch(t); m != nil {
+		return m[1], true
+	}
+	if repoRe.MatchString(t) {
+		return t, true
+	}
+	return "", false
+}
+
+// Repo est un résultat de recherche ; EstMB = taille minimale estimée depuis le nom
+// (0 = inconnue).
+type Repo struct {
+	ID               string `json:"id"`
+	Downloads, Likes int
+	EstMB            int `json:"-"`
+}
+
+// showable rend une erreur réseau montrable (texte de Loom, loom/runtime/hf_catalog.py).
+func showable(what string, err error) error {
+	head, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	msg := fmt.Sprintf("%s impossible (%s) — vérifie la connexion, ou réessaie.", what, head)
+	if hint := NetworkHint(err); hint != "" {
+		msg += "\n" + hint
+	}
+	return errors.New(msg)
+}
+
+// NetworkHint diagnostique un échec de vérification TLS (proxy d'entreprise à
+// inspection TLS) ; "" pour une erreur réseau banale.
+func NetworkHint(err error) string {
+	var cv *tls.CertificateVerificationError
+	var ua x509.UnknownAuthorityError
+	if errors.As(err, &cv) || errors.As(err, &ua) {
+		return "Vérification TLS échouée : probablement un proxy d'entreprise à inspection TLS. go-loom vérifie déjà via le magasin de certificats du système ; si l'erreur persiste, installe le certificat racine du proxy dans le magasin de l'OS (demande à l'IT), ou pointe la variable d'environnement SSL_CERT_FILE vers le bundle PEM de l'entreprise."
+	}
+	return ""
+}
+
+func (c *Client) getJSON(ctx context.Context, u string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// Search rend les 8 dépôts GGUF les plus téléchargés pour query.
+func (c *Client) Search(ctx context.Context, query string) ([]Repo, error) {
+	q := url.Values{"search": {query}, "filter": {"gguf"}, "sort": {"downloads"}, "limit": {"8"}}
+	var hits []Repo
+	if err := c.getJSON(ctx, c.base()+"/api/models?"+q.Encode(), &hits); err != nil {
+		return nil, showable("recherche Hugging Face", err)
+	}
+	return hits, nil
+}
+
+var paramsRe = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*[bB]\b`)
+
+// EstimateMinMB : plus grand nombre suivi de `B` dans le nom x 450 Mo (sur un MoE
+// `80B-A3B`, c'est 80 qui compte). Volontairement optimiste : élimine l'impossible.
+func EstimateMinMB(repo string) (int, bool) {
+	best := -1.0
+	for _, m := range paramsRe.FindAllStringSubmatch(repo, -1) {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil && v > best {
+			best = v
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return int(best * 450), true
+}
+
+// FilterByBudget masque les dépôts dont l'estimation dépasse le budget ; un nom sans
+// taille est gardé (CAL-15).
+func FilterByBudget(hits []Repo, budget int) (kept []Repo, hidden int) {
+	for _, h := range hits {
+		est, ok := EstimateMinMB(h.ID)
+		if ok && est > budget {
+			hidden++
+			continue
+		}
+		h.EstMB = est
+		kept = append(kept, h)
+	}
+	return kept, hidden
+}
+
+// File est un modèle du dépôt : parties regroupées, taille réelle (CAL-16).
+type File struct {
+	Filename string   // première partie
+	Parts    []string // toutes les parties
+	SizeMB   int      // somme des parties, minimum 1
+	MMProj   bool     // projecteur vision
+	Aux      bool     // pas un modèle à charger (projecteur, MTP, imatrix, drafter)
+	SHA256   string   // empreinte LFS d'un fichier en une partie
+}
+
+var (
+	partRe = regexp.MustCompile(`(?i)-(\d{5})-of-(\d{5})\.gguf$`)
+	auxRe  = regexp.MustCompile(`(?i)(^|[/\-_.])(mmproj|(?:fast)?mtp|imatrix|dflash\d*|dspark\d*|draft(?:er)?)([\-_.]|$)`)
+)
+
+// Files inventorie les `.gguf` du dépôt, triés par taille croissante.
+func (c *Client) Files(ctx context.Context, repo string) ([]File, error) {
+	var info struct {
+		Siblings []struct {
+			RFilename string `json:"rfilename"`
+			Size      int64  `json:"size"`
+			LFS       *struct {
+				SHA256 string `json:"sha256"`
+			} `json:"lfs"`
+		} `json:"siblings"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models/"+path(repo)+"?blobs=true", &info); err != nil {
+		return nil, showable(fmt.Sprintf("inventaire du repo « %s »", repo), err)
+	}
+	type group struct {
+		parts []string
+		size  int64
+		sha   string
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, s := range info.Siblings {
+		if !strings.HasSuffix(strings.ToLower(s.RFilename), ".gguf") {
+			continue
+		}
+		base := s.RFilename
+		if loc := partRe.FindStringIndex(base); loc != nil {
+			base = base[:loc[0]]
+		}
+		g := groups[base]
+		if g == nil {
+			g = &group{}
+			groups[base] = g
+			order = append(order, base)
+		}
+		g.parts = append(g.parts, s.RFilename)
+		g.size += s.Size
+		if s.LFS != nil {
+			g.sha = s.LFS.SHA256
+		}
+	}
+	var out []File
+	for _, base := range order {
+		g := groups[base]
+		sort.Strings(g.parts)
+		f := File{Filename: g.parts[0], Parts: g.parts, SizeMB: max(1, int(g.size>>20)),
+			MMProj: strings.Contains(strings.ToLower(g.parts[0]), "mmproj"), Aux: auxRe.MatchString(g.parts[0])}
+		if len(g.parts) == 1 {
+			f.SHA256 = g.sha
+		}
+		out = append(out, f)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].SizeMB < out[j].SizeMB })
+	return out, nil
+}
+
+// Parts rend toutes les parties d'un GGUF découpé d'après le nom de sa première
+// (`-00001-of-0000N.gguf`) ; un fichier en une partie se rend seul. Le model.toml ne
+// mémorise que la première : une coupure après elle reste ainsi détectable.
+func Parts(filename string) []string {
+	loc := partRe.FindStringSubmatchIndex(filename)
+	if loc == nil {
+		return []string{filename}
+	}
+	n, _ := strconv.Atoi(filename[loc[4]:loc[5]])
+	out := make([]string, 0, n)
+	for i := 1; i <= n; i++ {
+		out = append(out, fmt.Sprintf("%s-%05d-of-%s%s", filename[:loc[0]], i, filename[loc[4]:loc[5]], filename[loc[5]:]))
+	}
+	return out
+}
+
+// partial : fichier en cours, sous <dossier>/.cache/huggingface/download/ (CAL-23).
+func partial(dir, name string) string {
+	return filepath.Join(dir, ".cache", "huggingface", "download", filepath.FromSlash(name)+".incomplete")
+}
+
+// Fetch télécharge <dossier>/<name> s'il manque, en reprenant un fichier partiel par
+// une requête `Range`. Fichier présent : aucun accès réseau.
+//
+// ponytail: pas de contrôle sha256 après téléchargement (« À trancher » de 04).
+func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
+	target := filepath.Join(dir, filepath.FromSlash(name))
+	if _, err := os.Stat(target); err == nil {
+		return nil
+	}
+	part := partial(dir, name)
+	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
+		return err
+	}
+	fh, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	have, err := fh.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/"+path(repo)+"/resolve/main/"+path(name), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "loom")
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+	}
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+	case http.StatusOK: // reprise refusée : on repart de zéro
+		if err := fh.Truncate(0); err != nil {
+			return err
+		}
+		if have, err = fh.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("HTTP %d sur %s", resp.StatusCode, req.URL)
+	}
+	n, err := io.CopyBuffer(fh, resp.Body, make([]byte, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.ContentLength >= 0 && n != resp.ContentLength {
+		return io.ErrUnexpectedEOF
+	}
+	if err := fh.Close(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(part, target)
+}
+
+// placeholders : dépôts du gabarit, jamais téléchargés.
+var placeholders = map[string]bool{"org/mon-modele-GGUF": true, "org/mon-modele-mmproj": true}
+
+// Ensure garantit <dossier>/<name> ; une absence non récupérable devient un message
+// qui dit quoi poser et où (texte de loom/runtime/models_fetch.py).
+func (c *Client) Ensure(ctx context.Context, repo, name, dir string) error {
+	target := filepath.Join(dir, filepath.FromSlash(name))
+	if _, err := os.Stat(target); err == nil {
+		return nil
+	}
+	lines := []string{fmt.Sprintf("Modèle indisponible : « %s » n'est pas présent en local.", name)}
+	var cause error
+	switch {
+	case placeholders[repo]:
+		lines = append(lines, "Ce dossier utilise encore le repo gabarit (_TEMPLATE non personnalisé) : édite 'repo' / 'filename' dans son model.toml, ou télécharge le GGUF à la main.")
+	case repo == "":
+		lines = append(lines, "Aucun 'repo' n'est renseigné dans le model.toml : impossible de télécharger. Renseigne-le, ou pose le fichier à la main.")
+	default:
+		if cause = c.Fetch(ctx, repo, name, dir); cause == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		lines = append(lines, fmt.Sprintf("Le téléchargement depuis Hugging Face a échoué (repo « %s » : privé, introuvable, ou pas de connexion).", repo))
+	}
+	lines = append(lines, "  -> Pose le fichier ici : "+target)
+	if cause != nil {
+		head, _, _ := strings.Cut(strings.TrimSpace(cause.Error()), "\n")
+		lines = append(lines, "     (source attendue : https://huggingface.co/"+repo+")", "     cause : "+head)
+		if hint := NetworkHint(cause); hint != "" {
+			lines = append(lines, "     "+hint)
+		}
+	}
+	return errors.New(strings.Join(lines, "\n"))
+}
+
+// ProgressMB : somme des `.gguf` et `*.incomplete` sous le dossier du modèle
+// (récursif), en Mio entiers (CAL-22).
+func ProgressMB(dir string) int {
+	var total int64
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".gguf") || strings.HasSuffix(p, ".incomplete")) {
+			if fi, err := d.Info(); err == nil {
+				total += fi.Size()
+			}
+		}
+		return nil
+	})
+	return int(total >> 20)
+}
+
+// Download est un téléchargement en cours vu par /sysmon (MOD-05).
+type Download struct {
+	ID       string   `json:"id"`
+	Filename string   `json:"filename"`
+	DoneMB   int      `json:"done_mb"`
+	TotalMB  int      `json:"total_mb"`
+	Pct      *float64 `json:"pct"`
+}
+
+// InProgress : GGUF `filename` absent et plus gros `*.incomplete` du cache non vide ;
+// Pct nil si la taille cible est inconnue.
+func InProgress(dir, filename string, sizeMB int) (Download, bool) {
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(filename))); err == nil {
+		return Download{}, false
+	}
+	var biggest int64
+	filepath.WalkDir(filepath.Join(dir, ".cache", "huggingface", "download"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".incomplete") {
+			if fi, err := d.Info(); err == nil {
+				biggest = max(biggest, fi.Size())
+			}
+		}
+		return nil
+	})
+	if biggest <= 0 {
+		return Download{}, false
+	}
+	d := Download{Filename: filename, DoneMB: int(biggest >> 20), TotalMB: sizeMB}
+	if sizeMB > 0 {
+		pct := math.Round(float64(d.DoneMB)/float64(sizeMB)*1000) / 10
+		d.Pct = &pct
+	}
+	return d, true
+}
