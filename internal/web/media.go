@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
+	"github.com/Tough-Respawn/go-loom/internal/calltrace"
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/media"
@@ -265,7 +266,7 @@ func (s *server) mediaTurn(w http.ResponseWriter, r *http.Request, l *live, mess
 	prompt, refined := text, false
 	if rm, known := s.textModel(mm.Refiner); known && !(private && !rm.Local) {
 		status("affinage du prompt (" + mm.Refiner + ")…")
-		if out := s.refine(ctx, mm, rm, text, src != "", notice); out != "" {
+		if out := s.refine(calltrace.WithDefault(s.traced(ctx, l.id), "annex"), mm, rm, text, src != "", notice); out != "" {
 			prompt, refined = out, true
 		} else {
 			notice("affinage indisponible — prompt envoyé tel quel.")

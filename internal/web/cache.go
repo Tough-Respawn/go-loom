@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/calltrace"
 	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/session"
@@ -114,6 +115,12 @@ func (s *server) logger(sid string) func(string, ...any) {
 	return func(event string, kv ...any) { s.debug(sid, "DEBUG", event, kv...) }
 }
 
+// traced : les appels modèle faits sous ce contexte se tracent dans le journal de la
+// session (CTX-30) ; le rôle est posé par le point d'appel.
+func (s *server) traced(ctx context.Context, sid string) context.Context {
+	return calltrace.WithLog(ctx, func(level, event string, kv ...any) { s.debug(sid, level, event, kv...) })
+}
+
 func (s *server) runtimeAttached() bool { return s.o.LocalReady != nil }
 
 // hotResume tente au début d'un tour local la reprise à chaud du slot (CTX-24).
@@ -133,6 +140,7 @@ func (s *server) prime(ctx context.Context, l *live) bool {
 	if !m.Local || m.Client == nil {
 		return false // distant : cache du fournisseur, appel payant
 	}
+	ctx = calltrace.WithDefault(s.traced(ctx, l.id), "prime") // keepwarm garde son rôle
 	if s.o.Slots != nil && s.o.Slots.HotResumeTry(kv.WithLog(ctx, s.logger(l.id)), m.ID, l.id) {
 		s.debug(l.id, "INFO", "prime.reprise_a_chaud", "model", m.ID)
 	}
@@ -221,7 +229,7 @@ func (s *server) maintain(l *live, m Model, private bool, msgs []map[string]any,
 		defer s.bg.Done()
 		started := time.Now()
 		s.debug(l.id, "DEBUG", "maint.start", "model", m.ID, "local", true, "reflect", doReflect, "titre", doTitle)
-		ctx, cancel := context.WithCancel(session.WithPrivate(context.Background(), private))
+		ctx, cancel := context.WithCancel(s.traced(session.WithPrivate(context.Background(), private), l.id))
 		defer cancel()
 		ctx = kv.WithLog(ctx, s.logger(l.id))
 		step := func(etape string, t0 time.Time, kv ...any) {
@@ -346,6 +354,7 @@ func (s *server) keepWarmTick() {
 	if !m.Local {
 		return // distant : payant à l'appel, pas de démarrage à froid
 	}
+	ctx = calltrace.WithPurpose(s.traced(ctx, l.id), "keepwarm") // ré-amorçage et ping
 	primed := s.prime(ctx, l)
 	// Ping de repli seulement s'il n'écrase pas le cache du fil : session vide ou slot
 	// annexe (« À ne pas reproduire » : le ping de Loom écrasait le slot 0 d'un modèle à
