@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,10 +17,11 @@ import (
 // machine (CAL-21).
 type Alternative struct {
 	Repo        string
-	Params      float64 // paramètres retenus : Hugging Face, sinon le nom
-	Active      float64 // paramètres actifs d'un MoE, 0 si dense
-	Pick        Quant   // quant recommandé
-	DerivedFrom string  // modèle officiel dont c'est une variante tierce, "" sinon
+	Params      float64     // paramètres retenus : Hugging Face, sinon le nom
+	Active      float64     // paramètres actifs d'un MoE, 0 si dense
+	Pick        Quant       // quant recommandé
+	Quality     *Evaluation // évaluation publiée de ce quant, nil sinon (CAL-20)
+	DerivedFrom string      // modèle officiel dont c'est une variante tierce, "" sinon
 }
 
 var (
@@ -121,11 +121,9 @@ func thirdPartyOrigin(repo string, parentOf func(string) (relation, parent strin
 // Alternatives propose jusqu'à trois dépôts de la même famille (puis de celle du modèle
 // de base déclaré) qui ont un quant recommandé par recommend. Au plus 8 dépôts distincts
 // évalués : un par (base, taille arrondie, actifs), deux si de la même taille que le
-// modèle analysé ; moins de 0,5 milliard exclu. Ordre : paramètres décroissants, une
-// heuristique de capacité, pas un classement de qualité (CAL-21).
-//
-// ponytail: sans évaluation locale (CAL-20 non portée), seul le nombre de paramètres
-// ordonne les candidats.
+// modèle analysé ; moins de 0,5 milliard exclu. Ordre : évaluation publiée comparable
+// d'abord (CAL-20), puis paramètres décroissants, une heuristique de capacité, pas un
+// classement de qualité (CAL-21).
 func Alternatives(ctx context.Context, c *hf.Client, repo string, a *Analysis, recommend func(repo string, files []hf.File) []Quant) []Alternative {
 	stem := FamilyStem(repo)
 	if stem == "" {
@@ -191,10 +189,11 @@ func Alternatives(ctx context.Context, c *hf.Client, repo string, a *Analysis, r
 	var out []Alternative
 	for _, cd := range cands {
 		if cd.Pick.Recommended {
+			cd.Quality = cd.Pick.Quality
 			out = append(out, cd)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Params > out[j].Params })
+	rankAlternatives(out)
 	out = out[:min(3, len(out))]
 	// Filiation lue en parallèle, une seule fois par dépôt.
 	type lineage struct {
