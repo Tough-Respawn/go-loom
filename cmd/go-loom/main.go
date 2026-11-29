@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
+	"github.com/Tough-Respawn/go-loom/internal/plugins"
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/searxng"
@@ -46,6 +48,13 @@ func run() error {
 	cfg, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("[loom] config illisible : %w", err)
+	}
+	pluginStore := &plugins.Store{Root: filepath.Join(root, cfg.PluginsRoot)}
+	if filepath.IsAbs(cfg.PluginsRoot) {
+		pluginStore.Root = cfg.PluginsRoot
+	}
+	if len(os.Args) > 1 && os.Args[1] == "plugins" { // EXT-20 : administration du store
+		os.Exit(plugins.Main(os.Args[2:], pluginStore.Root, os.Stdout))
 	}
 	for _, line := range cfg.Ignored {
 		fmt.Fprintln(os.Stderr, line)
@@ -130,6 +139,13 @@ func run() error {
 	skillStore := &skills.Store{LoomDir: abs(cfg.SkillsDir), UserDir: abs(cfg.UserSkillsDir), LearnedDir: abs(cfg.LearnedSkillsDir)}
 	if err := skillStore.Materialize(); err != nil { // EXT-11 : skills livrés sur une installation neuve
 		fmt.Fprintf(os.Stderr, "[go-loom] skills livrés non écrits dans %s : %v\n", skillStore.LoomDir, err)
+	}
+	skillStore.Plugins = func() []skills.PluginSkills { // EXT-02 : skills des plugins installés, relus à chaque appel
+		var out []skills.PluginSkills
+		for _, p := range pluginStore.Discover() {
+			out = append(out, skills.PluginSkills{Name: p.Name, Files: p.Skills})
+		}
+		return out
 	}
 
 	// Outils construits par session, liés à son dossier de travail (WEB-31).
@@ -230,6 +246,9 @@ func run() error {
 			}}
 	}
 	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
+	for name, spec := range plugins.Tools(pluginStore) { // EXT-19 : hors des outils activés par défaut
+		makers[name] = func(web.ToolEnv) tools.Spec { return spec }
+	}
 	local := map[string]bool{}
 	for _, m := range models {
 		local[m.ID] = m.Local
@@ -253,6 +272,11 @@ func run() error {
 	}
 	if len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "[go-loom] outils pas encore portés, ignorés : %s\n", strings.Join(missing, ", "))
+	}
+	for _, name := range []string{"list_plugins", "add_marketplace", "install_plugin"} { // activables par /tools (EXT-19)
+		if !slices.Contains(available, name) {
+			available = append(available, name)
+		}
 	}
 	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
 	newTools := func(env web.ToolEnv) *tools.Registry {
