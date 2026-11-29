@@ -8,9 +8,10 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 
 ## État
 
-Troisième vague : le cœur, l'interface, les extensions et l'installation sont portés. Restent
-quelques réglages fins (liste plus bas). Pour un usage quotidien complet, Loom reste la
-référence.
+Quatrième vague : toutes les capacités de la spec sont portées (cœur, interface, extensions,
+installation, console de configuration). Une partie n'est encore vérifiée que par les tests
+(liste plus bas) ; tant que ces essais réels ne sont pas faits, Loom reste la référence pour
+un usage quotidien.
 
 Vérifié le 2026-11-29 en exécution réelle (modèle local Ministral 3B démarré par go-loom,
 modèle distant glm-5.2, navigateur) :
