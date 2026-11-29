@@ -82,6 +82,8 @@ type Options struct {
 	Permission func(name string, args map[string]any) agent.Decision
 	// StayAwake empêche la veille pendant un tour et rend la fonction qui la libère (MOD-47).
 	StayAwake func() (release func())
+	// Media : modèles image et vidéo (WEB-21, MOD-39 à MOD-44) ; nil = aucun.
+	Media *MediaOptions
 
 	// Points d'accroche d'autres domaines ; nil = sans effet.
 	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)

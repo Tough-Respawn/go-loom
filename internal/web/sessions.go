@@ -48,6 +48,7 @@ func (s *server) routes() {
 	m.HandleFunc("POST /model", s.setModel)
 	m.HandleFunc("POST /skills", s.setSkills)
 	m.HandleFunc("GET /commands", s.commands)
+	s.mediaRoutes(m)
 }
 
 // target rend la session d'un `session_id` explicite, sinon la session focus (créée au
@@ -544,6 +545,7 @@ func (s *server) modelsFragment(current string) string {
 			remote = append(remote, opt)
 		}
 	}
+	local = append(local, s.mediaOptionsHTML(current)...) // texte, puis image, puis vidéo
 	var b strings.Builder
 	b.WriteString(`<select id="model-select" name="model">`)
 	for _, g := range []struct {
