@@ -9,6 +9,8 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,11 +47,13 @@ func (g *GitHub) client() *http.Client {
 	return g.HTTP
 }
 
-// Asset est un fichier d'une release.
+// Asset est un fichier d'une release ; Digest = « sha256:<hex> » publié par GitHub (vide
+// sur les assets anciens).
 type Asset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-	Size int64  `json:"size"`
+	Name   string `json:"name"`
+	URL    string `json:"browser_download_url"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"`
 }
 
 // Release est une release GitHub ; StableTag = tag de la stable dont le pointeur a été
@@ -294,13 +298,14 @@ func download(ctx context.Context, c *http.Client, a Asset, target string, progr
 	}
 	defer fh.Close()
 	total := int(max(resp.ContentLength, 0) >> 20)
-	buf, done := make([]byte, 1<<20), int64(0)
+	buf, done, sum := make([]byte, 1<<20), int64(0), sha256.New()
 	for {
 		n, rerr := io.ReadFull(resp.Body, buf)
 		if n > 0 {
 			if _, err := fh.Write(buf[:n]); err != nil {
 				return err
 			}
+			sum.Write(buf[:n])
 			done += int64(n)
 			if progress != nil {
 				progress(a.Name, int(done>>20), total)
@@ -315,6 +320,13 @@ func download(ctx context.Context, c *http.Client, a Asset, target string, progr
 	}
 	if resp.ContentLength > 0 && done != resp.ContentLength {
 		return fmt.Errorf("téléchargement de %s : coupé à %d/%d octets", a.Name, done, resp.ContentLength)
+	}
+	if want, ok := strings.CutPrefix(a.Digest, "sha256:"); ok {
+		if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, want) {
+			fh.Close()
+			os.Remove(target)
+			return fmt.Errorf("téléchargement de %s : empreinte SHA-256 incorrecte (attendue %s, obtenue %s) : archive supprimée, relance l'installation", a.Name, want, got)
+		}
 	}
 	return fh.Close()
 }
