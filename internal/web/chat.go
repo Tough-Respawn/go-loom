@@ -224,7 +224,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		}
 	}
 	system := s.systemPrompt(l, m)
-	wsNote := prompt.WorkspaceNote(c.Messages, c.FrozenPrompt, l.s.Workspace, s.o.ProjectMaxTokens)
+	wsNote := prompt.WorkspaceNote(c.Messages, c.FrozenPrompt, l.s.Workspace, s.conf.tune.Load().projectMax)
 	content, err := userContent(wsNote+message, r, m.Vision, filepath.Join(s.store.Dir(l.id), "uploads"))
 	if err != nil {
 		s.save(l)
@@ -371,7 +371,8 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	l.mu.Lock()
 	msgs := slices.Clone(l.s.Conv.Messages)
 	l.mu.Unlock()
-	doReflect := s.o.Reflect && t.saved && !private && len(t.actions) >= s.o.ReflectMinActions
+	tune := s.conf.tune.Load()
+	doReflect := tune.reflect && t.saved && !private && len(t.actions) >= tune.reflectMin
 	s.afterTurn(l, m, private, msgs, slices.Clone(t.actions), t.answer, doReflect, needsTitle && t.saved, titleMsg, provisional)
 	write(agent.Event{Type: "done"})
 }
@@ -394,9 +395,10 @@ func (s *server) systemPrompt(l *live, m Model) string {
 		if m.Strong {
 			base = s.o.PromptStrong
 		}
-		identity, dropped := prompt.IdentityBlock(s.o.IdentitySoul, s.o.IdentityUser, s.o.IdentityMemory, s.o.IdentityMaxTokens)
+		tune := s.conf.tune.Load()
+		identity, dropped := prompt.IdentityBlock(s.o.IdentitySoul, s.o.IdentityUser, s.o.IdentityMemory, tune.identityMax)
 		if dropped > 0 {
-			s.logf("WARN identity.tronquee lignes_perdues=%d plafond=%d", dropped, s.o.IdentityMaxTokens*4)
+			s.logf("WARN identity.tronquee lignes_perdues=%d plafond=%d", dropped, tune.identityMax*4)
 		}
 		skills := ""
 		if s.o.Skills != nil {
@@ -404,7 +406,7 @@ func (s *server) systemPrompt(l *live, m Model) string {
 		}
 		return prompt.Render(prompt.Parts{Identity: identity, Base: base, Strong: m.Strong, Skills: skills,
 			Remote: !m.Local, ModelID: m.ID, ModelName: m.Name, System: s.o.SystemBlock, Workspace: l.s.Workspace,
-			ProjectMaxTokens: s.o.ProjectMaxTokens, Scratch: filepath.ToSlash(scratch), Private: c.LocalOnly, Goal: c.Goal})
+			ProjectMaxTokens: tune.projectMax, Scratch: filepath.ToSlash(scratch), Private: c.LocalOnly, Goal: c.Goal})
 	})
 	if reason != "" {
 		c.FrozenPrompt = f
@@ -442,9 +444,13 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	if t.m.Local {
 		source = "local"
 	}
+	limits := agent.DefaultLimits()
+	if k := s.conf.tune.Load().keepRecent; k > 0 { // [chat] keep_recent_messages relu à chaud (CFG-16)
+		limits.KeepRecentMessages = k
+	}
 	a := &agent.Agent{Client: t.m.Client, Model: t.m.Name, MaxTokens: t.m.MaxTokens, Extra: extra(t.m, thinking),
 		Tools: reg, System: system, MaxIters: s.o.MaxIters,
-		Limits: agent.DefaultLimits(), Strong: t.m.Strong, Remote: !t.m.Local, NoThinking: !thinking,
+		Limits: limits, Strong: t.m.Strong, Remote: !t.m.Local, NoThinking: !thinking,
 		ThinkingParam: t.m.ThinkingParam,
 		Private:       env.Private, Window: window, WindowSource: source, RefocusHandled: refocus,
 		// metrics et totals viennent de la couche web (turn.on) : pas de Counters ici.

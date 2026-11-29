@@ -90,6 +90,7 @@ type Config struct {
 	LearnedSkillsDir                    string
 	ReflectEnabled                      bool
 	ReflectMinActions                   int
+	KeepRecentMessages                  int // messages laissés intacts au résumé (CTX-08)
 
 	// Cache KV local, maintien au chaud, skills utilisateur (CTX-22, MOD-27, CFG-10).
 	SlotKV, HotResume, RestoreSafe bool
@@ -118,16 +119,26 @@ type Memory struct {
 	RecallSummarizeThreshold                           int
 }
 
+// LocalPath rend le chemin de config/local.toml sous la racine de données.
+func LocalPath(root string) string { return filepath.Join(root, "config", "local.toml") }
+
+// Layers rend les deux couches brutes : défauts embarqués et local.toml (nil s'il est
+// absent).
+func Layers(root string) (defaults, local map[string]any, err error) {
+	if _, err = toml.Decode(defaultsTOML, &defaults); err != nil {
+		return nil, nil, err
+	}
+	if _, err = toml.DecodeFile(LocalPath(root), &local); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
+	}
+	return defaults, local, nil
+}
+
 // Load lit config/local.toml sous la racine de données, par-dessus les défauts
 // embarqués, puis découvre les modèles locaux et distants.
 func Load(root string) (*Config, error) {
-	var merged map[string]any
-	if _, err := toml.Decode(defaultsTOML, &merged); err != nil {
-		return nil, err
-	}
-	var local map[string]any
-	_, err := toml.DecodeFile(filepath.Join(root, "config", "local.toml"), &local)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	merged, local, err := Layers(root)
+	if err != nil {
 		return nil, err
 	}
 	contextInLocal := integer(table(local, "server")["context"]) != 0
@@ -177,6 +188,7 @@ func Load(root string) (*Config, error) {
 		PluginsRoot:       text(chat["plugins_root"]),
 		DispatchModels:    strs(chat["dispatch_models"]),
 	}
+	c.KeepRecentMessages = integer(chat["keep_recent_messages"])
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
 	if c.MCPServers, err = parseMCP(merged["mcp_servers"]); err != nil {
 		return nil, err

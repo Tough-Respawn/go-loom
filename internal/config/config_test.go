@@ -76,10 +76,30 @@ func TestSessionKeys(t *testing.T) {
 		t.Fatalf("défauts : %+v", c)
 	}
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nhistory_path = \"D:/data/conv.json\"\nreflect_enabled = false\n")
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nhistory_path = \"D:/data/conv.json\"\nreflect_enabled = false\nkeep_recent_messages = 10\n")
 	c, _ = Load(root)
-	if c.HistoryPath != "D:/data/conv.json" || c.ReflectEnabled {
+	if c.HistoryPath != "D:/data/conv.json" || c.ReflectEnabled || c.KeepRecentMessages != 10 {
 		t.Fatalf("surcharge : %+v", c)
+	}
+	if c, _ = Load(t.TempDir()); c.KeepRecentMessages != 6 {
+		t.Fatalf("keep_recent_messages par défaut : %d", c.KeepRecentMessages)
+	}
+}
+
+// CFG-13 : les deux couches brutes, pour la provenance d'une valeur dans la console.
+func TestLayers(t *testing.T) {
+	root := t.TempDir()
+	def, loc, err := Layers(root)
+	if err != nil || loc != nil || table(def, "chat")["max_tokens"] != int64(8192) || table(def, "web_search")["max_results"] != int64(5) {
+		t.Fatalf("sans local.toml : %v %v %v", err, loc, def)
+	}
+	writeFile(t, LocalPath(root), "[server]\nport = 8081\n")
+	if _, loc, err = Layers(root); err != nil || table(loc, "server")["port"] != int64(8081) {
+		t.Fatalf("local.toml : %v %v", err, loc)
+	}
+	writeFile(t, LocalPath(root), "[server\n")
+	if _, _, err = Layers(root); err == nil {
+		t.Fatal("TOML invalide accepté")
 	}
 }
 

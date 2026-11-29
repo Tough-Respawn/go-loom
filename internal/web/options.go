@@ -69,9 +69,11 @@ type Options struct {
 	SkillNames func() []string
 	SkillStore *skills.Store // routes /skill* (WEB-57) ; nil = aucune
 
-	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17).
+	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17). Budgets, réflexion et KeepRecent :
+	// valeurs de départ, relues à chaud après chaque rechargement de la config (WEB-56).
 	IdentitySoul, IdentityUser, IdentityMemory string
 	IdentityMaxTokens, ProjectMaxTokens        int
+	KeepRecent                                 int // messages intacts au résumé (CTX-08) ; 0 = 6
 
 	// Réflexion post-tour (MEM-03, MEM-04). Remember écrit un épisode dans la mémoire
 	// épisodique (MEM-02) ; nil : épisodes ignorés.
