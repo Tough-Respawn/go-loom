@@ -52,7 +52,7 @@ func TestLayoutSplit(t *testing.T) { // CAL-34 : règle des couches de llama.cpp
 		p         Placement
 		dev, host int
 	}{
-		{Placement{Label: "gpu_total", NGL: 999}, 400 + 50 + 16, 50},     // sortie liée : token_embd dupliqué
+		{Placement{Label: "gpu_total", NGL: 999}, 400 + 50 + 16, 50},      // sortie liée : token_embd dupliqué
 		{Placement{Label: "gpu_partiel", NGL: 4}, 300 + 50 + 12, 150 + 4}, // -ngl n_layers : couche 0 sur CPU
 		{Placement{Label: "gpu_partiel", NGL: 1}, 0 + 50, 450 + 16},       // la sortie passe en premier
 		{Placement{Label: "cpu"}, 0, 450 + 16},
