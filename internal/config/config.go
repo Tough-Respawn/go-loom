@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Tough-Respawn/go-loom/internal/permissions"
 )
 
 //go:embed defaults.toml
@@ -34,6 +36,10 @@ type Config struct {
 	Workspace           string
 	ReadFileMax         int
 	Enabled             []string
+	MaxTokens           int  // [chat] max_tokens : plafond de sortie, base du plafond de write_file
+	DeferredTools       bool // [chat] deferred_tools (OUT-08)
+	ShellTimeout        int  // [tools] shell_timeout, en secondes
+	Permissions         permissions.Config
 	Remotes             []Remote // triés par id
 }
 
@@ -62,6 +68,14 @@ func Load(root string) (*Config, error) {
 		Workspace:      text(tools["workspace_dir"]),
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
+		MaxTokens:      integer(chat["max_tokens"]),
+		ShellTimeout:   integer(tools["shell_timeout"]),
+	}
+	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	perm := table(merged, "permissions")
+	c.Permissions = permissions.Config{
+		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),
+		DenyCommands: strs(perm["deny_commands"]), DenyPaths: strs(perm["deny_paths"]),
 	}
 	c.Remotes = discoverRemotes(root, strs(table(merged, "storage")["models_root"]), table(merged, "remote"))
 	return c, nil

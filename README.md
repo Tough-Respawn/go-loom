@@ -20,9 +20,18 @@ llama-server, et dans un navigateur) :
 - les outils `list_dir` et `read_file` (texte, encodages Windows, lecture par fenêtre) ;
 - le flux SSE de `POST /chat` et une page minimale qui l'affiche.
 
+Deuxième vague, branche outils (vérifiée par les tests et par le binaire piloté par le
+faux modèle, pas encore avec un vrai modèle) : `find_files`, `search_text`, lecture des
+PDF, Excel et Word par `read_file`, `write_file`, `append_file`, `edit_file`,
+`format_code`, `run_shell` (Git Bash sous Windows, `LOOM_SHELL=powershell` pour
+PowerShell, arbre de processus tué au délai), `code_outline` et `code_diagnostics`
+(différés, chargés par `tool_search`), deny-list et chemins protégés. Le paquet
+`internal/permissions` (modes `allow`, `ask`, `allowlist`, `deny_all`) est prêt mais
+pas encore consulté par la boucle.
+
 Pas encore là : le serveur llama.cpp géré par go-loom, la persistance des sessions, les
-autres outils, la composition complète du prompt système, le rendu markdown, et le reste
-de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
+autres outils, la confirmation des appels (mode `ask`), la composition complète du
+prompt système, le rendu markdown, et le reste de la spec. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
 
 ## Démarrer

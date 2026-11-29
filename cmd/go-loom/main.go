@@ -53,9 +53,21 @@ func run() error {
 	if !filepath.IsAbs(workspace) {
 		workspace = filepath.Join(root, workspace)
 	}
+	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
+	// ponytail: read_image absent tant que la session ne connaît pas la vision du modèle
+	// (tools.ReadImage + Registry.MarkUnavailable(VisionUnavailable), OUT-20).
 	makers := map[string]func() tools.Spec{
-		"list_dir":  func() tools.Spec { return tools.ListDir(workspace) },
-		"read_file": func() tools.Spec { return tools.ReadFile(workspace, cfg.ReadFileMax) },
+		"find_files":       func() tools.Spec { return tools.FindFiles(workspace) },
+		"search_text":      func() tools.Spec { return tools.SearchText(workspace) },
+		"list_dir":         func() tools.Spec { return tools.ListDir(workspace) },
+		"read_file":        func() tools.Spec { return tools.ReadFile(workspace, cfg.ReadFileMax) },
+		"code_outline":     func() tools.Spec { return tools.CodeOutline(workspace) },
+		"code_diagnostics": func() tools.Spec { return tools.CodeDiagnostics(workspace) },
+		"write_file":       func() tools.Spec { return tools.WriteFile(workspace, cfg.ReadFileMax, cfg.MaxTokens) },
+		"append_file":      func() tools.Spec { return tools.AppendFile(workspace, cfg.ReadFileMax, cfg.MaxTokens) },
+		"edit_file":        func() tools.Spec { return tools.EditFile(workspace) },
+		"format_code":      func() tools.Spec { return tools.FormatCode(workspace) },
+		"run_shell":        func() tools.Spec { return tools.RunShell(workspace, shellTimeout, tools.ShellOptions{}) },
 	}
 	var missing []string
 	for _, name := range cfg.Enabled {
@@ -73,7 +85,7 @@ func run() error {
 				specs = append(specs, mk())
 			}
 		}
-		return tools.NewRegistry(specs...)
+		return tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
 	}
 
 	handler := web.New(web.Options{
