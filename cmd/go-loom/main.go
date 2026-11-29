@@ -165,8 +165,14 @@ func run() error {
 	work := map[string]func(*tools.Work) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
-	// Outils qui sortent de la machine, retirés d'une session privée (SEC-21).
-	egress := map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "remember": true}
+	// Outils retirés d'une session privée et raison renvoyée au modèle (SEC-21, SEC-22).
+	const offline = "session privée : cet outil enverrait des données hors de la machine, il est coupé. " +
+		"Travaille avec ce qui est déjà sur la machine, ou dis à l'utilisateur ce qui manque."
+	egress := map[string]string{
+		"web_search": offline, "fetch_url": offline, "watch_video": offline,
+		"remember": "session privée : la mémoire partagée est en lecture seule (recall reste permis), " +
+			"rien de cette session n'y est écrit. Pour retenir quelque chose dans cette session, utilise write_note.",
+	}
 	var missing, available []string
 	for _, name := range cfg.Enabled {
 		if makers[name] == nil && work[name] == nil {
@@ -182,8 +188,10 @@ func run() error {
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
 		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
+		var cut []string
 		for _, name := range env.Active {
-			if env.Private && egress[name] {
+			if env.Private && egress[name] != "" {
+				cut = append(cut, name)
 				continue
 			}
 			if mk := makers[name]; mk != nil {
@@ -192,7 +200,11 @@ func run() error {
 				specs = append(specs, wk(w))
 			}
 		}
-		return tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
+		reg := tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...)
+		for _, name := range cut { // schéma absent, raison renvoyée au modèle (SEC-21, SEC-22)
+			reg.MarkUnavailable(name, egress[name])
+		}
+		return reg
 	}
 
 	handler := web.New(web.Options{

@@ -316,7 +316,7 @@ func TestToolConfirmation(t *testing.T) {
 	write := func(e agent.Event) { mu.Lock(); got = append(got, e); mu.Unlock() }
 	res := make(chan bool)
 	go func() {
-		res <- s.confirm(context.Background(), write, "X", "run_shell", map[string]any{"command": "rm -r x"})
+		res <- s.confirm(context.Background(), write, "s1", "X", "run_shell", map[string]any{"command": "rm -r x"})
 	}()
 	eventually(t, "tool_request", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 1 })
 	if e := got[0]; e.Type != "tool_request" || e.Fields["id"] != "X" || e.Fields["name"] != "run_shell" || e.Fields["summary"] != "rm -r x" {
@@ -328,18 +328,20 @@ func TestToolConfirmation(t *testing.T) {
 	if <-res {
 		t.Fatal("refus non transmis")
 	}
-	go func() { res <- s.confirm(context.Background(), write, "Y", "write_file", map[string]any{"path": "a"}) }()
+	go func() {
+		res <- s.confirm(context.Background(), write, "s1", "Y", "write_file", map[string]any{"path": "a"})
+	}()
 	eventually(t, "tool_request Y", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 })
 	post(h, "/tool_decision", url.Values{"id": {"Y"}, "approve": {"1"}})
 	if !<-res {
 		t.Fatal("accord non transmis")
 	}
-	if s.confirm(context.Background(), write, "Z", "run_shell", nil) {
+	if s.confirm(context.Background(), write, "s1", "Z", "run_shell", nil) {
 		t.Fatal("délai dépassé : refus attendu")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if s.confirm(ctx, write, "W", "run_shell", nil) {
+	if s.confirm(ctx, write, "s1", "W", "run_shell", nil) {
 		t.Fatal("STOP : refus attendu")
 	}
 	if rec := post(h, "/tool_decision", url.Values{"id": {"inconnu"}, "approve": {"1"}}); rec.Code != 204 {
@@ -745,5 +747,29 @@ func TestReflection(t *testing.T) {
 	waitBackground(h2)
 	if n := len(fake2.Requests()); n != 2 {
 		t.Fatalf("session privée : %d requêtes (réflexion lancée ?)", n)
+	}
+}
+
+// WEB-18 : deux sessions attendent un appel de même id (salvage-0) ; une décision sans
+// session est ambiguë et n'est appliquée à aucune, avec session_id elle va à la bonne.
+func TestToolDecisionTargetsItsSession(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	o := testOptions(t, fake)
+	o.ConfirmTimeout = 2 * time.Second
+	h := New(o)
+	s := h.(*server)
+	write := func(agent.Event) {}
+	resA, resB := make(chan bool, 1), make(chan bool, 1)
+	go func() { resA <- s.confirm(context.Background(), write, "a", "salvage-0", "run_shell", nil) }()
+	go func() { resB <- s.confirm(context.Background(), write, "b", "salvage-0", "run_shell", nil) }()
+	eventually(t, "deux attentes", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.pending) == 2 })
+	post(h, "/tool_decision", url.Values{"id": {"salvage-0"}, "approve": {"1"}})
+	post(h, "/tool_decision", url.Values{"id": {"salvage-0"}, "approve": {"1"}, "session_id": {"b"}})
+	if !<-resB {
+		t.Fatal("la décision avec session_id=b n'a pas atteint b")
+	}
+	if <-resA {
+		t.Fatal("a a reçu une décision qui ne le visait pas")
 	}
 }

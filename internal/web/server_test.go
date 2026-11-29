@@ -20,6 +20,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/session"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
@@ -112,7 +113,7 @@ func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 // sessionFile relit session.json depuis le disque.
 func sessionFile(t *testing.T, o Options, id string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(o.SessionsDir, id, "session.json"))
+	raw, err := session.ReadRetry(filepath.Join(o.SessionsDir, id, "session.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

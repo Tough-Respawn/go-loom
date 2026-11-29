@@ -259,24 +259,42 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		defer s.o.StayAwake()() // pas de veille par inactivité pendant le tour (MOD-47)
 	}
 	if m.Local {
-		if !s.acquireMachine(ctx, write) {
-			t.interrupted(goneMarker)
+		// STOP doit aussi couper l'attente du verrou machine et le chargement (WEB-25).
+		pctx, pcancel := context.WithCancel(ctx)
+		l.setCancel(pcancel)
+		ok := s.acquireMachine(pctx, write)
+		if !ok {
+			pcancel()
+			if l.stopped() {
+				t.interrupted(stopMarker)
+			} else {
+				t.interrupted(goneMarker)
+			}
 			return
 		}
 		defer s.machine.release()
 		// Démarrage ou bascule du serveur local sous le verrou machine (WEB-13, WEB-23).
 		if s.o.Ensure != nil {
 			seq := 0
-			err := s.o.Ensure(ctx, m.ID, func(text string) {
+			err := s.o.Ensure(pctx, m.ID, func(text string) {
 				write(agent.Event{Type: "notice", Fields: map[string]any{"text": text, "terminal": true, "seq": seq}})
 				seq++
 			})
-			if err != nil {
+			pcancel()
+			switch {
+			case err != nil && l.stopped():
+				t.interrupted(stopMarker)
+				return
+			case err != nil && r.Context().Err() != nil:
+				t.interrupted(goneMarker) // client parti pendant le chargement (WEB-26)
+				return
+			case err != nil:
 				s.logf("chat: session %s, démarrage du modèle %s : %v", l.id, m.ID, err)
 				write(agent.Event{Type: "error", Fields: map[string]any{"message": err.Error()}})
 				return
 			}
 		}
+		pcancel()
 	}
 	for {
 		tctx, cancel := context.WithCancel(ctx)
@@ -385,6 +403,9 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
+	if len(history) == 0 || history[len(history)-1]["role"] != "user" {
+		return nil // conversation réinitialisée pendant l'attente du tour : rien à jouer
+	}
 	var reg *tools.Registry
 	if s.o.NewTools != nil {
 		reg = s.o.NewTools(env)
@@ -422,11 +443,8 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 			return s.o.Permission(name, args)
 		}
 	}
-	last := history[len(history)-1]
-	// ponytail: Turn prend le message user en chaîne : un contenu multimodal (images en
-	// ligne, WEB-14) n'envoie que son texte tant que Turn n'accepte pas un historique
-	// qui finit par le message user.
-	_, _, err := a.Turn(ctx, history[:len(history)-1], prompt.TextOf(last["content"]), t.on)
+	// Le message user part tel quel, images en ligne comprises (WEB-14).
+	_, _, err := a.TurnMessage(ctx, history[:len(history)-1], history[len(history)-1], t.on)
 	return err
 }
 
@@ -646,14 +664,16 @@ func (t *turn) artifacts() []map[string]any {
 
 // confirm suspend l'outil jusqu'à la décision du client (POST /tool_decision) ; délai
 // dépassé ou STOP (ctx terminé) : refus (WEB-18).
-func (s *server) confirm(ctx context.Context, write func(agent.Event), id, name string, args map[string]any) bool {
+func (s *server) confirm(ctx context.Context, write func(agent.Event), sid, id, name string, args map[string]any) bool {
+	// Clé par session : deux sessions peuvent attendre un appel de même id (salvage-0).
+	key := pendingKey(sid, id)
 	ch := make(chan bool, 1)
 	s.mu.Lock()
-	s.pending[id] = ch
+	s.pending[key] = ch
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.pending, id)
+		delete(s.pending, key)
 		s.mu.Unlock()
 	}()
 	summary, _ := args["command"].(string)
@@ -673,13 +693,32 @@ func (s *server) confirm(ctx context.Context, write func(agent.Event), id, name 
 
 // confirm est la confirmation à brancher sur la boucle pour ce tour.
 func (t *turn) confirm(ctx context.Context, id, name string, args map[string]any) bool {
-	return t.s.confirm(ctx, t.write, id, name, args)
+	return t.s.confirm(ctx, t.write, t.l.id, id, name, args)
 }
 
+func pendingKey(sid, id string) string { return sid + "\x00" + id }
+
+// toolDecision transmet la décision à l'appel en attente (WEB-18). `session_id`,
+// facultatif, désigne la session ; sans lui, la décision ne part que si un seul appel
+// en attente porte cet id.
 func (s *server) toolDecision(w http.ResponseWriter, r *http.Request) {
 	id, approve := r.PostFormValue("id"), r.PostFormValue("approve") == "1"
+	sid := strings.TrimSpace(r.PostFormValue("session_id"))
 	s.mu.Lock()
-	ch := s.pending[id]
+	var ch chan bool
+	if sid != "" {
+		ch = s.pending[pendingKey(sid, id)]
+	} else {
+		n := 0
+		for k, c := range s.pending {
+			if strings.HasSuffix(k, "\x00"+id) {
+				ch, n = c, n+1
+			}
+		}
+		if n != 1 {
+			ch = nil
+		}
+	}
 	s.mu.Unlock()
 	if ch != nil {
 		select {

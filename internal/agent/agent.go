@@ -131,8 +131,14 @@ type turn struct {
 // Turn joue un tour complet : il rend l'historique mis à jour (sans le prompt
 // système) et la raison d'arrêt (AGT-04).
 func (a *Agent) Turn(ctx context.Context, history []map[string]any, user string, emit func(Event)) ([]map[string]any, string, error) {
+	return a.TurnMessage(ctx, history, map[string]any{"role": "user", "content": user}, emit)
+}
+
+// TurnMessage joue un tour dont le message user est fourni tel quel, contenu multimodal
+// compris (images en ligne, WEB-14).
+func (a *Agent) TurnMessage(ctx context.Context, history []map[string]any, msg map[string]any, emit func(Event)) ([]map[string]any, string, error) {
 	t := &turn{a: a, ctx: ctx, emit: emit, lim: a.Limits, filesWritten: map[string]bool{},
-		convo: append(slices.Clone(history), map[string]any{"role": "user", "content": user})}
+		convo: append(slices.Clone(history), msg)}
 	a.StopKind = ""
 	if err := a.egress(); err != nil {
 		return t.convo, "", err

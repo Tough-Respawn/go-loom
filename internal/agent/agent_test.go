@@ -246,3 +246,22 @@ func TestToolArgumentsCoercedFromRealJSON(t *testing.T) {
 		t.Fatalf("contenu : %q", got)
 	}
 }
+
+// WEB-14 : le message user part tel quel, contenu multimodal compris.
+func TestTurnMessageKeepsMultimodalContent(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"vu"}})
+	defer fake.Close()
+	a, _ := newAgent(t, fake)
+	msg := map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "text", "text": "regarde"},
+		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AAAA"}},
+	}}
+	if _, _, err := a.TurnMessage(context.Background(), nil, msg, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := fake.Requests()[0].Body["messages"].([]any)
+	parts, ok := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
+	if !ok || len(parts) != 2 || parts[1].(map[string]any)["type"] != "image_url" {
+		t.Fatalf("dernier message : %v", msgs[len(msgs)-1])
+	}
+}
