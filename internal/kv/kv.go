@@ -161,6 +161,9 @@ func (c *Cache) action(ctx context.Context, model, action, name string, force bo
 		"duree_s", float64(time.Since(start).Milliseconds()/10) / 100}
 	for _, k := range []string{"n_saved", "n_restored", "n_written", "n_read"} {
 		if v, ok := body[k]; ok {
+			if f, isNum := v.(float64); isNum && f == float64(int64(f)) {
+				v = int64(f) // compteurs entiers de llama-server, journalisés comme tels
+			}
 			fields = append(fields, k, v)
 		}
 	}

@@ -30,9 +30,14 @@ modèle distant glm-5.2, navigateur) :
 - **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
   garde CSRF, deny-list, anti-SSRF, frontière de confiance.
 
+Vague 3, branche `vague3/ame-cache` (vérifié le 2026-11-29 avec un vrai llama-server
+b12774, CPU seul, modèle LFM3 1,7B) : cache KV du modèle local (slot 0 épinglé,
+sauvegarde en fin de tour, reprise à chaud après redémarrage, disjoncteur), amorçage du
+préfixe en fond, maintien au chaud ; Âme `.soul` (export chiffré AES-GCM et scrypt,
+import sans perte, routes `/soul/*`, sans interface pour l'instant).
+
 En cours (vague 3) : interface complète, installation et calibration, skills, plugins, MCP,
-sous-agents et workflows, outils navigateur et `monitor`, image et vidéo, transcription,
-Âme et cache KV. `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué
+sous-agents et workflows, outils navigateur et `monitor`, image et vidéo, transcription. `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué
 par son anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
 [docs/spec/](docs/spec/README.md).
 

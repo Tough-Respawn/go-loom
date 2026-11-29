@@ -164,7 +164,7 @@ func TestSaveWritesMeta(t *testing.T) {
 	if json.Unmarshal(b, &meta); meta["model"] != "m" || meta["session"] != "s1" {
 		t.Fatalf("métadonnées : %s", b)
 	}
-	if l := last(lines); l["resultat"] != "ok" || l["n_saved"] != 42.0 || l["n_written"] != 1000.0 || l["force"] != false {
+	if l := last(lines); l["resultat"] != "ok" || l["n_saved"] != int64(42) || l["n_written"] != int64(1000) || l["force"] != false {
 		t.Fatalf("journal : %v", l)
 	}
 }
