@@ -121,7 +121,32 @@ func memoryStatus() (uint64, uint64) {
 	return st.TotalPhys, st.AvailPhys
 }
 
-var systemTimes = kernel32.NewProc("GetSystemTimes")
+var consoleMode = kernel32.NewProc("GetConsoleMode")
+
+// IsTerminal : f est une vraie console (NUL et les pipes n'en sont pas).
+func IsTerminal(f *os.File) bool {
+	var mode uint32
+	r, _, _ := consoleMode.Call(f.Fd(), uintptr(unsafe.Pointer(&mode)))
+	return r != 0
+}
+
+var (
+	systemTimes = kernel32.NewProc("GetSystemTimes")
+	diskFree    = kernel32.NewProc("GetDiskFreeSpaceExW")
+)
+
+// FreeDiskGB : espace libre du disque qui porte path, en Go entiers ; 0 si inconnu.
+func FreeDiskGB(path string) int {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0
+	}
+	var free uint64
+	if r, _, _ := diskFree.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&free)), 0, 0); r == 0 {
+		return 0
+	}
+	return int(free >> 30)
+}
 
 // CPUTimes rend les temps processeur cumulés (inactif, total), en unités de 100 ns ;
 // false si illisibles. Deux lectures donnent l'utilisation (MOD-46).

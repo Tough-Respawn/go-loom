@@ -179,6 +179,76 @@ func (d *Doc) SetGroup(stamp, prefix string, fields ...Field) {
 	d.insert(first, "# "+stamp)
 }
 
+// section rend les bornes [début, fin) des lignes d'une table, en-tête exclu ; -1 si
+// la table est absente.
+func (d *Doc) section(name string) (int, int) {
+	start := -1
+	for i, l := range d.lines {
+		s := strings.TrimSpace(l)
+		if !strings.HasPrefix(s, "[") {
+			continue
+		}
+		if start >= 0 {
+			return start, i
+		}
+		if s == "["+name+"]" {
+			start = i + 1
+		}
+	}
+	if start < 0 {
+		return -1, -1
+	}
+	return start, len(d.lines)
+}
+
+// HasTable dit si la table existe.
+func (d *Doc) HasTable(name string) bool { s, _ := d.section(name); return s >= 0 }
+
+// SetIn pose une clé dans une table (créée en fin de fichier si absente).
+func (d *Doc) SetIn(table, key string, v any) {
+	line := key + " = " + tomlValue(v)
+	start, end := d.section(table)
+	if start < 0 {
+		if len(d.lines) > 0 {
+			d.lines = append(d.lines, "")
+		}
+		d.lines = append(d.lines, "["+table+"]", line)
+		return
+	}
+	last := start - 1
+	for i := start; i < end; i++ {
+		if keyOf(d.lines[i]) == key {
+			d.lines[i] = line
+			return
+		}
+		if strings.TrimSpace(d.lines[i]) != "" {
+			last = i
+		}
+	}
+	d.insert(last+1, line)
+}
+
+// ReplaceTable remplace tout le contenu d'une table (créée si absente).
+func (d *Doc) ReplaceTable(name string, fields ...Field) {
+	start, end := d.section(name)
+	if start >= 0 {
+		head := start - 1
+		for end > start && strings.TrimSpace(d.lines[end-1]) == "" {
+			end--
+		}
+		d.lines = append(d.lines[:head], d.lines[end:]...)
+		for head > 0 && head <= len(d.lines) && strings.TrimSpace(d.lines[head-1]) == "" {
+			d.lines = append(d.lines[:head-1], d.lines[head:]...)
+			head--
+		}
+	}
+	for _, f := range fields {
+		if f.Value != nil {
+			d.SetIn(name, f.Key, f.Value)
+		}
+	}
+}
+
 func tomlValue(v any) string {
 	switch x := v.(type) {
 	case string:

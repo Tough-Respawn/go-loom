@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -16,6 +17,8 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/install"
+	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
@@ -41,6 +44,12 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "searxng" { // MOD-45
 		os.Exit((&searxng.Manager{Root: root, Out: os.Stdout}).Main(os.Args[2:]))
 	}
+	setup := func(yes bool) int { // installeur guidé (CAL-01, CAL-02)
+		return (&install.Setup{Root: root, In: os.Stdin, Out: os.Stdout, Yes: yes, GOOS: goruntime.GOOS, Arch: llamacpp.Arch(goruntime.GOARCH)}).Run()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "setup" {
+		os.Exit(setup(len(os.Args) > 2 && os.Args[2] == "--yes"))
+	}
 	cfg, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("[loom] config illisible : %w", err)
@@ -48,10 +57,20 @@ func run() error {
 	for _, line := range cfg.Ignored {
 		fmt.Fprintln(os.Stderr, line)
 	}
-	// ponytail: l'installation guidée d'une machine vierge (WEB-01, MOD-29) vient
-	// avec la vague installation.
-	if len(cfg.Locals) == 0 && len(cfg.Remotes) == 0 {
-		return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant : aucun modèle sous les racines %q (attendu : <racine>/local/text/<id>/model.toml ou <racine>/remote/<id>/model.toml)", cfg.ModelsRoots)
+	// Machine à installer (binaire introuvable ou aucun local) et aucun distant : un
+	// distant suffit pour discuter (CAL-01, MOD-29).
+	if install.NeedsSetup(cfg) && len(cfg.Remotes) == 0 {
+		if !runtime.IsTerminal(os.Stdin) { // NUL et /dev/null ne sont pas des terminaux
+			return fmt.Errorf("[loom] Binaire llama-server ou modèle manquant — lance '%s' pour l'installation guidée (racines des modèles : %q).", llamacpp.SetupCommand, cfg.ModelsRoots)
+		}
+		fmt.Println("[loom] Premier lancement : installation guidée…")
+		setup(false)
+		if cfg, err = config.Load(root); err != nil {
+			return fmt.Errorf("[loom] config illisible : %w", err)
+		}
+		if install.NeedsSetup(cfg) && len(cfg.Remotes) == 0 {
+			return fmt.Errorf("[loom] Configuration incomplète — relance '%s' (ou complète config/local.toml à la main).", llamacpp.SetupCommand)
+		}
 	}
 
 	// Serveur llama.cpp local : rien n'est lancé avant le premier Ensure ; il meurt
@@ -69,34 +88,40 @@ func run() error {
 		os.Exit(0)
 	}()
 
-	timeout := time.Duration(cfg.RequestTimeout) * time.Second
-	var models []web.Model
-	for _, l := range cfg.Locals {
-		window := l.Context
-		if window == 0 {
-			window = cfg.Server.Context
+	// Catalogue du sélecteur, reconstruit à chaud après un ajout ou une édition (WEB-48 à WEB-50).
+	catalogue := func(cfg *config.Config) []web.Model {
+		timeout := time.Duration(cfg.RequestTimeout) * time.Second
+		var models []web.Model
+		for _, l := range cfg.Locals {
+			window := l.Context
+			if window == 0 {
+				window = cfg.Server.Context
+			}
+			slots := max(cfg.Server.NParallel, 1)
+			if l.CacheIsolation {
+				slots = max(slots, 2)
+			}
+			models = append(models, web.Model{
+				ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
+				Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
+				// Le prefill local peut rester muet des minutes : lecture max(600, request_timeout) (MOD-32).
+				Client: &llm.Client{BaseURL: mgr.URL(), APIKey: "loom-local", MaxRetries: cfg.MaxRetries,
+					ConnectTimeout: timeout, ReadTimeout: max(600*time.Second, timeout)},
+			})
 		}
-		slots := max(cfg.Server.NParallel, 1)
-		if l.CacheIsolation {
-			slots = max(slots, 2)
+		for _, r := range cfg.Remotes {
+			models = append(models, web.Model{
+				ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
+				Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
+				PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
+				Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
+					ConnectTimeout: timeout, ReadTimeout: timeout},
+			})
 		}
-		models = append(models, web.Model{
-			ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
-			Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
-			// Le prefill local peut rester muet des minutes : lecture max(600, request_timeout) (MOD-32).
-			Client: &llm.Client{BaseURL: mgr.URL(), APIKey: "loom-local", MaxRetries: cfg.MaxRetries,
-				ConnectTimeout: timeout, ReadTimeout: max(600*time.Second, timeout)},
-		})
+		return models
 	}
-	for _, r := range cfg.Remotes {
-		models = append(models, web.Model{
-			ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
-			Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
-			PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
-			Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
-				ConnectTimeout: timeout, ReadTimeout: timeout},
-		})
-	}
+	models := catalogue(cfg)
+	admin := newAdmin(root, cfg, mgr, catalogue, func() func() { awake.Acquire(); return awake.Release })
 
 	abs := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
@@ -211,6 +236,7 @@ func run() error {
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 		SystemBlock:      tools.SystemBlock(),
 		Ensure:           mgr.Ensure,
+		Admin:            admin,
 		Permission: func(name string, args map[string]any) agent.Decision {
 			d := permissions.Evaluate(cfg.Permissions, name, args)
 			return agent.Decision{Action: d.Action, Reason: d.Reason}

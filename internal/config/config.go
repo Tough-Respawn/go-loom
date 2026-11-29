@@ -46,13 +46,16 @@ func number(v any) float64 {
 type Server struct {
 	Port, Context, NParallel int
 	Bin                      string
-	LogVerbosity             int  // -lv du journal par modèle, 0 = aucun fichier
-	HeadroomMB               int  // gpu_kv_headroom_mb
-	StartTimeout             int  // secondes (CFG-19)
-	UBatch, Batch            int  // 0 = absent
-	CheckpointMinStep        int  // 0 = absent
-	OverrideNGL              *int // [override] n_gpu_layers, nil = auto
-	OverrideThreads          int  // [override] threads, 0 = auto
+	LogVerbosity             int    // -lv du journal par modèle, 0 = aucun fichier
+	HeadroomMB               int    // gpu_kv_headroom_mb
+	StartTimeout             int    // secondes (CFG-19)
+	UBatch, Batch            int    // 0 = absent
+	CheckpointMinStep        int    // 0 = absent
+	OverrideNGL              *int   // [override] n_gpu_layers, nil = auto
+	OverrideThreads          int    // [override] threads, 0 = auto
+	UpdateCheck              bool   // veille llama.cpp (MOD-28)
+	TrackPRs                 []int  // PR ggml-org/llama.cpp suivies
+	RebuildHint              string // commande de recompilation affichée
 }
 
 // Config est la configuration effective.
@@ -143,6 +146,8 @@ func Load(root string) (*Config, error) {
 			Batch:             integer(server["batch"]),
 			CheckpointMinStep: integer(server["checkpoint_min_step"]),
 			OverrideThreads:   integer(over["threads"]),
+			UpdateCheck:       boolOr(server["update_check"], true),
+			RebuildHint:       text(server["rebuild_hint"]),
 		},
 		contextInLocal:    contextInLocal,
 		HistoryPath:       text(chat["history_path"]),
@@ -153,6 +158,11 @@ func Load(root string) (*Config, error) {
 		ReflectMinActions: integer(chat["reflect_min_actions"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	if prs, ok := server["track_prs"].([]any); ok { // chaque élément converti en entier (CFG-02)
+		for _, p := range prs {
+			c.Server.TrackPRs = append(c.Server.TrackPRs, integer(p))
+		}
+	}
 	perm := table(merged, "permissions")
 	c.Permissions = permissions.Config{
 		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),

@@ -44,7 +44,7 @@ type Admin struct {
 // Wizard est un dialogue d'ajout piloté message par message (WEB-47).
 type Wizard interface {
 	Step(message string) (reply string, choices []string, secret, done, modelsChanged bool)
-	Status() (busy bool, status string)
+	Status() (busy bool, status string, mounted bool) // mounted : une fois, modèle à monter
 }
 
 // adminState : état des panneaux, porté par le serveur.
@@ -769,6 +769,12 @@ func (s *server) runRebench(target config.Local) {
 		}
 		s.admin.mu.Unlock()
 	}
+	// Verrou machine pendant toute la mesure : aucun tour local ne relance le serveur
+	// (CAL-49) ; une génération en cours finit d'abord.
+	for !s.machine.try("calibration", nil) {
+		time.Sleep(500 * time.Millisecond)
+	}
+	defer s.machine.release()
 	a.Manager.Stop() // la VRAM est libérée pour la mesure
 	verdict, apply, err := a.Calibrate(target, say)
 	s.admin.mu.Lock()
@@ -788,23 +794,27 @@ func (s *server) runRebench(target config.Local) {
 
 // --- /add-model (WEB-47, CAL-51, CAL-52) ---
 
-func (s *server) addSnapshot(p *addPanel) map[string]any {
-	busy, st := false, ""
+// addSnapshot rend l'instantané du panneau (verrou du panneau tenu) ; mounted : un
+// modèle vient d'être installé, le catalogue est à recharger hors du verrou.
+func (s *server) addSnapshot(p *addPanel) (map[string]any, bool) {
+	busy, st, mounted := false, "", false
 	if p.w != nil {
-		busy, st = p.w.Status()
+		busy, st, mounted = p.w.Status()
 	}
-	return map[string]any{"reply": p.reply, "choices": nonNil(p.choices), "active": p.active, "secret": p.secret, "busy": busy || p.busy, "status": st}
+	return map[string]any{"reply": p.reply, "choices": nonNil(p.choices), "active": p.active, "secret": p.secret, "busy": busy || p.busy, "status": st}, mounted
 }
 
 func (s *server) addGet(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("session_id")
 	s.admin.mu.Lock()
-	defer s.admin.mu.Unlock()
 	p := s.admin.adds[sid]
 	if p == nil {
 		p = &addPanel{}
 	}
-	writeJSON(w, http.StatusOK, s.addSnapshot(p))
+	out, mounted := s.addSnapshot(p)
+	s.admin.mu.Unlock()
+	out["models_changed"] = mounted && s.reload() == nil
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) addPost(w http.ResponseWriter, r *http.Request) {
@@ -829,13 +839,13 @@ func (s *server) addPost(w http.ResponseWriter, r *http.Request) {
 		s.admin.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "Une étape est déjà en cours."})
 		return
-	case p.w != nil && func() bool { b, _ := p.w.Status(); return b }():
+	case p.w != nil && func() bool { b, _, _ := p.w.Status(); return b }():
 		s.admin.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "Téléchargement en cours."})
 		return
 	case msg == "/cancel":
 		*p = addPanel{}
-		out := s.addSnapshot(p)
+		out, _ := s.addSnapshot(p)
 		s.admin.mu.Unlock()
 		out["models_changed"] = false
 		writeJSON(w, http.StatusOK, out)
@@ -861,8 +871,8 @@ func (s *server) addPost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.admin.mu.Lock()
 	p.busy, p.reply, p.choices, p.secret, p.active = false, reply, choices, secret, !done
-	out := s.addSnapshot(p)
+	out, mounted := s.addSnapshot(p)
 	s.admin.mu.Unlock()
-	out["models_changed"] = changed
+	out["models_changed"] = changed || (mounted && s.reload() == nil)
 	writeJSON(w, http.StatusOK, out)
 }

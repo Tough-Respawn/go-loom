@@ -35,6 +35,13 @@ Prérequis : Go 1.27 pour compiler.
 go build -o go-loom.exe ./cmd/go-loom
 ```
 
+Installation guidée : `go-loom.exe setup` (ou `setup --yes`) installe le binaire llama.cpp
+officiel adapté à la machine (CUDA, Vulkan ou CPU) dans `var/runtime/llama/`, propose un
+premier modèle selon la mémoire disponible, le télécharge (reprise après coupure) et le
+calibre ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
+binaire ni modèle local et sans distant, go-loom le propose au premier lancement dans un
+terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent un modèle.
+
 go-loom lit ses fichiers dans le dossier courant. Déclare au moins un modèle dans
 `models/remote/<id>/model.toml` :
 

@@ -18,6 +18,10 @@ import (
 
 // TestMain : le binaire de test se relance en faux llama-server (GOLOOM_FAKE_LOAD).
 func TestMain(m *testing.M) {
+	if v, ok := os.LookupEnv("GOLOOM_FAKE_VERSION"); ok && len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Fprintln(os.Stderr, v)
+		os.Exit(0)
+	}
 	switch os.Getenv("GOLOOM_FAKE_LOAD") {
 	case "":
 		os.Exit(m.Run())

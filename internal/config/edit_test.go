@@ -43,6 +43,27 @@ func TestDocGroupStampReplacedOnce(t *testing.T) { // CAL-44
 	}
 }
 
+func TestDocTables(t *testing.T) { // CAL-06, CAL-44
+	d := ParseDoc("# machine\n[chat]\nweb_port = 8100\n\n[server]\n# chemin\nport = 18091\n")
+	d.SetIn("server", "bin", "C:/llama/llama-server.exe")
+	d.SetIn("server", "port", 18092)
+	d.SetIn("chat", "default_model", "m")
+	d.ReplaceTable("bench", Field{"context", 16384}, Field{"context_mecanisme", "vitesse"})
+	d.ReplaceTable("bench", Field{"context", 32768})
+	want := "# machine\n[chat]\nweb_port = 8100\ndefault_model = \"m\"\n\n[server]\n# chemin\nport = 18092\nbin = \"C:/llama/llama-server.exe\"\n\n[bench]\ncontext = 32768\n"
+	if got := d.String(); got != want {
+		t.Fatalf("document :\n%s\nattendu :\n%s", got, want)
+	}
+	if !d.HasTable("bench") || d.HasTable("override") {
+		t.Fatal("HasTable")
+	}
+	e := ParseDoc("")
+	e.SetIn("server", "bin", "x")
+	if e.String() != "[server]\nbin = \"x\"\n" {
+		t.Fatalf("fichier vide : %q", e.String())
+	}
+}
+
 func TestDocWriteFileAtomic(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "model.toml")
 	writeFile(t, p, "# c\nrepo = \"r\"\n")

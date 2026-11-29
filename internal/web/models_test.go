@@ -221,7 +221,7 @@ func (f *fakeWizard) Step(m string) (string, []string, bool, bool, bool) {
 	f.steps = append(f.steps, m)
 	return "Local ou distant ?", []string{"local", "distant"}, false, false, false
 }
-func (f *fakeWizard) Status() (bool, string) { return false, "" }
+func (f *fakeWizard) Status() (bool, string, bool) { return false, "", false }
 
 func TestAdminAddPanel(t *testing.T) { // WEB-47
 	h, _ := adminServer(t, nil, func(string) Wizard { return &fakeWizard{} })

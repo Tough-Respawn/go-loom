@@ -121,9 +121,13 @@ func (g *GitHub) Check(ctx context.Context, bin string, prs []int, rebuildHint, 
 	reuse := cached.Error == "" && cached.Latest != nil && slices.Equal(cached.TrackPRs, prs) && now-cached.CheckedAt < ttl.Seconds()
 	res := Result{CheckedAt: now, ServerBin: bin, TrackPRs: prs}
 	res.CurrentBuild, _ = BinaryBuild(bin)
-	if reuse {
+	switch {
+	case reuse:
 		res.CheckedAt, res.Latest, res.PRs = cached.CheckedAt, cached.Latest, cached.PRs
-	} else {
+	case res.CurrentBuild == 0:
+		// Build courante illisible : aucun bandeau possible, inutile d'interroger GitHub.
+		res.Error = "build du binaire illisible"
+	default:
 		res.Latest, res.PRs, res.Error = g.fetchState(ctx, prs)
 	}
 	if res.Error == "" {

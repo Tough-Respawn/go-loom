@@ -259,6 +259,10 @@ func TestCheckUsesDayCache(t *testing.T) { // MOD-28
 	if r.Notice != nil || r.CurrentBuild != 9100 || g.hits != hits {
 		t.Fatalf("seconde passe : %+v, %d requêtes", r, g.hits-hits)
 	}
+	hits = g.hits
+	if r := gh.Check(context.Background(), filepath.Join(t.TempDir(), "absent.exe"), nil, "", filepath.Join(t.TempDir(), "c.json"), time.Hour); r.Notice != nil || g.hits != hits {
+		t.Fatalf("binaire illisible : %+v, %d requêtes", r, g.hits-hits)
+	}
 	g.status = 500
 	if r := gh.Check(context.Background(), self, nil, "", filepath.Join(t.TempDir(), "c.json"), time.Hour); r.Notice != nil || r.Error == "" {
 		t.Fatalf("hors ligne : %+v", r)

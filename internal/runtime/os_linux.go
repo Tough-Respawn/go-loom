@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // sysAttr : nouvelle session (groupe tuable d'un coup) et SIGKILL si go-loom meurt,
@@ -77,6 +78,22 @@ func CPUTimes() (idle, total uint64, ok bool) {
 		}
 	}
 	return idle, total, true
+}
+
+// IsTerminal : f est un vrai terminal (/dev/null et les pipes n'en sont pas).
+func IsTerminal(f *os.File) bool {
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&t)))
+	return errno == 0
+}
+
+// FreeDiskGB : espace libre du disque qui porte path, en Go entiers ; 0 si inconnu.
+func FreeDiskGB(path string) int {
+	var st syscall.Statfs_t
+	if syscall.Statfs(path, &st) != nil {
+		return 0
+	}
+	return int(st.Bavail * uint64(st.Bsize) >> 30)
 }
 
 // RAMTotalMB : RAM physique totale, 0 si inconnue.

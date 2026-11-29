@@ -20,6 +20,17 @@ func TestMemoryProbes(t *testing.T) { // CAL-30, CAL-38
 	}
 }
 
+func TestNullDeviceIsNotATerminal(t *testing.T) { // CAL-01, MOD-29
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if IsTerminal(f) {
+		t.Fatal("le périphérique nul passe pour un terminal : l'installeur poserait des questions sans personne")
+	}
+}
+
 func TestSpawnStopKillsChild(t *testing.T) { // DEP-02
 	self, _ := os.Executable()
 	cmd := exec.Command(self, "-test.run=^$")

@@ -211,7 +211,7 @@ func (j *Job) Run(ctx context.Context) {
 		j.Message = fmt.Sprintf("Échec du téléchargement de « %s » :\n%v\nRelance /add-model, ou pose le fichier à la main — la reprise est automatique au premier lancement du modèle.", j.ID, err)
 		return
 	}
-	model := filepath.Join(j.Dir, filepath.FromSlash(j.Files[0]))
+	model := weightsPath(j.Dir, j.Files[0])
 	meta, _ := Finalize(j.Dir, model)
 	var loadable *bool
 	cause := "binaire llama-server introuvable"
@@ -239,6 +239,15 @@ func (j *Job) Run(ctx context.Context) {
 		j.Message += "\n(test de chargement non concluant : " + cause + ")"
 	}
 	j.Mounted = true
+}
+
+// weightsPath : fichier de poids relatif au dossier du modèle ; un chemin absolu est
+// gardé (jointure pathlib de Loom, MOD-20).
+func weightsPath(dir, name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(dir, filepath.FromSlash(name))
 }
 
 func dirGB(dir string) float64 {
