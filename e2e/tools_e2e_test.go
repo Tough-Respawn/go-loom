@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -99,6 +100,70 @@ func TestBinaryRunsCalcDateNotesMemoryAndSSRFGuard(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "var", "memory", "memory.db")); err != nil {
 		t.Fatalf("base épisodique : %v", err)
+	}
+}
+
+// MEM-06, OUT-43, OUT-44 sur le binaire : le plan et les notes passent d'un tour à
+// l'autre, sont écrits dans session.json et relus après redémarrage.
+func TestBinaryKeepsTodosAndNotesAcrossTurnsAndRestart(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{
+			call("c1", "write_note", `{"note":"port=8765"}`),
+			call("c2", "manage_todos", `{"todos":[{"content":"A","status":"completed"},{"content":"B","status":"wip"}]}`),
+		}},
+		fakellm.Reply{Text: []string{"noté"}},
+		fakellm.Reply{Calls: []fakellm.Call{call("d1", "read_note", `{}`)}},
+		fakellm.Reply{Text: []string{"relu"}},
+		fakellm.Reply{Calls: []fakellm.Call{call("e1", "read_note", `{}`)}},
+		fakellm.Reply{Text: []string{"toujours là"}},
+	)
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	// Sans réflexion ni titre inféré : seules les requêtes des tours atteignent le faux modèle.
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\nreflect_enabled = false\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(root)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	bin := buildBinary(t)
+	base := fmt.Sprintf("http://127.0.0.1:%d/", port)
+
+	stop := startCmd(t, bin, root)
+	resp, err := http.PostForm(base+"session/new", url.Values{"title": {"Plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row struct{ ID string }
+	json.NewDecoder(resp.Body).Decode(&row)
+	resp.Body.Close()
+	for _, m := range []string{"note", "relis"} {
+		if sse := chat(t, base, m); !strings.Contains(sse, `"type":"done"`) {
+			t.Fatalf("flux : %s", sse)
+		}
+	}
+	stop()
+	startCmd(t, bin, root)
+	if sse := chat(t, base, "relis encore"); !strings.Contains(sse, `"type":"done"`) {
+		t.Fatalf("flux après redémarrage : %s", sse)
+	}
+	got := toolResults(fake)
+	if got["d1"] != "Notes (1) :\n1. port=8765" || got["e1"] != "Notes (1) :\n1. port=8765" {
+		t.Fatalf("read_note : %q", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "var", "sessions", row.ID, "session.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess struct {
+		Conversation struct {
+			Todos, Notes any
+		} `json:"conversation"`
+	}
+	json.Unmarshal(raw, &sess)
+	todos, _ := json.Marshal(sess.Conversation.Todos)
+	notes, _ := json.Marshal(sess.Conversation.Notes)
+	if string(todos) != `[{"content":"A","status":"done"},{"content":"B","status":"in_progress"}]` || string(notes) != `["port=8765"]` {
+		t.Fatalf("session.json : todos %s, notes %s", todos, notes)
 	}
 }
 

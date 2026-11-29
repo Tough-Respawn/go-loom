@@ -424,7 +424,8 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	history := slices.Clone(l.s.Conv.Messages)
 	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
 		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly, Vision: t.m.Vision,
-		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID}
+		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID,
+		Work: s.work(l)}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	if len(history) == 0 || history[len(history)-1]["role"] != "user" {
@@ -482,6 +483,33 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	// Le message user part tel quel, images en ligne comprises (WEB-14).
 	_, _, err := a.TurnMessage(ctx, history[:len(history)-1], history[len(history)-1], t.on)
 	return err
+}
+
+// work rend la mémoire de travail de la session (MEM-06, OUT-43, OUT-44) : chaque appel
+// la lit dans la conversation et l'y réécrit sous l.mu, session.json sauvé si elle a
+// changé. Rien n'est gardé hors de la conversation : un reset est vu à l'appel suivant.
+func (s *server) work(l *live) tools.EditWork {
+	return func(fn func(*tools.Work)) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		c := &l.s.Conv
+		var w tools.Work
+		raw, _ := json.Marshal(map[string]any{"todos": c.Todos, "notes": c.Notes})
+		json.Unmarshal(raw, &w) // lecture tolérante : un élément illisible est sauté
+		todos, notes := slices.Clone(w.Todos), slices.Clone(w.Notes)
+		fn(&w)
+		if slices.Equal(todos, w.Todos) && slices.Equal(notes, w.Notes) {
+			return
+		}
+		c.Todos, c.Notes = []any{}, []any{}
+		for _, t := range w.Todos { // forme de Loom : {content, status}
+			c.Todos = append(c.Todos, map[string]any{"content": t.Content, "status": t.Status})
+		}
+		for _, n := range w.Notes {
+			c.Notes = append(c.Notes, n)
+		}
+		s.save(l)
+	}
 }
 
 // extra rend l'extra_body d'un tour : thinking coupé en local (AGT-33).

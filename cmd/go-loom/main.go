@@ -294,8 +294,8 @@ func run() error {
 			}, toolNames)
 		},
 	}
-	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
-	work := map[string]func(*tools.Work) tools.Spec{
+	// Outils à mémoire de travail : todos et notes de la session (MEM-06).
+	work := map[string]func(tools.EditWork) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
 	// Session privée : la mémoire partagée est en lecture seule (SEC-22).
@@ -418,7 +418,10 @@ func run() error {
 	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
 	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
-		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
+		edit := env.Work // todos et notes de la session, dans session.json (MEM-06)
+		if edit == nil {
+			edit = (&tools.Work{}).Edit // amorçage du cache : schémas seulement
+		}
 		cut := privateCut(env)
 		blind := false
 		for _, name := range env.Active {
@@ -432,7 +435,7 @@ func run() error {
 			if mk := makers[name]; mk != nil {
 				specs = append(specs, mk(env))
 			} else if wk := work[name]; wk != nil {
-				specs = append(specs, wk(w))
+				specs = append(specs, wk(edit))
 			}
 		}
 		ext, gone := mcpSpecs(env)

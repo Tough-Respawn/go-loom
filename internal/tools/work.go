@@ -15,6 +15,13 @@ type Work struct {
 	Notes []string `json:"notes"`
 }
 
+// EditWork applique fn à la mémoire de travail d'une session : la couche web la lit et
+// la réécrit dans la conversation sous le verrou de la session (MEM-06).
+type EditWork func(fn func(*Work))
+
+// Edit est l'EditWork d'une mémoire tenue en mémoire seule (tests, amorçage).
+func (w *Work) Edit(fn func(*Work)) { fn(w) }
+
 // Todo : une tâche du plan (OUT-43).
 type Todo struct {
 	Content string `json:"content"`
@@ -51,7 +58,7 @@ func renderTodos(items []Todo) string {
 }
 
 // ManageTodos rend l'outil manage_todos (OUT-43) : remplace le plan en entier.
-func ManageTodos(w *Work) Spec {
+func ManageTodos(edit EditWork) Spec {
 	return Spec{
 		Name: "manage_todos",
 		Description: "Your plan for a multi-step request: post it, then re-emit the FULL list " +
@@ -108,7 +115,7 @@ func ManageTodos(w *Work) Spec {
 				}
 				clean = append(clean, Todo{content, status})
 			}
-			w.Todos = clean
+			edit(func(w *Work) { w.Todos = clean })
 			return renderTodos(clean), nil
 		},
 	}
@@ -144,7 +151,7 @@ func truthy(v any) bool {
 }
 
 // WriteNote rend l'outil write_note (OUT-44).
-func WriteNote(w *Work) Spec {
+func WriteNote(edit EditWork) Spec {
 	return Spec{
 		Name: "write_note",
 		Description: "Saves a durable session note (paths, key values, decisions, progress). " +
@@ -172,22 +179,28 @@ func WriteNote(w *Work) Spec {
 				return "", Errorf("note trop longue (%d car., max 4000) : "+
 					"résume l'essentiel (chemins, valeurs, décisions), pas le contenu brut", n)
 			}
-			if truthy(args["replace"]) {
-				w.Notes = []string{note}
-			} else {
-				if len(w.Notes) >= 50 {
-					return "", Errorf("trop de notes (%d, max 50) : "+
+			var out string
+			var err error
+			edit(func(w *Work) {
+				switch {
+				case truthy(args["replace"]):
+					w.Notes = []string{note}
+				case len(w.Notes) >= 50:
+					err = Errorf("trop de notes (%d, max 50) : "+
 						"relis-les (read_note) et réécris une synthèse avec replace=true", len(w.Notes))
+					return
+				default:
+					w.Notes = append(w.Notes, note)
 				}
-				w.Notes = append(w.Notes, note)
-			}
-			return renderNotes(w.Notes), nil
+				out = renderNotes(w.Notes)
+			})
+			return out, err
 		},
 	}
 }
 
 // ReadNote rend l'outil read_note (OUT-44).
-func ReadNote(w *Work) Spec {
+func ReadNote(edit EditWork) Spec {
 	return Spec{
 		Name: "read_note",
 		Description: "Re-reads your session notes (durable memory written with write_note). " +
@@ -195,7 +208,10 @@ func ReadNote(w *Work) Spec {
 			"forgotten something: your notes survive context purging, tool results " +
 			"don't. Cheaper than re-reading a file.",
 		Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
-		Run:        func(map[string]any) (string, error) { return renderNotes(w.Notes), nil },
+		Run: func(map[string]any) (out string, err error) {
+			edit(func(w *Work) { out = renderNotes(w.Notes) })
+			return out, nil
+		},
 	}
 }
 
