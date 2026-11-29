@@ -35,6 +35,8 @@ type live struct {
 	stop   bool               // STOP demandé pour la génération en cours (WEB-25)
 	cancel context.CancelFunc // coupe l'appel modèle en cours
 	active bool               // un flux est ouvert (WEB-32)
+	// refocus : la note de recentrage a été traitée (CTX-10, état de session de la boucle).
+	refocus bool
 }
 
 func (l *live) tryLock() bool {
