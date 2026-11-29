@@ -24,21 +24,41 @@ type Remote struct {
 	Strong                     bool // palier fort, défaut true (MOD-36)
 }
 
+// Server regroupe [server], [override] et les défauts machine (CFG-07, CFG-08, CFG-12).
+type Server struct {
+	Port, Context, NParallel int
+	Bin                      string
+	LogVerbosity             int  // -lv du journal par modèle, 0 = aucun fichier
+	HeadroomMB               int  // gpu_kv_headroom_mb
+	StartTimeout             int  // secondes (CFG-19)
+	UBatch, Batch            int  // 0 = absent
+	CheckpointMinStep        int  // 0 = absent
+	OverrideNGL              *int // [override] n_gpu_layers, nil = auto
+	OverrideThreads          int  // [override] threads, 0 = auto
+}
+
 // Config est la configuration effective.
 type Config struct {
 	WebPort, ServerPort int
 	MaxIters            int
+	MaxTokens           int // plafond de sortie des locaux (MOD-34)
 	RequestTimeout      int
 	MaxRetries          int
-	DefaultModel        string
+	DefaultModel        string // résolu (MOD-08)
 	Workspace           string
 	ReadFileMax         int
 	Enabled             []string
+	Server              Server
+	ModelsRoots         []string // absolues, ordonnées (MOD-01)
+	Locals              []Local  // triés par id
+	Ignored             []string // une ligne par local ignoré, pour stderr (MOD-02)
 	Remotes             []Remote // triés par id
+
+	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
 }
 
 // Load lit config/local.toml sous la racine de données, par-dessus les défauts
-// embarqués, puis découvre les modèles distants.
+// embarqués, puis découvre les modèles locaux et distants.
 func Load(root string) (*Config, error) {
 	var merged map[string]any
 	if _, err := toml.Decode(defaultsTOML, &merged); err != nil {
@@ -49,22 +69,70 @@ func Load(root string) (*Config, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	contextInLocal := integer(table(local, "server")["context"]) != 0
 	merge(merged, local)
 
-	chat, tools, server := table(merged, "chat"), table(merged, "tools"), table(merged, "server")
+	chat, tools, server, over := table(merged, "chat"), table(merged, "tools"), table(merged, "server"), table(merged, "override")
 	c := &Config{
 		WebPort:        integer(chat["web_port"]),
 		ServerPort:     integer(server["port"]),
 		MaxIters:       integer(chat["max_iters"]),
+		MaxTokens:      integer(chat["max_tokens"]),
 		RequestTimeout: integer(chat["request_timeout"]),
 		MaxRetries:     integer(chat["max_retries"]),
-		DefaultModel:   text(chat["default_model"]),
 		Workspace:      text(tools["workspace_dir"]),
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
+		Server: Server{
+			Port:              integer(server["port"]),
+			Context:           integer(server["context"]),
+			NParallel:         integer(server["n_parallel"]),
+			Bin:               text(server["bin"]),
+			LogVerbosity:      integer(server["log_verbosity"]),
+			HeadroomMB:        integer(server["gpu_kv_headroom_mb"]),
+			StartTimeout:      integer(server["start_timeout"]),
+			UBatch:            integer(server["ubatch"]),
+			Batch:             integer(server["batch"]),
+			CheckpointMinStep: integer(server["checkpoint_min_step"]),
+			OverrideThreads:   integer(over["threads"]),
+		},
+		contextInLocal: contextInLocal,
 	}
-	c.Remotes = discoverRemotes(root, strs(table(merged, "storage")["models_root"]), table(merged, "remote"))
+	if v, ok := over["n_gpu_layers"]; ok {
+		n := integer(v)
+		c.Server.OverrideNGL = &n
+	}
+	for _, r := range strs(table(merged, "storage")["models_root"]) {
+		if !filepath.IsAbs(r) {
+			r = filepath.Join(root, r)
+		}
+		c.ModelsRoots = append(c.ModelsRoots, filepath.Clean(r))
+	}
+	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
+	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
+	c.DefaultModel = defaultModel(text(chat["default_model"]), c.Locals, c.Remotes)
 	return c, nil
+}
+
+// defaultModel : `[chat] default_model`, sinon le premier local, sinon le premier
+// distant ; sans local, un défaut qui n'est pas un distant connu cède au premier
+// distant (MOD-08).
+func defaultModel(want string, locals []Local, remotes []Remote) string {
+	if len(locals) > 0 {
+		if want == "" {
+			return locals[0].ID
+		}
+		return want
+	}
+	for _, r := range remotes {
+		if r.ID == want {
+			return want
+		}
+	}
+	if len(remotes) > 0 {
+		return remotes[0].ID
+	}
+	return want
 }
 
 // merge applique `over` sur `base` : récursif pour les tables, remplacement en bloc
@@ -83,13 +151,10 @@ func merge(base, over map[string]any) {
 
 // discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en
 // cas d'id en double (MOD-01, MOD-30).
-func discoverRemotes(root string, roots []string, base map[string]any) []Remote {
+func discoverRemotes(roots []string, base map[string]any) []Remote {
 	seen := map[string]bool{}
 	var out []Remote
 	for _, r := range roots {
-		if !filepath.IsAbs(r) {
-			r = filepath.Join(root, r)
-		}
 		entries, _ := os.ReadDir(filepath.Join(r, "remote"))
 		for _, e := range entries {
 			id := e.Name()
