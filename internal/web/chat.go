@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -365,7 +366,8 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l.mu.Lock()
 	history := slices.Clone(l.s.Conv.Messages)
 	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
-		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly}
+		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly,
+		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides)}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	var reg *tools.Registry

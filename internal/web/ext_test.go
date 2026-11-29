@@ -1,0 +1,141 @@
+package web
+
+import (
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	"github.com/Tough-Respawn/go-loom/internal/skills"
+	"github.com/Tough-Respawn/go-loom/internal/tools"
+)
+
+// skillOptions : options de test avec un store de skills et use_skill dans les outils.
+func skillOptions(t *testing.T, fake *fakellm.Server) (Options, *skills.Store) {
+	o := testOptions(t, fake)
+	d := t.TempDir()
+	st := &skills.Store{LoomDir: filepath.Join(d, "loom"), UserDir: filepath.Join(d, "user"), LearnedDir: filepath.Join(d, "learned")}
+	if err := st.Materialize(); err != nil {
+		t.Fatal(err)
+	}
+	o.SkillStore, o.Skills, o.SkillNames = st, st.Catalog, st.Names
+	o.NewTools = func(env ToolEnv) *tools.Registry {
+		active := func() []skills.Skill { return skills.Effective(st.All(), env.DisabledSkills, env.SkillOverrides) }
+		return tools.NewRegistry(tools.ListDir(env.Workspace), skills.UseSkill(active, []string{"list_dir", "use_skill"}))
+	}
+	return o, st
+}
+
+// WEB-57, EXT-07, EXT-09 : créer, lire, supprimer.
+func TestSkillRoutesCreateGetDelete(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	o, st := skillOptions(t, fake)
+	h := New(o)
+	rec := post(h, "/skill/create", url.Values{"name": {"Mon Skill!"}, "description": {"d"}})
+	if got := decodeJSON(t, rec); rec.Code != 200 || got["ok"] != true || got["name"] != "mon-skill" {
+		t.Fatalf("création : %d %v", rec.Code, got)
+	}
+	b, _ := os.ReadFile(filepath.Join(st.UserDir, "mon-skill", "SKILL.md"))
+	if !strings.Contains(string(b), "name: mon-skill") {
+		t.Fatalf("fichier : %q", b)
+	}
+	if rec := post(h, "/skill/create", url.Values{"name": {"Mon Skill!"}}); rec.Code != 409 || decodeJSON(t, rec)["error"] != "un skill « mon-skill » existe déjà" {
+		t.Fatalf("doublon : %d", rec.Code)
+	}
+	if rec := post(h, "/skill/create", url.Values{"name": {"a"}}); rec.Code != 400 {
+		t.Fatalf("nom court : %d", rec.Code)
+	}
+	g := decodeJSON(t, get(h, "/skill?name=mon-skill"))
+	if g["origin"] != "user" || g["deletable"] != true || g["has_override"] != false || g["editable_on_disk"] != true ||
+		g["learned"] != false || g["description"] != "d" || !strings.HasPrefix(g["source"].(string), "---\nname: mon-skill") {
+		t.Fatalf("GET /skill : %v", g)
+	}
+	if rec := get(h, "/skill?name=inconnu"); rec.Code != 404 || decodeJSON(t, rec)["error"] != "skill inconnu : inconnu" {
+		t.Fatalf("inconnu : %d", rec.Code)
+	}
+	rec = post(h, "/skill/delete", url.Values{"name": {"debugging"}})
+	if rec.Code != 403 || decodeJSON(t, rec)["error"] != "seuls les skills appris ou ajoutés par l'utilisateur sont supprimables (pour un skill du package ou d'un plugin : décoche-le)" {
+		t.Fatalf("suppression d'un skill du package : %d", rec.Code)
+	}
+	if _, err := os.Stat(filepath.Join(st.LoomDir, "debugging")); err != nil {
+		t.Fatal("skill du package supprimé")
+	}
+	if rec := post(h, "/skill/delete", url.Values{"name": {"mon-skill"}}); rec.Code != 200 || decodeJSON(t, rec)["ok"] != true {
+		t.Fatalf("suppression : %d", rec.Code)
+	}
+	if _, err := os.Stat(filepath.Join(st.UserDir, "mon-skill")); !os.IsNotExist(err) {
+		t.Fatal("dossier encore présent")
+	}
+	if rec := post(h, "/skill/delete", url.Values{"name": {"mon-skill"}}); rec.Code != 404 {
+		t.Fatalf("suppression d'un inconnu : %d", rec.Code)
+	}
+}
+
+// EXT-06 : override de session (nom conservé), écriture globale qui l'efface.
+func TestSkillSaveScopes(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	o, st := skillOptions(t, fake)
+	h := New(o)
+	override := "---\nname: autre\ndescription: neuve\n---\ncorps"
+	rec := post(h, "/skill/save", url.Values{"name": {"debugging"}, "body": {override}})
+	if got := decodeJSON(t, rec); got["ok"] != true || got["scope"] != "session" {
+		t.Fatalf("save session : %v", got)
+	}
+	g := decodeJSON(t, get(h, "/skill?name=debugging"))
+	if g["has_override"] != true || g["source"] != override || g["name"] != "debugging" {
+		t.Fatalf("override : %v", g)
+	}
+	if conv := conversation(t, o, focusID(h)); conv["skill_overrides"].(map[string]any)["debugging"] != override {
+		t.Fatalf("override non persisté : %v", conv["skill_overrides"])
+	}
+	rec = post(h, "/skill/save", url.Values{"name": {"debugging"}, "body": {"---\nname: debugging\ndescription: globale\n---\nb"}, "scope": {"global"}})
+	if got := decodeJSON(t, rec); got["scope"] != "global" {
+		t.Fatalf("save global : %v", got)
+	}
+	if s, _ := st.Find("debugging"); s.Description != "globale" {
+		t.Fatalf("fichier non réécrit : %+v", s)
+	}
+	if g := decodeJSON(t, get(h, "/skill?name=debugging")); g["has_override"] != false {
+		t.Fatalf("override non effacé : %v", g)
+	}
+	if rec := post(h, "/skill/save", url.Values{"name": {"x"}, "body": {"y"}}); rec.Code != 404 {
+		t.Fatalf("save d'un inconnu : %d", rec.Code)
+	}
+}
+
+// EXT-03, EXT-04, EXT-06 : catalogue au prompt, use_skill, désactivation par session.
+func TestSkillCatalogAndUseSkillInTurn(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{{ID: "c1", Name: "use_skill", Args: []string{`{"name":"DEBUGGING"}`}}}},
+		fakellm.Reply{Text: []string{"ok"}},
+		fakellm.Reply{Calls: []fakellm.Call{{ID: "c2", Name: "use_skill", Args: []string{`{"name":"debugging"}`}}}},
+		fakellm.Reply{Text: []string{"ok"}},
+	)
+	defer fake.Close()
+	o, _ := skillOptions(t, fake)
+	h := New(o)
+	evs := events(t, serve(h, chatReq(msg("bug"))))
+	system := fake.Requests()[0].Body["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if !strings.Contains(system, "# Skills disponibles\n") || strings.Count(system, "\n- debugging : ") != 1 {
+		t.Fatalf("catalogue absent du prompt : %q", system)
+	}
+	res := find(evs, "tool_result")
+	if res["ok"] != true || !strings.HasPrefix(res["out_full"].(string), "Base directory for this skill: ") {
+		t.Fatalf("use_skill : %v", res)
+	}
+	if rec := post(h, "/skills", url.Values{"skill": {"code-review", "trust-boundary"}}); rec.Code != 204 {
+		t.Fatalf("POST /skills : %d", rec.Code)
+	}
+	evs = events(t, serve(h, chatReq(msg("encore"))))
+	system = fake.Requests()[2].Body["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if strings.Contains(system, "- debugging") {
+		t.Fatal("skill désactivé encore au catalogue")
+	}
+	if res := find(evs, "tool_result"); res["ok"] != false || !strings.Contains(res["out_full"].(string), "skill inconnu 'debugging'") {
+		t.Fatalf("use_skill d'un skill désactivé : %v", res)
+	}
+}

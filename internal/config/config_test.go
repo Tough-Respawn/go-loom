@@ -66,6 +66,19 @@ func TestSessionKeys(t *testing.T) {
 	}
 }
 
+// EXT-02, EXT-12, MOD-38 : clés des extensions, défauts de Loom.
+func TestExtensionKeys(t *testing.T) {
+	c, _ := Load(t.TempDir())
+	if c.SkillsDir != "loom/skills" || c.UserSkillsDir != "var/skills_user" || c.PluginsRoot != "loom/plugins" || len(c.DispatchModels) != 0 {
+		t.Fatalf("défauts : %+v", c)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\ndispatch_models = [\"a\", \"b\"]\n")
+	if c, _ = Load(root); len(c.DispatchModels) != 2 || c.DispatchModels[1] != "b" {
+		t.Fatalf("surcharge : %v", c.DispatchModels)
+	}
+}
+
 func TestLocalOverridesKeyByKeyAndReplacesArrays(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nweb_port = 8100\n[tools]\nenabled = [\"read_file\"]\n")

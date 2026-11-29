@@ -69,6 +69,10 @@ type Config struct {
 	LearnedSkillsDir                    string
 	ReflectEnabled                      bool
 	ReflectMinActions                   int
+
+	// Extensions (09-extensions-delegation.md) ; chemins relatifs à la racine de données.
+	SkillsDir, UserSkillsDir, PluginsRoot string
+	DispatchModels                        []string // [chat] dispatch_models (MOD-38)
 }
 
 // WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
@@ -135,6 +139,10 @@ func Load(root string) (*Config, error) {
 		LearnedSkillsDir:  text(chat["learned_skills_dir"]),
 		ReflectEnabled:    chat["reflect_enabled"] == true,
 		ReflectMinActions: integer(chat["reflect_min_actions"]),
+		SkillsDir:         text(chat["skills_dir"]),
+		UserSkillsDir:     text(chat["user_skills_dir"]),
+		PluginsRoot:       text(chat["plugins_root"]),
+		DispatchModels:    strs(chat["dispatch_models"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
 	perm := table(merged, "permissions")

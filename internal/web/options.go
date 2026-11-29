@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
@@ -32,6 +33,9 @@ type ToolEnv struct {
 	Scratch   string   // bac à sable de la session
 	Active    []string // outils actifs de la session, dans l'ordre d'annonce
 	Private   bool     // session privée : outils sortants retirés (SEC-21 à SEC-24)
+	// Skills de la session (use_skill ne voit que les actifs, overrides appliqués, EXT-04).
+	DisabledSkills []string
+	SkillOverrides map[string]string
 }
 
 // Options configure le serveur.
@@ -54,6 +58,7 @@ type Options struct {
 	// noms connus (/skills). Nil : aucun skill.
 	Skills     func(disabled []string, overrides map[string]string) string
 	SkillNames func() []string
+	SkillStore *skills.Store // routes /skill* (WEB-57) ; nil = aucune
 
 	// Identité (CTX-16, MEM-01) et fiche projet (CTX-17).
 	IdentitySoul, IdentityUser, IdentityMemory string

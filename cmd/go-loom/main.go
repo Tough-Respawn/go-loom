@@ -19,6 +19,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/searxng"
+	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 	"github.com/Tough-Respawn/go-loom/internal/web"
 )
@@ -110,10 +111,15 @@ func run() error {
 	webCfg.FetchPages, webCfg.MaxCharsPerPage, webCfg.FetchMaxBytes = ws.FetchPages, ws.MaxCharsPerPage, ws.FetchMaxBytes
 	webCfg.EnsureSearxng = (&searxng.Manager{Root: root}).EnsureRunning
 	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
+	skillStore := &skills.Store{LoomDir: abs(cfg.SkillsDir), UserDir: abs(cfg.UserSkillsDir), LearnedDir: abs(cfg.LearnedSkillsDir)}
+	if err := skillStore.Materialize(); err != nil { // EXT-11 : skills livrés sur une installation neuve
+		fmt.Fprintf(os.Stderr, "[go-loom] skills livrés non écrits dans %s : %v\n", skillStore.LoomDir, err)
+	}
 
 	// Outils construits par session, liés à son dossier de travail (WEB-31).
 	// ponytail: read_image absent tant que la session ne connaît pas la vision du modèle
 	// (tools.ReadImage + Registry.MarkUnavailable(VisionUnavailable), OUT-20).
+	var toolNames []string // tous les outils connus : use_skill y reconnaît un outil pris pour un skill
 	makers := map[string]func(web.ToolEnv) tools.Spec{
 		"find_files":       func(env web.ToolEnv) tools.Spec { return tools.FindFiles(env.Workspace) },
 		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace) },
@@ -146,10 +152,21 @@ func run() error {
 			return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold)
 		},
 		"remember": func(web.ToolEnv) tools.Spec { return tools.Remember(mem, identity) },
+		"use_skill": func(env web.ToolEnv) tools.Spec { // EXT-04 : skills actifs de la session, relus à chaque appel
+			return skills.UseSkill(func() []skills.Skill {
+				return skills.Effective(skillStore.All(), env.DisabledSkills, env.SkillOverrides)
+			}, toolNames)
+		},
 	}
 	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
 	work := map[string]func(*tools.Work) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
+	}
+	for name := range makers {
+		toolNames = append(toolNames, name)
+	}
+	for name := range work {
+		toolNames = append(toolNames, name)
 	}
 	// Outils qui sortent de la machine, retirés d'une session privée (SEC-21).
 	egress := map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "remember": true}
@@ -192,6 +209,7 @@ func run() error {
 		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens,
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
+		SkillStore:       skillStore, Skills: skillStore.Catalog, SkillNames: skillStore.Names,
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
 	if err != nil {
