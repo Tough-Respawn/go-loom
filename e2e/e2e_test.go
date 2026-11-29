@@ -45,6 +45,18 @@ func buildBinary(t *testing.T) string {
 	return bin
 }
 
+// turnRequests rend les requêtes du tour : réflexion et titre (sans outils) et amorçage
+// (max_tokens 1) tournent en fond et peuvent arriver avant la lecture du test.
+func turnRequests(fake *fakellm.Server) []fakellm.Request {
+	var out []fakellm.Request
+	for _, r := range fake.Requests() {
+		if r.Body["tools"] != nil && r.Body["max_tokens"] != 1.0 {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func freePort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -225,9 +237,9 @@ func TestBinaryFileAndShellTools(t *testing.T) {
 	io.ReadAll(resp.Body)
 	resp.Body.Close()
 
-	reqs := fake.Requests()
+	reqs := turnRequests(fake)
 	if len(reqs) != len(calls)+1 {
-		t.Fatalf("%d requêtes au modèle", len(reqs))
+		t.Fatalf("%d requêtes du tour au modèle", len(reqs))
 	}
 	results := map[string]string{}
 	for _, m := range reqs[len(reqs)-1].Body["messages"].([]any) {
@@ -298,9 +310,9 @@ func TestBinaryVisionBrowserAndMonitor(t *testing.T) {
 	io.ReadAll(resp.Body)
 	resp.Body.Close()
 
-	reqs := fake.Requests()
+	reqs := turnRequests(fake)
 	if len(reqs) != len(calls)+1 {
-		t.Fatalf("%d requêtes au modèle", len(reqs))
+		t.Fatalf("%d requêtes du tour au modèle", len(reqs))
 	}
 	names := []string{}
 	for _, tl := range reqs[0].Body["tools"].([]any) {

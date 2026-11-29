@@ -103,7 +103,7 @@ func TestBinaryServesLocalModels(t *testing.T) {
 	if !strings.Contains(string(raw), "bonjour") {
 		t.Fatalf("flux : %s", raw)
 	}
-	reqs := fake.Requests()
+	reqs := turnRequests(fake)
 	if len(reqs) != 1 {
 		t.Fatalf("%d requêtes reçues", len(reqs))
 	}
