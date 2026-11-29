@@ -7,8 +7,28 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+  display: flex; background: var(--bg); color: var(--text);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+#main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#sidebar {
+  width: 240px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; border-right: 1px solid var(--border); overflow-y: auto;
+}
+#new-session { padding: 8px 12px; }
+#sessions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+#sessions li { display: flex; align-items: center; border-radius: 6px; }
+#sessions li.current { background: var(--user); }
+#sessions .open {
+  flex: 1; min-width: 0; padding: 6px 8px; text-align: left; background: none; color: var(--text);
+  font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#sessions .delete { padding: 4px 10px; background: none; color: var(--muted); font-weight: 400; }
+#sessions .delete:hover, #sessions .delete:focus-visible { color: var(--fail); }
+.note, .notice { color: var(--muted); font-size: 13px; border-left: 2px solid var(--accent); padding-left: 10px; }
+@media (max-width: 640px) {
+  body { flex-direction: column; }
+  #sidebar { width: auto; max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--border); }
 }
 header {
   display: flex; justify-content: space-between; align-items: baseline; gap: 12px;

@@ -1,5 +1,5 @@
 // Commande go-loom : sert l'interface et l'API sur 127.0.0.1 (WEB-01). La racine de
-// données est le dossier courant (config/local.toml, models/).
+// données est le dossier courant (config/local.toml, models/, var/).
 package main
 
 import (
@@ -81,12 +81,8 @@ func run() error {
 		})
 	}
 
-	workspace := cfg.Workspace
-	if !filepath.IsAbs(workspace) {
-		workspace = filepath.Join(root, workspace)
-	}
 	abs := func(p string) string {
-		if filepath.IsAbs(p) {
+		if p == "" || filepath.IsAbs(p) {
 			return p
 		}
 		return filepath.Join(root, p)
@@ -97,7 +93,7 @@ func run() error {
 	}
 	identity := tools.IdentityPaths{Memory: abs(cfg.Memory.MemoryMDPath), User: abs(cfg.Memory.UserPath), Soul: abs(cfg.Memory.SoulPath)}
 	var summarize tools.Summarizer
-	if cfg.Memory.RecallSummarize {
+	if cfg.Memory.RecallSummarize && len(models) > 0 {
 		m := models[0]
 		for _, x := range models {
 			if x.ID == cfg.DefaultModel {
@@ -113,51 +109,71 @@ func run() error {
 	webCfg.HTTPTimeout, webCfg.FetchTotal = time.Duration(ws.HTTPTimeout)*time.Second, time.Duration(ws.FetchTotalTimeout)*time.Second
 	webCfg.FetchPages, webCfg.MaxCharsPerPage, webCfg.FetchMaxBytes = ws.FetchPages, ws.MaxCharsPerPage, ws.FetchMaxBytes
 	webCfg.EnsureSearxng = (&searxng.Manager{Root: root}).EnsureRunning
-
 	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
+
+	// Outils construits par session, liés à son dossier de travail (WEB-31).
 	// ponytail: read_image absent tant que la session ne connaît pas la vision du modèle
 	// (tools.ReadImage + Registry.MarkUnavailable(VisionUnavailable), OUT-20).
-	makers := map[string]func() tools.Spec{
-		"find_files":       func() tools.Spec { return tools.FindFiles(workspace) },
-		"search_text":      func() tools.Spec { return tools.SearchText(workspace) },
-		"list_dir":         func() tools.Spec { return tools.ListDir(workspace) },
-		"read_file":        func() tools.Spec { return tools.ReadFile(workspace, cfg.ReadFileMax) },
-		"code_outline":     func() tools.Spec { return tools.CodeOutline(workspace) },
-		"code_diagnostics": func() tools.Spec { return tools.CodeDiagnostics(workspace) },
-		"write_file":       func() tools.Spec { return tools.WriteFile(workspace, cfg.ReadFileMax, cfg.MaxTokens) },
-		"append_file":      func() tools.Spec { return tools.AppendFile(workspace, cfg.ReadFileMax, cfg.MaxTokens) },
-		"edit_file":        func() tools.Spec { return tools.EditFile(workspace) },
-		"format_code":      func() tools.Spec { return tools.FormatCode(workspace) },
-		"run_shell":        func() tools.Spec { return tools.RunShell(workspace, shellTimeout, tools.ShellOptions{}) },
-		"calculate":        func() tools.Spec { return tools.Calculate(workspace) },
-		"current_date":     func() tools.Spec { return tools.CurrentDate(time.Now) },
-		"web_search":       func() tools.Spec { return tools.WebSearch(webCfg) },
-		"fetch_url":        func() tools.Spec { return tools.FetchURL(webCfg) },
-		"watch_video": func() tools.Spec {
-			return tools.WatchVideo(tools.VideoConfig{Workspace: workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg})
+	makers := map[string]func(web.ToolEnv) tools.Spec{
+		"find_files":       func(env web.ToolEnv) tools.Spec { return tools.FindFiles(env.Workspace) },
+		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace) },
+		"list_dir":         func(env web.ToolEnv) tools.Spec { return tools.ListDir(env.Workspace) },
+		"read_file":        func(env web.ToolEnv) tools.Spec { return tools.ReadFile(env.Workspace, cfg.ReadFileMax) },
+		"code_outline":     func(env web.ToolEnv) tools.Spec { return tools.CodeOutline(env.Workspace) },
+		"code_diagnostics": func(env web.ToolEnv) tools.Spec { return tools.CodeDiagnostics(env.Workspace) },
+		"write_file": func(env web.ToolEnv) tools.Spec {
+			return tools.WriteFile(env.Workspace, cfg.ReadFileMax, cfg.MaxTokens)
 		},
-		"recall":   func() tools.Spec { return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold) },
-		"remember": func() tools.Spec { return tools.Remember(mem, identity) },
+		"append_file": func(env web.ToolEnv) tools.Spec {
+			return tools.AppendFile(env.Workspace, cfg.ReadFileMax, cfg.MaxTokens)
+		},
+		"edit_file":   func(env web.ToolEnv) tools.Spec { return tools.EditFile(env.Workspace) },
+		"format_code": func(env web.ToolEnv) tools.Spec { return tools.FormatCode(env.Workspace) },
+		"run_shell": func(env web.ToolEnv) tools.Spec {
+			return tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private})
+		},
+		"calculate":    func(env web.ToolEnv) tools.Spec { return tools.Calculate(env.Workspace) },
+		"current_date": func(web.ToolEnv) tools.Spec { return tools.CurrentDate(time.Now) },
+		"web_search":   func(web.ToolEnv) tools.Spec { return tools.WebSearch(webCfg) },
+		"fetch_url":    func(web.ToolEnv) tools.Spec { return tools.FetchURL(webCfg) },
+		"watch_video": func(env web.ToolEnv) tools.Spec {
+			return tools.WatchVideo(tools.VideoConfig{Workspace: env.Workspace, CacheDir: abs("var/cache/videos"), MaxChars: 24000, Web: webCfg})
+		},
+		"recall": func(env web.ToolEnv) tools.Spec {
+			if env.Private { // SEC-22 : pas de résumé par un modèle en session privée
+				return tools.Recall(mem, nil, cfg.Memory.RecallSummarizeThreshold)
+			}
+			return tools.Recall(mem, summarize, cfg.Memory.RecallSummarizeThreshold)
+		},
+		"remember": func(web.ToolEnv) tools.Spec { return tools.Remember(mem, identity) },
 	}
 	// Outils à mémoire de travail : un Work par session (todos, notes ; MEM-06).
 	work := map[string]func(*tools.Work) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
-	var missing []string
+	// Outils qui sortent de la machine, retirés d'une session privée (SEC-21).
+	egress := map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "remember": true}
+	var missing, available []string
 	for _, name := range cfg.Enabled {
 		if makers[name] == nil && work[name] == nil {
 			missing = append(missing, name)
+		} else {
+			available = append(available, name)
 		}
 	}
 	if len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "[go-loom] outils pas encore portés, ignorés : %s\n", strings.Join(missing, ", "))
 	}
-	newTools := func() *tools.Registry {
+	// Outils d'un tour : ceux que la session a activés, liés à son dossier de travail.
+	newTools := func(env web.ToolEnv) *tools.Registry {
 		var specs []tools.Spec
-		w := &tools.Work{}
-		for _, name := range cfg.Enabled {
+		w := &tools.Work{} // ponytail: todos et notes en mémoire, pas encore dans session.json (MEM-06)
+		for _, name := range env.Active {
+			if env.Private && egress[name] {
+				continue
+			}
 			if mk := makers[name]; mk != nil {
-				specs = append(specs, mk())
+				specs = append(specs, mk(env))
 			} else if wk := work[name]; wk != nil {
 				specs = append(specs, wk(w))
 			}
@@ -167,8 +183,15 @@ func run() error {
 
 	handler := web.New(web.Options{
 		Models: models, DefaultModel: cfg.DefaultModel, NewTools: newTools,
+		Available: available, Enabled: cfg.Enabled,
 		PromptLocal: prompts.Local(), PromptStrong: prompts.Strong(),
 		MaxIters: cfg.MaxIters, Log: os.Stderr,
+		SessionsDir:  filepath.Join(filepath.Dir(abs(cfg.HistoryPath)), "sessions"),
+		Workspace:    abs(cfg.Workspace),
+		IdentitySoul: abs(cfg.Memory.SoulPath), IdentityUser: abs(cfg.Memory.UserPath), IdentityMemory: abs(cfg.Memory.MemoryMDPath),
+		IdentityMaxTokens: cfg.IdentityMaxTokens, ProjectMaxTokens: cfg.ProjectMaxTokens,
+		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
+		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
 	if err != nil {

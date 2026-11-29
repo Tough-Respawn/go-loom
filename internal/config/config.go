@@ -61,7 +61,14 @@ type Config struct {
 
 	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
 	WebSearch      WebSearch
-	Memory         Memory
+	Memory         Memory // chemins de l'identité compris (soul, user, memory_md)
+
+	// Sessions et réflexion (CFG-05) ; chemins relatifs à la racine de données.
+	HistoryPath                         string
+	IdentityMaxTokens, ProjectMaxTokens int
+	LearnedSkillsDir                    string
+	ReflectEnabled                      bool
+	ReflectMinActions                   int
 }
 
 // WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
@@ -121,7 +128,13 @@ func Load(root string) (*Config, error) {
 			CheckpointMinStep: integer(server["checkpoint_min_step"]),
 			OverrideThreads:   integer(over["threads"]),
 		},
-		contextInLocal: contextInLocal,
+		contextInLocal:    contextInLocal,
+		HistoryPath:       text(chat["history_path"]),
+		IdentityMaxTokens: integer(chat["identity_max_tokens"]),
+		ProjectMaxTokens:  integer(chat["project_memory_max_tokens"]),
+		LearnedSkillsDir:  text(chat["learned_skills_dir"]),
+		ReflectEnabled:    chat["reflect_enabled"] == true,
+		ReflectMinActions: integer(chat["reflect_min_actions"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
 	perm := table(merged, "permissions")
