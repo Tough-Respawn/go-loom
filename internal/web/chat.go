@@ -384,7 +384,7 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	history := slices.Clone(l.s.Conv.Messages)
 	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
 		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly,
-		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides)}
+		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID}
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	var reg *tools.Registry
@@ -405,6 +405,15 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 		Private:       env.Private, Window: window, WindowSource: source, RefocusHandled: refocus,
 		// metrics et totals viennent de la couche web (turn.on) : pas de Counters ici.
 		Confirm: t.confirm,
+		SubUsage: func(p, c, cached int) { // EXT-40 : coût du sous-agent compté, jauge intacte (CTX-28)
+			l.mu.Lock()
+			gauge := l.s.Conv.ContextTokens
+			l.s.Conv.AddUsage(p, c, cached, t.m.PriceIn, t.m.PriceOut, t.m.PriceCached)
+			l.s.Conv.ContextTokens = gauge
+			tot := s.totals(&l.s.Conv)
+			l.mu.Unlock()
+			t.write(agent.Event{Type: "totals", Fields: tot})
+		},
 		Notes: func() []string { // AGT-27 : la note d'origine suit son texte jusqu'à midNote
 			notes := l.drain()
 			texts := make([]string, len(notes))

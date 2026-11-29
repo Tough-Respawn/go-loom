@@ -12,7 +12,12 @@ var (
 	chatSystem string
 	//go:embed chat.system.strong.md
 	chatSystemStrong string
+	//go:embed subagent.system.md
+	subagentSystem string
 )
+
+// Subagent est le prompt d'un sous-agent (EXT-29, `loom/prompts/subagent.system.md`).
+func Subagent() string { return load(subagentSystem) }
 
 // load reproduit la lecture de Loom : sauts de ligne universels, bords nettoyés.
 func load(s string) string {

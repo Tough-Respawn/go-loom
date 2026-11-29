@@ -1,7 +1,10 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,83 @@ func toolResults(fake *fakellm.Server) map[string]string {
 		}
 	}
 	return out
+}
+
+// EXT-29, EXT-30, EXT-39, EXT-41 sur le binaire : ouvrier isolé, synthèse seule dans le
+// contexte du parent, télémétrie diffusée et rejouée par la chronologie.
+func TestBinaryDispatchAgent(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{call("p1", "dispatch_agent", `{"task":"liste les .py"}`)}}, // parent
+		fakellm.Reply{Calls: []fakellm.Call{call("s1", "list_dir", `{}`)}},                             // ouvrier
+		fakellm.Reply{Text: []string{"a.py"}},                                                          // ouvrier
+		fakellm.Reply{Text: []string{"fini"}},                                                          // parent
+	)
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(root)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\nstrong = false\n", fake.URL))
+	writeFile(t, filepath.Join(root, "a.py"), "x")
+
+	base := start(t, buildBinary(t), root)
+	sse := chat(t, base, "délègue")
+	for _, want := range []string{`"type":"subagent_start"`, `"type":"subagent_end"`, `"status":"completed"`, `"type":"tool_stream"`, `"type":"done"`} {
+		if !strings.Contains(sse, want) {
+			t.Fatalf("%s absent du flux : %s", want, sse)
+		}
+	}
+	reqs := fake.Requests()
+	sub := reqs[1].Body["messages"].([]any)
+	if len(sub) != 2 || sub[1].(map[string]any)["content"] != "liste les .py" ||
+		!strings.HasPrefix(sub[0].(map[string]any)["content"].(string), "You are a Loom sub-agent.") {
+		t.Fatalf("contexte de l'ouvrier : %v", sub)
+	}
+	var names []string
+	for _, tl := range reqs[1].Body["tools"].([]any) {
+		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
+	}
+	got := "," + strings.Join(names, ",") + ","
+	for _, absent := range []string{"dispatch_agent", "run_workflow", "manage_todos", "use_skill", "write_note"} {
+		if strings.Contains(got, ","+absent+",") {
+			t.Fatalf("%s chez l'ouvrier : %s", absent, got)
+		}
+	}
+	if !strings.Contains(got, ",run_shell,") || !strings.Contains(got, ",write_file,") {
+		t.Fatalf("outils de l'ouvrier : %s", got)
+	}
+	if tool := toolResults(fake); tool["p1"] != "a.py" {
+		t.Fatalf("résultat parent : %q", tool["p1"])
+	}
+	sid := sessionIDFromSSE(t, base)
+	tl, err := http.Get(base + "session/" + sid + "/timeline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tl.Body.Close()
+	raw, _ := io.ReadAll(tl.Body)
+	if !strings.Contains(string(raw), "subagent_end") {
+		t.Fatalf("chronologie sans subagent_end : %s", raw)
+	}
+}
+
+// sessionIDFromSSE rend l'id de la session focus.
+func sessionIDFromSSE(t *testing.T, base string) string {
+	t.Helper()
+	resp, err := http.Get(base + "sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Active string `json:"active"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	if out.Active == "" {
+		t.Fatal("aucune session active")
+	}
+	return out.Active
 }
 
 // EXT-01, EXT-03, EXT-04, EXT-11 sur le binaire : skills livrés écrits sur une

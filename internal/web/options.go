@@ -40,6 +40,7 @@ type ToolEnv struct {
 	// Skills de la session (use_skill ne voit que les actifs, overrides appliqués, EXT-04).
 	DisabledSkills []string
 	SkillOverrides map[string]string
+	Model          string // id du modèle du tour : repli final de la délégation (MOD-38)
 }
 
 // Options configure le serveur.
@@ -91,6 +92,8 @@ type Options struct {
 	// Points d'accroche d'autres domaines ; nil = sans effet.
 	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)
 	CancelSubagents func(sessionID string) // STOP : annule les sous-agents de la session
+	// CancelSubagent demande l'arrêt d'un seul sous-agent (WEB-27) : "cancelling" ou "unknown".
+	CancelSubagent func(sessionID, agentID string) string
 	// Compact réduit l'historique sans appel modèle (CTX-11) ; rend les messages et les
 	// tokens libérés estimés.
 	Compact func(messages []map[string]any, system string, targetChars int) ([]map[string]any, int)

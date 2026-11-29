@@ -16,6 +16,16 @@ func (s *server) extRoutes() {
 	m.HandleFunc("POST /skill/save", s.skillSave)
 	m.HandleFunc("POST /skill/create", s.skillCreate)
 	m.HandleFunc("POST /skill/delete", s.skillDelete)
+	m.HandleFunc("POST /session/{sid}/subagent/{aid}/cancel", s.subagentCancel)
+}
+
+// subagentCancel arrête un seul sous-agent ; toujours 200 (WEB-27, EXT-42).
+func (s *server) subagentCancel(w http.ResponseWriter, r *http.Request) {
+	state := "unknown"
+	if s.o.CancelSubagent != nil {
+		state = s.o.CancelSubagent(r.PathValue("sid"), r.PathValue("aid"))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": state})
 }
 
 // findSkill rend le skill de nom exact, ou répond 404.

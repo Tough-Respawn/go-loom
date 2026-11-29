@@ -26,7 +26,7 @@ import (
 // armedTools : outils annoncés au modèle par défaut, dans l'ordre de Loom (CFG-10), réduits
 // aux outils déjà portés ; code_outline et code_diagnostics sont différés (tool_search).
 const armedTools = "find_files,search_text,list_dir,read_file,calculate,current_date," +
-	"web_search,fetch_url,watch_video,manage_todos,write_note,read_note,recall,remember," +
+	"web_search,fetch_url,watch_video,dispatch_agent,manage_todos,write_note,read_note,recall,remember," +
 	"write_file,append_file,edit_file,format_code,run_shell,use_skill,tool_search"
 
 func buildBinary(t *testing.T) string {

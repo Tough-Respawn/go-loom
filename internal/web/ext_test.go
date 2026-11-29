@@ -107,6 +107,22 @@ func TestSkillSaveScopes(t *testing.T) {
 	}
 }
 
+// WEB-27 : annulation ciblée d'un sous-agent, toujours 200.
+func TestSubagentCancelRoute(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	o := testOptions(t, fake)
+	if got := decodeJSON(t, post(New(o), "/session/s1/subagent/a1/cancel", nil)); got["state"] != "unknown" {
+		t.Fatalf("sans registre : %v", got)
+	}
+	var asked string
+	o.CancelSubagent = func(sid, aid string) string { asked = sid + "/" + aid; return "cancelling" }
+	rec := post(New(o), "/session/s1/subagent/a1/cancel", nil)
+	if got := decodeJSON(t, rec); rec.Code != 200 || got["state"] != "cancelling" || asked != "s1/a1" {
+		t.Fatalf("%d %v %q", rec.Code, got, asked)
+	}
+}
+
 // EXT-03, EXT-04, EXT-06 : catalogue au prompt, use_skill, désactivation par session.
 func TestSkillCatalogAndUseSkillInTurn(t *testing.T) {
 	fake := fakellm.Start(

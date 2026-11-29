@@ -15,6 +15,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/delegate"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
@@ -176,14 +177,49 @@ func run() error {
 	work := map[string]func(*tools.Work) tools.Spec{
 		"manage_todos": tools.ManageTodos, "write_note": tools.WriteNote, "read_note": tools.ReadNote,
 	}
+	// Outils qui sortent de la machine, retirés d'une session privée (SEC-21).
+	egress := map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "remember": true}
+	permission := func(name string, args map[string]any) agent.Decision {
+		d := permissions.Evaluate(cfg.Permissions, name, args)
+		return agent.Decision{Action: d.Action, Reason: d.Reason}
+	}
+
+	// Délégation (EXT-29 à EXT-44, MOD-38) : l'ouvrier reçoit les outils actifs de la
+	// session (les décochés restent absents) moins ceux réservés au fil principal.
+	subSystem := prompts.Subagent() + "\n\n" + tools.SystemBlock()
+	var tiers []delegate.Model
+	for _, m := range models {
+		tiers = append(tiers, delegate.Model{ID: m.ID, Name: m.Name, Client: m.Client, Extra: m.Extra, Remote: !m.Local,
+			Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context})
+	}
+	workerExcluded := map[string]bool{"dispatch_agent": true, "run_workflow": true, "manage_todos": true, "list_plugins": true,
+		"add_marketplace": true, "install_plugin": true, "monitor": true, "write_note": true, "read_note": true,
+		"recall": true, "remember": true, "use_skill": true}
+	runnerFor := func(env web.ToolEnv) *delegate.Runner {
+		return &delegate.Runner{Models: tiers, Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
+			SessionID: env.SessionID, System: subSystem, MaxTokens: cfg.MaxTokens, Context: cfg.Server.Context,
+			Permission: permission,
+			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+				var specs []tools.Spec
+				for _, name := range env.Active {
+					switch {
+					case workerExcluded[name] || env.Private && egress[name]:
+					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
+						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
+					case makers[name] != nil:
+						specs = append(specs, makers[name](env))
+					}
+				}
+				return tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, append(specs, extra...)...)
+			}}
+	}
+	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
 	for name := range makers {
 		toolNames = append(toolNames, name)
 	}
 	for name := range work {
 		toolNames = append(toolNames, name)
 	}
-	// Outils qui sortent de la machine, retirés d'une session privée (SEC-21).
-	egress := map[string]bool{"web_search": true, "fetch_url": true, "watch_video": true, "remember": true}
 	var missing, available []string
 	for _, name := range cfg.Enabled {
 		if makers[name] == nil && work[name] == nil {
@@ -224,13 +260,12 @@ func run() error {
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 		SkillStore:       skillStore, Skills: skillStore.Catalog, SkillNames: skillStore.Names,
-		SystemBlock: tools.SystemBlock(),
-		Ensure:      mgr.Ensure,
-		Permission: func(name string, args map[string]any) agent.Decision {
-			d := permissions.Evaluate(cfg.Permissions, name, args)
-			return agent.Decision{Action: d.Action, Reason: d.Reason}
-		},
-		StayAwake: func() func() { awake.Acquire(); return awake.Release },
+		SystemBlock:     tools.SystemBlock(),
+		Ensure:          mgr.Ensure,
+		Permission:      permission, // même politique pour le fil principal et ses ouvriers (EXT-31)
+		CancelSubagents: func(sid string) { delegate.Default.CancelSession(sid) },
+		CancelSubagent:  delegate.Default.Request,
+		StayAwake:       func() func() { awake.Acquire(); return awake.Release },
 		Remember: func(text, source string) error {
 			mem.Remember(text, "episodic", source)
 			return nil
