@@ -116,8 +116,9 @@ func browserURL(root, target string, o BrowserOptions) (string, error) {
 	return out, nil
 }
 
-// findBrowser cherche Chrome, Chromium ou Edge (PATH puis emplacements standard).
-func findBrowser() string {
+// FindBrowser cherche Chrome, Chromium ou Edge (PATH puis emplacements standard) ;
+// partagé avec la fenêtre d'application liée (WEB-02).
+func FindBrowser() string {
 	for _, name := range []string{"chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge", "microsoft-edge"} {
 		if p, err := exec.LookPath(name); err == nil {
 			return p
@@ -159,7 +160,7 @@ var errLaunch = errors.New("lancement du navigateur")
 func openBrowser(o BrowserOptions) (*browser, error) {
 	exe := o.ExecPath
 	if exe == "" {
-		exe = findBrowser()
+		exe = FindBrowser()
 	}
 	if info, err := os.Stat(exe); exe == "" || err != nil || info.IsDir() {
 		return nil, Errorf("%s", browserHint)

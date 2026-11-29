@@ -80,6 +80,10 @@ type Config struct {
 	Media               []Media  // modèles image et vidéo, triés par id (MOD-39)
 	Transcription       Transcription
 
+	// Fenêtre d'application liée (WEB-02) ; Browser brut, variables non développées.
+	AppWindow bool
+	Browser   string
+
 	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
 	WebSearch      WebSearch
 	Memory         Memory // chemins de l'identité compris (soul, user, memory_md)
@@ -190,6 +194,8 @@ func Load(root string) (*Config, error) {
 	}
 	c.KeepRecentMessages = integer(chat["keep_recent_messages"])
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	c.AppWindow, _ = chat["app_window"].(bool)
+	c.Browser = text(chat["browser"])
 	if c.MCPServers, err = parseMCP(merged["mcp_servers"]); err != nil {
 		return nil, err
 	}

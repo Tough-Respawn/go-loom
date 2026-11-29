@@ -1,0 +1,83 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tough-Respawn/go-loom/internal/tools"
+)
+
+// WEB-02 : [chat] browser s'il désigne un fichier existant, variables développées
+// (%VAR% et $VAR) ; sinon la détection partagée avec check_page.
+func TestBrowserPath(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "nav.exe")
+	os.WriteFile(exe, []byte("x"), 0o755)
+	t.Setenv("GOLOOM_NAV_DIR", dir)
+	for _, pref := range []string{exe, "%GOLOOM_NAV_DIR%/nav.exe", "$GOLOOM_NAV_DIR/nav.exe"} {
+		if got := browserPath(pref); filepath.Clean(got) != exe {
+			t.Fatalf("browserPath(%q) = %q", pref, got)
+		}
+	}
+	for _, pref := range []string{"", filepath.Join(dir, "absent.exe"), dir} {
+		if got := browserPath(pref); got != tools.FindBrowser() {
+			t.Fatalf("browserPath(%q) = %q, détection attendue", pref, got)
+		}
+	}
+}
+
+// Aucun navigateur : message avec l'URL, go-loom continue (pas d'arrêt).
+func TestAppWindowWithoutBrowser(t *testing.T) {
+	var out bytes.Buffer
+	openAppWindow("", "http://127.0.0.1:1/", t.TempDir(), &out, func() { t.Error("arrêt demandé") })
+	if !strings.Contains(out.String(), "aucun navigateur") || !strings.Contains(out.String(), "http://127.0.0.1:1/") {
+		t.Fatalf("message : %q", out.String())
+	}
+}
+
+// UI muette : abandon après le délai, sans lancer le navigateur.
+func TestAppWindowWaitsForUI(t *testing.T) {
+	old := readyTimeout
+	readyTimeout = 300 * time.Millisecond
+	defer func() { readyTimeout = old }()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	url := "http://" + ln.Addr().String() + "/"
+	ln.Close() // port fermé : connexion refusée
+	notExe := filepath.Join(t.TempDir(), "nav.txt")
+	os.WriteFile(notExe, []byte("x"), 0o644)
+	var out bytes.Buffer
+	start := time.Now()
+	openAppWindow(notExe, url, t.TempDir(), &out, func() { t.Error("arrêt demandé") })
+	if !strings.Contains(out.String(), "l'UI n'a pas répondu") || strings.Contains(out.String(), "lancement") || time.Since(start) > 5*time.Second {
+		t.Fatalf("message : %q (%v)", out.String(), time.Since(start))
+	}
+}
+
+// UI prête (après des 503) mais navigateur impossible à lancer : message avec l'URL.
+func TestAppWindowLaunchFailure(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits++; hits < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	notExe := filepath.Join(t.TempDir(), "nav.txt")
+	os.WriteFile(notExe, []byte("x"), 0o644)
+	var out bytes.Buffer
+	profile := filepath.Join(t.TempDir(), "var", "browser-profile")
+	openAppWindow(notExe, srv.URL+"/", profile, &out, func() { t.Error("arrêt demandé") })
+	if hits < 3 || !strings.Contains(out.String(), "lancement impossible") || !strings.Contains(out.String(), srv.URL+"/") {
+		t.Fatalf("%d requêtes, message : %q", hits, out.String())
+	}
+	if info, err := os.Stat(profile); err != nil || !info.IsDir() {
+		t.Fatalf("profil dédié non créé : %v", err)
+	}
+}

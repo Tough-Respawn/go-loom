@@ -132,12 +132,12 @@ func run() error {
 	mgr.Fetch, mgr.Awake = (&hf.Client{}).Ensure, awake
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sig
+	exit := func() { // Ctrl+C ou fenêtre liée fermée (WEB-02)
 		shutdown([]func(){monitors.StopAll, checkServers.StopAll, engines.StopAll, whisper.Stop, hub.Close,
 			func() { mgr.Stop() }}, 5*time.Second, sig)
 		os.Exit(0)
-	}()
+	}
+	go func() { <-sig; exit() }()
 
 	// Catalogue du sélecteur, reconstruit à chaud après un ajout ou une édition (WEB-48 à WEB-50).
 	var hybrid sync.Map // id local -> restore qui perd les checkpoints (CTX-24), lu par le cache KV
@@ -510,6 +510,13 @@ func run() error {
 		fmt.Println(w)
 	}
 	fmt.Printf("[loom-chat] http://127.0.0.1:%d/  (modèle: http://127.0.0.1:%d/v1)\n", cfg.WebPort, cfg.ServerPort)
+	if slices.Contains(os.Args[1:], "--app") || cfg.AppWindow { // WEB-02
+		go openAppWindow(browserPath(cfg.Browser), fmt.Sprintf("http://127.0.0.1:%d/", cfg.WebPort),
+			filepath.Join(root, "var", "browser-profile"), os.Stdout, func() {
+				fmt.Println("[loom] fenêtre d'application fermée : arrêt de go-loom")
+				exit()
+			})
+	}
 	return http.Serve(ln, handler)
 }
 
