@@ -170,6 +170,25 @@ func TestRejectsForeignHost(t *testing.T) {
 	}
 }
 
+// WEB-06 : toute réponse porte la CSP exacte de la spec, refus d'hôte et 404 compris. Une
+// route qui pose la sienne la garde : bac à sable vérifié par TestScratchArtifacts (WEB-08).
+func TestCSPOnEveryResponse(t *testing.T) {
+	const want = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; " +
+		"frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'"
+	fake := fakellm.Start()
+	defer fake.Close()
+	h := New(testOptions(t, fake))
+	foreign := httptest.NewRequest(http.MethodGet, "/", nil)
+	foreign.Host = "evil.example"
+	for path, rec := range map[string]*httptest.ResponseRecorder{"/": get(h, "/"), "/sessions": get(h, "/sessions"),
+		"/absent": get(h, "/absent"), "hôte refusé": serve(h, foreign)} {
+		if got := rec.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != want {
+			t.Errorf("%s : CSP %q", path, got)
+		}
+	}
+}
+
 func wantText(t *testing.T, rec *httptest.ResponseRecorder, code int, body string) {
 	t.Helper()
 	if ct := rec.Header().Get("Content-Type"); rec.Code != code || rec.Body.String() != body || ct != "text/plain; charset=utf-8" {

@@ -90,6 +90,9 @@ type Options struct {
 	// Ensure démarre ou bascule le serveur local du modèle avant un tour (WEB-13) ;
 	// chaque notice devient un événement `notice`. nil : rien n'est démarré.
 	Ensure func(ctx context.Context, modelID string, notice func(text string)) error
+	// PickFolder ouvre le sélecteur de dossier natif et rend le chemin choisi, "" sur
+	// annulation (WEB-58) ; nil : celui de l'OS.
+	PickFolder func(ctx context.Context) (string, error)
 	// Permission décide chaque appel d'outil (SEC-02) ; nil : tout est permis.
 	Permission func(name string, args map[string]any) agent.Decision
 	// Admin branche les routes des modèles et de la machine (WEB-47 à WEB-52, models.go) ;

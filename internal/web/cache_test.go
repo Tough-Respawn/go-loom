@@ -19,6 +19,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 	"github.com/Tough-Respawn/go-loom/internal/kv"
+	"github.com/Tough-Respawn/go-loom/internal/llm"
 )
 
 // cacheOptions : runtime local attaché, cache KV piloté par kv.Cache vers le faux
@@ -422,6 +423,69 @@ func TestUsageCost(t *testing.T) {
 	l.mu.Unlock()
 	if c.ContextTokens != 1000000 || c.APICalls != 2 || c.TokensIn != 1000050 || c.TokensOut != 100005 {
 		t.Fatalf("usage de sous-agent : %+v", c)
+	}
+}
+
+// windowModels sert la fenêtre publiée pour fake-fort.
+func windowModels(n int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			fmt.Fprintf(w, `{"data":[{"id":"fake-fort","context_length":%d}]}`, n)
+		}
+	}
+}
+
+// MOD-35 : la fenêtre publiée fixe aussi le seuil de compaction de la boucle, pas
+// seulement la jauge. Déclarée 1 M, publiée 10 000 : le plus ancien des cinq gros
+// résultats d'outil est allégé avant le second appel.
+func TestProviderWindowDrivesCompaction(t *testing.T) {
+	var calls []fakellm.Call
+	for i := range 5 {
+		calls = append(calls, fakellm.Call{ID: fmt.Sprint("c", i), Name: "read_file", Args: []string{fmt.Sprintf(`{"path":"big%d.txt"}`, i)}})
+	}
+	fake := fakellm.Start(fakellm.Reply{Calls: calls}, fakellm.Reply{Text: []string{"fin"}})
+	defer fake.Close()
+	fake.Other = windowModels(10000)
+	o := testOptions(t, fake)
+	o.Models[1].Context = 1_000_000
+	o.DefaultModel = "fort"
+	for i := range 5 {
+		os.WriteFile(filepath.Join(o.Workspace, fmt.Sprintf("big%d.txt", i)), []byte(strings.Repeat("ligne de test\n", 250)), 0o644)
+	}
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	events(t, post(h, "/chat", msg("lis tout")))
+	reqs := fake.Requests()
+	if len(reqs) != 2 || !strings.Contains(fmt.Sprint(reqs[1].Body["messages"]), "[résultat d'outil ancien allégé") {
+		t.Fatalf("pas de compaction sur la fenêtre publiée (%d requêtes)", len(reqs))
+	}
+}
+
+// MOD-35 : la fenêtre en cache suit la route ; un distant édité à chaud vers un autre
+// fournisseur est sondé de nouveau.
+func TestProviderWindowFollowsRoute(t *testing.T) {
+	a := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer a.Close()
+	a.Other = windowModels(131072)
+	b := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer b.Close()
+	b.Other = windowModels(65536)
+	o := testOptions(t, a)
+	o.DefaultModel = "fort"
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	srv := h.(*server)
+	window := func() any {
+		return find(events(t, post(h, "/chat", msg("x"))), "totals")["context_window"]
+	}
+	if w := window(); w != 131072.0 {
+		t.Fatalf("route a : %v", w)
+	}
+	moved := srv.catalogue()[1]
+	moved.Client = &llm.Client{BaseURL: b.URL}
+	srv.setCatalogue([]Model{srv.catalogue()[0], moved})
+	if w := window(); w != 65536.0 {
+		t.Fatalf("route b : %v (fenêtre de l'ancienne route ?)", w)
 	}
 }
 

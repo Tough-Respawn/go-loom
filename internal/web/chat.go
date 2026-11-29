@@ -440,10 +440,7 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l.mu.Lock()
 	refocus := &l.refocus
 	l.mu.Unlock()
-	window, source := t.m.Context, "config"
-	if t.m.Local {
-		source = "local"
-	}
+	window, source := s.contextWindow(t.m) // seuil de compaction sur la fenêtre publiée (MOD-35)
 	limits := agent.DefaultLimits()
 	if k := s.conf.tune.Load().keepRecent; k > 0 { // [chat] keep_recent_messages relu à chaud (CFG-16)
 		limits.KeepRecentMessages = k

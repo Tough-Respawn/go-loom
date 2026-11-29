@@ -66,10 +66,16 @@ navigateur, sans modèle) : `GET /config`, `POST /config/set` et `/config/reset`
 l'effet à chaud sur un tour de modèle (plafond de sortie et réflexion couverts par les
 tests ; permissions et maintien au chaud, lus dans `main.go`, par relecture seulement).
 
-Pas encore porté : sélecteur de dossier natif (WEB-58), en-tête CSP (WEB-06), fenêtre des
-distants lue chez le fournisseur (MOD-35). `web_search` a besoin de SearXNG (Docker) : le
-repli DuckDuckGo est bloqué par son anti-robot. La spec de comportement, qui définit la
-parité avec Loom, est dans [docs/spec/](docs/spec/README.md).
+En-tête CSP (WEB-06), vérifié dans le navigateur : interface entière, image externe écrite
+par le modèle bloquée. Fenêtre des distants (MOD-35) : fenêtre publiée par le fournisseur,
+sinon `context` déclaré, sinon `[server] context`, pour la jauge comme pour la compaction.
+`POST /pick-folder` (WEB-58) : boîte de dialogue native, PowerShell sous Windows, zenity ou
+kdialog sous Linux ; délai de 120 s vérifié, choix d'un dossier à l'écran pas encore
+vérifié.
+
+`web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué par son
+anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
+[docs/spec/](docs/spec/README.md).
 
 ## Démarrer
 

@@ -166,9 +166,13 @@ func run() error {
 			})
 		}
 		for _, r := range cfg.Remotes {
+			window := r.Context // sans `context`, repli sur [server] context (MOD-35)
+			if window == 0 {
+				window = cfg.Server.Context
+			}
 			models = append(models, web.Model{
 				ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
-				Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
+				Vision: r.Vision, Context: window, ThinkingParam: r.ThinkingParam,
 				PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
 				Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
 					ConnectTimeout: timeout, ReadTimeout: timeout},
