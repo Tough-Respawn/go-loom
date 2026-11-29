@@ -19,6 +19,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/hf"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
+	"github.com/Tough-Respawn/go-loom/internal/searxng"
 )
 
 // Entry est une graine de recherche du catalogue de démarrage, pas un classement de
@@ -94,6 +95,7 @@ type Setup struct {
 	RAMAvail        func() int
 	RAMTotal        func() int
 	LookPath        func(string) (string, error)
+	SearXNG         *searxng.Manager // nil = conteneur géré de Root
 	SkipCalibration bool
 
 	in     *bufio.Reader
@@ -204,6 +206,7 @@ func (s *Setup) Run() int {
 	hw := s.stepDetection()
 	s.stepBinary(hw)
 	s.stepTooling()
+	s.stepSearxng()
 	hw = s.Detect(s.cfg().Server.Bin) // re-détection par le binaire installé
 	s.stepModel(hw)
 	if !s.SkipCalibration {
@@ -397,6 +400,27 @@ func (s *Setup) stepTooling() {
 		return
 	}
 	s.add("outillage", "ok", "rg, npx, docker présents")
+}
+
+// stepSearxng propose la mise à jour du SearXNG géré (CAL-13) ; sans Docker ni
+// conteneur géré, étape silencieuse.
+func (s *Setup) stepSearxng() {
+	if _, err := s.LookPath("docker"); err != nil {
+		return
+	}
+	m := s.SearXNG
+	if m == nil {
+		m = &searxng.Manager{Root: s.Root}
+	}
+	if m.Out == nil {
+		m.Out = s.Out
+		if s.log != nil {
+			m.Out = io.MultiWriter(s.Out, s.log)
+		}
+	}
+	if st, detail, ok := m.Step(func(q string) bool { return s.confirm(q, true) }); ok {
+		s.add("searxng", st, detail)
+	}
 }
 
 // interrupted : modèle dont un fichier de poids manque (toutes les parties vérifiées).

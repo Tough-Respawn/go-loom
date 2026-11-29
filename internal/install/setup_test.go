@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
+	"github.com/Tough-Respawn/go-loom/internal/searxng"
 )
 
 func TestCatalogEntries(t *testing.T) { // CAL-14
@@ -78,6 +80,41 @@ func TestSetupOfflineReportsFailure(t *testing.T) { // CAL-02
 	}
 	if !strings.Contains(out.String(), "[manuel]") || !strings.Contains(out.String(), "rg (ripgrep) absent") {
 		t.Fatalf("outillage :\n%s", out)
+	}
+}
+
+// CAL-13 : l'étape SearXNG compare l'image du conteneur géré au tag publié.
+func TestSetupSearxngStep(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"digest":"sha256:a","last_updated":"2026-11-20T08:00:00Z"}`))
+	}))
+	defer hub.Close()
+	s, out := setupFor(t, t.TempDir(), true, "")
+	s.LookPath = func(n string) (string, error) {
+		if n == "docker" {
+			return n, nil
+		}
+		return "", os.ErrNotExist
+	}
+	s.SearXNG = &searxng.Manager{HubURL: hub.URL, Docker: func(_ time.Duration, args ...string) (string, string, error) {
+		switch {
+		case args[0] == "image":
+			return `["searxng/searxng@sha256:a"]|2026-07-01T00:00:00Z`, "", nil
+		case args[0] == "inspect" && args[2] == "{{.Image}}":
+			return "sha256:id", "", nil
+		case args[0] == "inspect":
+			return "running", "", nil
+		}
+		return "", "", nil
+	}}
+	s.Run()
+	if !strings.Contains(out.String(), "SearXNG (image du 2026-07-01) : à jour, rien à faire.") || !strings.Contains(out.String(), "[ok] searxng : à jour") {
+		t.Fatalf("sortie :\n%s", out)
+	}
+	s, out = setupFor(t, t.TempDir(), true, "") // docker absent : étape silencieuse
+	s.Run()
+	if strings.Contains(out.String(), "image du") || strings.Contains(out.String(), "] searxng") {
+		t.Fatalf("sans docker :\n%s", out)
 	}
 }
 
