@@ -100,3 +100,66 @@ func keepAwake(on bool) {
 	}
 	setExecState.Call(flags)
 }
+
+var (
+	memStatus   = kernel32.NewProc("GlobalMemoryStatusEx")
+	procMemInfo = kernel32.NewProc("K32GetProcessMemoryInfo")
+)
+
+// memoryStatus rend (totale, disponible) en octets ; 0 si l'appel échoue.
+func memoryStatus() (uint64, uint64) {
+	var st struct {
+		Length, MemoryLoad                 uint32
+		TotalPhys, AvailPhys               uint64
+		TotalPageFile, AvailPageFile       uint64
+		TotalVirtual, AvailVirtual, AvailX uint64
+	}
+	st.Length = uint32(unsafe.Sizeof(st))
+	if r, _, _ := memStatus.Call(uintptr(unsafe.Pointer(&st))); r == 0 {
+		return 0, 0
+	}
+	return st.TotalPhys, st.AvailPhys
+}
+
+var systemTimes = kernel32.NewProc("GetSystemTimes")
+
+// CPUTimes rend les temps processeur cumulés (inactif, total), en unités de 100 ns ;
+// false si illisibles. Deux lectures donnent l'utilisation (MOD-46).
+func CPUTimes() (idle, total uint64, ok bool) {
+	var i, k, u syscall.Filetime
+	if r, _, _ := systemTimes.Call(uintptr(unsafe.Pointer(&i)), uintptr(unsafe.Pointer(&k)), uintptr(unsafe.Pointer(&u))); r == 0 {
+		return 0, 0, false
+	}
+	ft := func(f syscall.Filetime) uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
+	return ft(i), ft(k) + ft(u), true // le temps noyau inclut l'inactif
+}
+
+// RAMTotalMB : RAM physique totale, 0 si inconnue.
+func RAMTotalMB() int { t, _ := memoryStatus(); return int(t >> 20) }
+
+// RAMAvailableMB : RAM physique disponible, 0 si inconnue.
+func RAMAvailableMB() int { _, a := memoryStatus(); return int(a >> 20) }
+
+// ProcessRSSMB : working set d'un processus, 0 si illisible.
+func ProcessRSSMB(pid int) int {
+	if pid <= 0 {
+		return 0
+	}
+	h, err := syscall.OpenProcess(0x1000|0x0010, false, uint32(pid)) // QUERY_LIMITED_INFORMATION | VM_READ
+	if err != nil {
+		return 0
+	}
+	defer syscall.CloseHandle(h)
+	var pmc struct {
+		CB, PageFaultCount                                 uint32
+		PeakWorkingSetSize, WorkingSetSize                 uintptr
+		QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage       uintptr
+		QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage uintptr
+		PagefileUsage, PeakPagefileUsage                   uintptr
+	}
+	pmc.CB = uint32(unsafe.Sizeof(pmc))
+	if r, _, _ := procMemInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.CB)); r == 0 {
+		return 0
+	}
+	return int(pmc.WorkingSetSize >> 20)
+}

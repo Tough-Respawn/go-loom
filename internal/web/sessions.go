@@ -48,6 +48,7 @@ func (s *server) routes() {
 	m.HandleFunc("POST /model", s.setModel)
 	m.HandleFunc("POST /skills", s.setSkills)
 	m.HandleFunc("GET /commands", s.commands)
+	s.adminRoutes()
 }
 
 // target rend la session d'un `session_id` explicite, sinon la session focus (créée au
@@ -532,7 +533,7 @@ func asciiJSON(b []byte) string {
 
 func (s *server) modelsFragment(current string) string {
 	var local, remote []string
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		sel := ""
 		if m.ID == current {
 			sel = " selected"

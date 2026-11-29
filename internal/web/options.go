@@ -80,6 +80,9 @@ type Options struct {
 	Ensure func(ctx context.Context, modelID string, notice func(text string)) error
 	// Permission décide chaque appel d'outil (SEC-02) ; nil : tout est permis.
 	Permission func(name string, args map[string]any) agent.Decision
+	// Admin branche les routes des modèles et de la machine (WEB-47 à WEB-52, models.go) ;
+	// nil : routes absentes.
+	Admin *Admin
 	// StayAwake empêche la veille pendant un tour et rend la fonction qui la libère (MOD-47).
 	StayAwake func() (release func())
 

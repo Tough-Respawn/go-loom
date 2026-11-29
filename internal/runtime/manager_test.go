@@ -92,7 +92,7 @@ func fakeParent() {
 		fmt.Println("erreur :", err)
 		os.Exit(1)
 	}
-	fmt.Println("prêt", m.cur.cmd.Process.Pid)
+	fmt.Println("prêt", m.cur.child.Cmd.Process.Pid)
 	select {}
 }
 
@@ -442,15 +442,15 @@ func TestDetectAndHelpProbe(t *testing.T) { // MOD-11, MOD-15
 	t.Setenv("GOLOOM_FAKE_LLAMA", "1")
 	t.Setenv("PATH", "") // pas de nvidia-smi
 	t.Setenv("FAKE_DEVICES", "Vulkan0: Radeon (8192 MiB, 6000 MiB free)\n")
-	hw := detect(self)
+	hw := Detect(self)
 	if !hw.GPU || hw.Backend != "Vulkan" || hw.Discrete || hw.FreeMB != 6000 || hw.Threads < 1 {
 		t.Fatalf("Vulkan : %+v", hw)
 	}
 	t.Setenv("FAKE_DEVICES", "Available devices:\n")
-	if hw := detect(self); hw.GPU {
+	if hw := Detect(self); hw.GPU {
 		t.Fatalf("binaire sans device : %+v", hw)
 	}
-	if hw := detect(filepath.Join(t.TempDir(), "absent.exe")); hw.GPU || hw.Threads < 1 {
+	if hw := Detect(filepath.Join(t.TempDir(), "absent.exe")); hw.GPU || hw.Threads < 1 {
 		t.Fatalf("binaire absent, sans nvidia-smi : %+v", hw)
 	}
 

@@ -1,0 +1,54 @@
+package runtime
+
+import "os/exec"
+
+// Child est un processus externe qui meurt avec go-loom, plantage compris (Job Object
+// sous Windows, Pdeathsig sous Linux) : serveur modèle, sondes de calibration (DEP-02).
+type Child struct {
+	Cmd       *exec.Cmd
+	AttachErr error // garde non posée : le processus survivrait à un plantage
+	tree      *tree
+	done      chan struct{}
+}
+
+// Spawn démarre cmd ; after (facultatif) s'exécute à sa sortie, avant Done.
+func Spawn(cmd *exec.Cmd, after func()) (*Child, error) {
+	sysAttr(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	c := &Child{Cmd: cmd, done: make(chan struct{})}
+	c.tree, c.AttachErr = attach(cmd.Process)
+	go func() {
+		cmd.Wait()
+		if after != nil {
+			after()
+		}
+		c.tree.close()
+		close(c.done)
+	}()
+	return c, nil
+}
+
+// Done est fermé à la sortie du processus.
+func (c *Child) Done() <-chan struct{} { return c.done }
+
+// Alive : le processus tourne encore.
+func (c *Child) Alive() bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// Stop tue l'arbre du processus et attend sa sortie ; false s'il était déjà mort.
+func (c *Child) Stop() bool {
+	if !c.Alive() {
+		return false
+	}
+	c.tree.kill(c.Cmd.Process, c.done)
+	<-c.done
+	return true
+}

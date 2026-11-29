@@ -19,6 +19,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 )
 
 // Textes des notices de démarrage, portés de loom/web/routes/chat.py:625-690.
@@ -62,23 +63,11 @@ type proc struct {
 	id      string
 	def     config.Local
 	srv     config.Server // StartTimeout à 0 : n'entre pas dans la comparaison
-	cmd     *exec.Cmd
-	tree    *tree
-	done    chan struct{} // fermé à la sortie du processus
-	stopped atomic.Bool   // arrêt voulu (Stop, bascule), pas une panne
+	child   *Child
+	stopped atomic.Bool // arrêt voulu (Stop, bascule), pas une panne
 }
 
-func (p *proc) alive() bool {
-	if p == nil {
-		return false
-	}
-	select {
-	case <-p.done:
-		return false
-	default:
-		return true
-	}
-}
+func (p *proc) alive() bool { return p != nil && p.child.Alive() }
 
 // State est l'état du serveur local, sondé à l'appel (MOD-22). Pour GET
 // /machine_state : model_loaded = Ready && Model == modèle de la session, loading =
@@ -204,12 +193,12 @@ func (m *Manager) wait(ctx context.Context, p *proc, cold bool, notice func(stri
 			return nil
 		}
 		select {
-		case <-p.done:
+		case <-p.child.Done():
 			if p.stopped.Load() {
 				return errors.New("serveur modèle arrêté pendant son démarrage")
 			}
 			notice("le serveur modèle s'est ARRÊTÉ pendant le démarrage — la génération va échouer (cause : var/logs/serve.log).")
-			return fmt.Errorf("llama-server (%s) s'est arrêté pendant le démarrage (%s) : voir var/logs/serve.log", p.id, p.cmd.ProcessState)
+			return fmt.Errorf("llama-server (%s) s'est arrêté pendant le démarrage (%s) : voir var/logs/serve.log", p.id, p.child.Cmd.ProcessState)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
@@ -244,7 +233,7 @@ func (m *Manager) launch(def config.Local, srv config.Server) (*proc, error) {
 	if bin == "" {
 		bin = srv.Bin
 	}
-	hw := detect(bin)
+	hw := Detect(bin)
 	args := Args(def, srv, hw, m.loadMode(bin), m.root)
 	logs := filepath.Join(m.root, "var", "logs")
 	for _, d := range []string{filepath.Join(logs, "llama"), filepath.FromSlash(slotsDir(m.root))} {
@@ -260,26 +249,19 @@ func (m *Manager) launch(def config.Local, srv config.Server) (*proc, error) {
 	fmt.Fprintf(log, "[loom] Profil détecté : %+v\n[loom] Lancement : %s\n", hw, strings.Join(args, " "))
 	cmd := exec.Command(exe(args[0]), args[1:]...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = m.root, log, log
-	sysAttr(cmd)
-	if err := cmd.Start(); err != nil {
+	child, err := Spawn(cmd, func() { log.Close() })
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-			err = fmt.Errorf("[loom] ERREUR : binaire '%s' introuvable. Lance 'uv run loom-setup' pour installer llama.cpp, ou renseigne 'bin' dans config/local.toml.", bin)
+			err = fmt.Errorf("[loom] ERREUR : binaire '%s' introuvable. Lance '%s' pour installer llama.cpp, ou renseigne 'bin' dans config/local.toml.", bin, llamacpp.SetupCommand)
 		}
 		fmt.Fprintln(log, err)
 		log.Close()
 		return nil, err
 	}
-	t, err := attach(cmd.Process)
-	if err != nil {
-		fmt.Fprintf(log, "[loom] avertissement : llama-server ne mourra pas avec go-loom en cas de plantage (%v)\n", err)
+	if child.AttachErr != nil {
+		fmt.Fprintf(log, "[loom] avertissement : llama-server ne mourra pas avec go-loom en cas de plantage (%v)\n", child.AttachErr)
 	}
-	p := &proc{id: def.ID, def: def, srv: srv, cmd: cmd, tree: t, done: make(chan struct{})}
-	go func() {
-		cmd.Wait()
-		log.Close()
-		t.close()
-		close(p.done)
-	}()
+	p := &proc{id: def.ID, def: def, srv: srv, child: child}
 	m.mu.Lock()
 	m.cur = p
 	m.mu.Unlock()
@@ -346,8 +328,7 @@ func (m *Manager) stopLocked() bool {
 		return false
 	}
 	p.stopped.Store(true)
-	p.tree.kill(p.cmd.Process, p.done)
-	<-p.done
+	p.child.Stop()
 	return true
 }
 
@@ -364,8 +345,14 @@ func (m *Manager) State() State {
 	return st
 }
 
-// loadMode : le binaire mentionne `--load-mode` dans `--help` (20 s), en cache par
-// chemin ; injoignable = false, donc `--no-mmap` (MOD-15).
+// LoadMode : le binaire mentionne `--load-mode` dans `--help` (20 s) ; injoignable =
+// false, donc `--no-mmap` (MOD-15).
+func LoadMode(bin string) bool {
+	out, responded := probe(20*time.Second, exe(bin), "--help")
+	return responded && strings.Contains(out, "--load-mode")
+}
+
+// loadMode : LoadMode en cache par chemin de binaire.
 func (m *Manager) loadMode(bin string) bool {
 	m.mu.Lock()
 	v, ok := m.help[bin]
@@ -373,8 +360,7 @@ func (m *Manager) loadMode(bin string) bool {
 	if ok {
 		return v
 	}
-	out, responded := probe(20*time.Second, exe(bin), "--help")
-	v = responded && strings.Contains(out, "--load-mode")
+	v = LoadMode(bin)
 	m.mu.Lock()
 	m.help[bin] = v
 	m.mu.Unlock()
