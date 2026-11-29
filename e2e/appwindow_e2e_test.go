@@ -126,7 +126,8 @@ func TestBinaryAppWindowLinkedToLoom(t *testing.T) {
 		return st["managed"] == true && st["reachable"] == true
 	})
 	waitFor("fenêtre ouverte", opened)
-	time.Sleep(2500 * time.Millisecond) // une sortie sous 2 s passe pour une délégation (appMinLife)
+	// Une sortie sous 2 s passe pour une délégation (appMinLife) : la fenêtre vit d'abord.
+	time.Sleep(2500 * time.Millisecond)
 	if err := os.WriteFile(filepath.Join(profile, "close"), nil, 0o644); err != nil { // l'utilisateur ferme la fenêtre
 		t.Fatal(err)
 	}
