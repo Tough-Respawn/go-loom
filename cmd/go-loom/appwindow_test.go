@@ -7,11 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
 // WEB-02 : [chat] browser s'il désigne un fichier existant, variables développées
@@ -26,10 +25,42 @@ func TestBrowserPath(t *testing.T) {
 			t.Fatalf("browserPath(%q) = %q", pref, got)
 		}
 	}
-	for _, pref := range []string{"", filepath.Join(dir, "absent.exe"), dir} {
-		if got := browserPath(pref); got != tools.FindBrowser() {
+	for _, pref := range []string{filepath.Join(dir, "absent.exe"), dir} {
+		if got := browserPath(pref); got != browserPath("") {
 			t.Fatalf("browserPath(%q) = %q, détection attendue", pref, got)
 		}
+	}
+}
+
+// WEB-02 : ordre de détection de la fenêtre, comme Loom : Brave, Edge, puis Chrome (un
+// utilisateur de Brave retrouve son navigateur), avant la détection de check_page.
+func TestAppBrowserOrder(t *testing.T) {
+	if goruntime.GOOS != "windows" {
+		t.Skip("emplacements Windows")
+	}
+	pf, local, pf86 := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("ProgramFiles", pf)
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("ProgramFiles(x86)", pf86)
+	put := func(root, rel string) string {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x"), 0o755)
+		return p
+	}
+	chrome := put(pf, `Google\Chrome\Application\chrome.exe`)
+	edge := put(pf86, `Microsoft\Edge\Application\msedge.exe`)
+	if got := browserPath(""); got != edge {
+		t.Fatalf("Edge avant Chrome attendu : %q", got)
+	}
+	brave := put(local, `BraveSoftware\Brave-Browser\Application\brave.exe`)
+	if got := browserPath(""); got != brave {
+		t.Fatalf("Brave d'abord attendu : %q", got)
+	}
+	os.Remove(brave)
+	os.Remove(edge)
+	if got := browserPath(""); got != chrome {
+		t.Fatalf("Chrome en dernier attendu : %q", got)
 	}
 }
 

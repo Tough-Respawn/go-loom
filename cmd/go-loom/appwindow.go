@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
@@ -28,8 +29,25 @@ var (
 
 var winVar = regexp.MustCompile(`%([^%]+)%`)
 
+// appBrowsers : ordre de Loom pour la fenêtre (WEB-02) : Brave, Edge, Chrome.
+func appBrowsers() []string {
+	if goruntime.GOOS != "windows" {
+		return []string{"/usr/bin/brave-browser", "/usr/bin/microsoft-edge", "/usr/bin/google-chrome", "/usr/bin/chromium"}
+	}
+	pf, local, pf86 := os.Getenv("ProgramFiles"), os.Getenv("LOCALAPPDATA"), os.Getenv("ProgramFiles(x86)")
+	brave, edge, chrome := `BraveSoftware\Brave-Browser\Application\brave.exe`, `Microsoft\Edge\Application\msedge.exe`, `Google\Chrome\Application\chrome.exe`
+	var out []string
+	for _, c := range [][2]string{{pf, brave}, {local, brave}, {pf86, edge}, {pf, edge}, {pf, chrome}, {local, chrome}} {
+		if c[0] != "" {
+			out = append(out, filepath.Join(c[0], c[1]))
+		}
+	}
+	return out
+}
+
 // browserPath : [chat] browser s'il désigne un fichier existant (variables %VAR% et
-// $VAR développées), sinon la détection partagée avec check_page.
+// $VAR développées), sinon Brave, Edge, Chrome, sinon la détection de check_page (PATH,
+// macOS).
 func browserPath(pref string) string {
 	p := os.ExpandEnv(winVar.ReplaceAllStringFunc(pref, func(m string) string {
 		if v, ok := os.LookupEnv(m[1 : len(m)-1]); ok {
@@ -39,6 +57,11 @@ func browserPath(pref string) string {
 	}))
 	if info, err := os.Stat(p); pref != "" && err == nil && !info.IsDir() {
 		return p
+	}
+	for _, c := range appBrowsers() {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
 	}
 	return tools.FindBrowser()
 }

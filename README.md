@@ -131,10 +131,10 @@ Puis lance `go-loom.exe` et ouvre l'adresse affichée (`http://127.0.0.1:8000/` 
 défaut).
 
 Fenêtre d'application liée : `go-loom.exe --app` (ou `[chat] app_window = true`) ouvre
-l'interface dans une fenêtre Chrome ou Edge à profil dédié (`var/browser-profile`). La
-fermer arrête go-loom et le serveur modèle ; fermer la console ferme la fenêtre. Autre
-navigateur Chromium, Brave par exemple : `[chat] browser = "C:/chemin/brave.exe"`
-(variables `%VAR%` et `$VAR` développées).
+l'interface dans une fenêtre Brave, Edge ou Chrome (premier trouvé, dans cet ordre) à
+profil dédié (`var/browser-profile`). La fermer arrête go-loom et le serveur modèle ;
+fermer la console ferme la fenêtre. Autre navigateur Chromium :
+`[chat] browser = "C:/chemin/navigateur.exe"` (variables `%VAR%` et `$VAR` développées).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
 serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
