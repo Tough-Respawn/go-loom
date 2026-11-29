@@ -167,9 +167,8 @@ func (o Options) sonde(m config.Local) Sonde {
 // archive le compte rendu, réussi ou non. Rien n'est écrit dans la configuration :
 // Apply le fait après confirmation (CAL-50).
 //
-// ponytail: llama-bench (CAL-32), la validation du réglage final (CAL-41) et le contrôle
-// du repli de CAL-37 (rien de mesurable : flags actuels, sans vérifier qu'ils tiennent
-// aux barreaux de pente) ne sont pas portés.
+// ponytail: llama-bench (CAL-32) et la validation du réglage final (CAL-41) ne sont pas
+// portés.
 func Run(o Options) Outcome {
 	say := o.Say
 	if say == nil {

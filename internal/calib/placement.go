@@ -999,5 +999,23 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 		Constraint: Constraint{o.Server.PrefillNewTokens, o.Server.PrefillMaxS, o.Server.PrefillFloorRatio}, Budget: o.TimeBudget, Say: say,
 		Measure: func(p Placement, ctx, depth int) (Point, error) { return o.sonde(p.model(m)).Run(ctx, depth) }})
 	r.Before = cur.Key()
+	if r.Elected == nil && incertain {
+		payload["repli_calibration"] = map[string]any{"raison": "métadonnées incomplètes : rien n'est conclu"}
+	}
+	if r.Elected == nil && !incertain {
+		// Repli sur les flags actuels : jugé au plus grand barreau de pente, chargement nu
+		// (sans checkpoint), projecteur en RAM ; condamné, rien n'est lancé (CAL-37).
+		ctx := slices.Max(SlopeCtx)
+		ok, why := o.planInput(f, m, ctx, slots, kvBPE(o.HW), 0, nil).fits(cur)
+		payload["repli_calibration"] = map[string]any{"tient": ok, "ctx": ctx, "slots": slots, "raison": why}
+		if !ok {
+			s := ""
+			if slots > 1 {
+				s = "s"
+			}
+			return r, fmt.Errorf("[échec] aucun placement validé (%s) et le repli sur la configuration actuelle ne tient pas aux chargements de pente de la calibration (%d x %d slot%s) d'après l'estimation : %s",
+				r.Mechanism, ctx, slots, s, why)
+		}
+	}
 	return r, nil
 }

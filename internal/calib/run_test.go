@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/gguf"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
@@ -98,6 +99,78 @@ func TestRunAndApply(t *testing.T) { // CAL-31, CAL-44, CAL-45, CAL-50
 	arch, _ = os.ReadFile(out.Archive)
 	if !strings.Contains(string(arch), `"etape": "précontrôle"`) {
 		t.Fatalf("archive d'échec : %s", arch)
+	}
+}
+
+// writeGGUF écrit l'en-tête f (entiers en uint32, chaînes) et son catalogue, tenseurs à
+// la suite (tailles par offsets, sans données : le dernier tenseur vaut 0).
+func writeGGUF(t *testing.T, path string, f *gguf.File) {
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	str := func(s string) { le(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	le(uint32(3))
+	le(uint64(len(f.Tensors)))
+	le(uint64(len(f.KV)))
+	for k, v := range f.KV {
+		str(k)
+		switch x := v.(type) {
+		case int64:
+			le(uint32(4))
+			le(uint32(x))
+		case string:
+			le(uint32(8))
+			str(x)
+		}
+	}
+	var off uint64
+	for _, tn := range f.Tensors {
+		str(tn.Name)
+		le(uint32(1))
+		le(tn.Elems)
+		le(uint32(0))
+		le(off)
+		off += tn.Size
+	}
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunFallbackDoomed(t *testing.T) { // CAL-37
+	root := t.TempDir()
+	dir := filepath.Join(root, "models", "local", "text", "m")
+	os.MkdirAll(dir, 0o755)
+	writeGGUF(t, filepath.Join(dir, "m.gguf"), catalogFile(4, false, 0))
+	toml := "filename = \"m.gguf\"\ncontext = 4096\nn_gpu_layers = 999\n"
+	os.WriteFile(filepath.Join(dir, "model.toml"), []byte(toml), 0o644)
+	ngl := 999
+	m := config.Local{ID: "m", Dir: dir, Filename: "m.gguf", Context: 4096, NGPULayers: &ngl}
+	// Tout GPU : 450 Mo de poids + KV q8_0 de 8,5 Mio à 4096 tient dans 470 Mo, pas à 16384 (34 Mio).
+	probe := &fakeSonde{fakeProbe{tg: golden(), fail: probeCtx}, 721, 6}
+	o := Options{Root: root, Model: m, Server: config.Server{NParallel: 1}, HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 470, Threads: 12},
+		RAMTotalMB: 32768, Source: "/rebench", Sonde: func(config.Local) Sonde { return probe }}
+	out := Run(o)
+	if out.Precheck != "faisable" || !strings.Contains(out.Err, "aucun placement validé") || !strings.Contains(out.Err, "ne tient pas aux chargements de pente") ||
+		!strings.Contains(out.Err, "16384 x 1 slot") || !strings.Contains(out.Err, "HTTP 400") {
+		t.Fatalf("repli condamné : %+v", out)
+	}
+	for _, c := range probe.calls {
+		if c[1] == 0 && c[0] == 16384 {
+			t.Fatal("un barreau de pente condamné a été chargé")
+		}
+	}
+	if arch, _ := os.ReadFile(out.Archive); !strings.Contains(string(arch), `"etape": "placement"`) {
+		t.Fatalf("archive : %s", arch)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "model.toml")); string(b) != toml || Apply(o, out) == nil {
+		t.Fatal("rien ne doit être écrit")
+	}
+	// Le même repli tient à 16384 : la calibration continue sur les flags actuels.
+	o.HW.TotalMB = 600
+	probe.calls = nil
+	if out = Run(o); out.Err != "" || out.Placement.Elected != nil || out.Calib.Context == 0 {
+		t.Fatalf("repli accepté : %+v", out)
 	}
 }
 
