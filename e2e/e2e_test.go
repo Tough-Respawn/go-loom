@@ -23,6 +23,12 @@ import (
 
 // buildBinary compile le binaire, ou prend celui que désigne GOLOOM_BIN (machine de
 // test sans Go, par exemple un Linux qui reçoit un binaire compilé ailleurs).
+// armedTools : outils annoncés au modèle par défaut, dans l'ordre de Loom (CFG-10), réduits
+// aux outils déjà portés ; code_outline et code_diagnostics sont différés (tool_search).
+const armedTools = "find_files,search_text,list_dir,read_file,calculate,current_date," +
+	"web_search,fetch_url,watch_video,manage_todos,write_note,read_note,recall,remember," +
+	"write_file,append_file,edit_file,format_code,run_shell,tool_search"
+
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	if bin := os.Getenv("GOLOOM_BIN"); bin != "" {
@@ -167,7 +173,7 @@ func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
 	for _, tl := range first["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "find_files,search_text,list_dir,read_file,write_file,append_file,edit_file,format_code,run_shell,tool_search" {
+	if strings.Join(names, ",") != armedTools {
 		t.Fatalf("outils annoncés : %v", names)
 	}
 }

@@ -60,6 +60,25 @@ type Config struct {
 	Remotes             []Remote // triés par id
 
 	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
+	WebSearch      WebSearch
+	Memory         Memory
+}
+
+// WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
+type WebSearch struct {
+	Backend, SearxngURL, TavilyKey string
+	MaxResults, HTTPTimeout        int
+	FetchPages                     bool
+	MaxCharsPerPage                int
+	FetchMaxBytes                  int
+	FetchTotalTimeout              int
+}
+
+// Memory : table [memory] (CFG-10) ; chemins relatifs à la racine de données.
+type Memory struct {
+	Provider, DBPath, SoulPath, UserPath, MemoryMDPath string
+	RecallSummarize                                    bool
+	RecallSummarizeThreshold                           int
 }
 
 // Load lit config/local.toml sous la racine de données, par-dessus les défauts
@@ -123,7 +142,42 @@ func Load(root string) (*Config, error) {
 	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
 	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
 	c.DefaultModel = defaultModel(text(chat["default_model"]), c.Locals, c.Remotes)
+	// Défauts codés de Loom (`loom/tools/web.py:70-79`, `loom/config.py:67-77`) et CFG-19.
+	ws, me := table(merged, "web_search"), table(merged, "memory")
+	c.WebSearch = WebSearch{
+		Backend: textOr(ws["backend"], "auto"), SearxngURL: text(ws["searxng_url"]), TavilyKey: text(ws["tavily_api_key"]),
+		MaxResults: intOr(ws["max_results"], 5), HTTPTimeout: intOr(ws["http_timeout"], 6),
+		FetchPages: boolOr(ws["fetch_pages"], false), MaxCharsPerPage: intOr(ws["max_chars_per_page"], 4000),
+		FetchMaxBytes: intOr(ws["fetch_max_bytes"], 5000000), FetchTotalTimeout: intOr(ws["fetch_total_timeout"], 60),
+	}
+	c.Memory = Memory{
+		Provider: textOr(me["provider"], "local"), DBPath: textOr(me["db_path"], "var/memory/memory.db"),
+		SoulPath: textOr(me["soul_path"], "var/identity/SOUL.md"), UserPath: textOr(me["user_path"], "var/identity/USER.md"),
+		MemoryMDPath:    textOr(me["memory_md_path"], "var/identity/MEMORY.md"),
+		RecallSummarize: boolOr(me["recall_summarize"], true), RecallSummarizeThreshold: intOr(me["recall_summarize_threshold"], 5),
+	}
 	return c, nil
+}
+
+func intOr(v any, def int) int {
+	if v == nil {
+		return def
+	}
+	return integer(v)
+}
+
+func textOr(v any, def string) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return def
+}
+
+func boolOr(v any, def bool) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return def
 }
 
 // defaultModel : `[chat] default_model`, sinon le premier local, sinon le premier

@@ -84,6 +84,33 @@ func TestRemoteModelsDiscovered(t *testing.T) {
 	}
 }
 
+func TestWebSearchAndMemoryKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, me := c.WebSearch, c.Memory
+	if ws.Backend != "auto" || ws.SearxngURL != "" || ws.MaxResults != 5 || ws.HTTPTimeout != 6 || ws.FetchPages ||
+		ws.MaxCharsPerPage != 4000 || ws.FetchMaxBytes != 5000000 || ws.FetchTotalTimeout != 60 {
+		t.Fatalf("[web_search] défauts : %+v", ws)
+	}
+	if me.Provider != "local" || me.DBPath != "var/memory/memory.db" || me.SoulPath != "var/identity/SOUL.md" ||
+		me.UserPath != "var/identity/USER.md" || me.MemoryMDPath != "var/identity/MEMORY.md" ||
+		!me.RecallSummarize || me.RecallSummarizeThreshold != 5 {
+		t.Fatalf("[memory] défauts : %+v", me)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[web_search]\nsearxng_url = \"http://127.0.0.1:8890\"\n"+
+		"fetch_pages = true\nfetch_max_bytes = 1000\nmax_results = 3\n[memory]\nrecall_summarize = false\ndb_path = \"m.db\"\n")
+	if c, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if c.WebSearch.SearxngURL != "http://127.0.0.1:8890" || !c.WebSearch.FetchPages || c.WebSearch.FetchMaxBytes != 1000 ||
+		c.WebSearch.MaxResults != 3 || c.WebSearch.HTTPTimeout != 6 || c.Memory.RecallSummarize || c.Memory.DBPath != "m.db" {
+		t.Fatalf("surcharge : %+v %+v", c.WebSearch, c.Memory)
+	}
+}
+
 func TestModelsRootFromConfig(t *testing.T) {
 	root, other := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"), "[storage]\nmodels_root = '"+filepath.ToSlash(other)+"'\n")
