@@ -91,7 +91,7 @@ func (c *Comfy) EnsureUp(ctx context.Context) error {
 	if !c.child.Alive() {
 		cmd := exec.Command(py, "main.py", "--port", strconv.Itoa(c.Port))
 		cmd.Dir = c.Dir
-		child, err := goruntime.StartChild(cmd)
+		child, err := goruntime.Spawn(cmd, nil)
 		if err != nil {
 			c.mu.Unlock()
 			return comfyErr("démarrage ComfyUI impossible : %v", err)

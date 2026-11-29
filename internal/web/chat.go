@@ -144,6 +144,17 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	l.mu.Lock()
 	c := &l.s.Conv
 	m := s.model(c.Model)
+	switch {
+	case m.Client == nil:
+		l.mu.Unlock()
+		plain(w, http.StatusConflict, "Aucun modèle au catalogue : ajoute-en un avec /add-model.")
+		return
+	case c.Model != "" && m.ID != c.Model && !m.Local:
+		// Écart avec Loom (WEB-09) : jamais de bascule silencieuse vers un distant.
+		l.mu.Unlock()
+		plain(w, http.StatusConflict, "Le modèle « "+c.Model+" » n'est plus installé : choisis un modèle avant d'envoyer (l'historique ne part pas chez un autre fournisseur sans ton choix).")
+		return
+	}
 	c.Model = m.ID
 	private := c.LocalOnly
 	if private && !m.Local {
@@ -284,10 +295,12 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		}
 		// Démarrage ou bascule du serveur local sous le verrou machine (WEB-13, WEB-23).
 		if s.o.Ensure != nil {
-			seq := 0
 			err := s.o.Ensure(pctx, m.ID, func(text string) {
+				seq := 0 // rang courant de serve.log : le bloc terminal relit la suite (MOD-26)
+				if s.o.Admin != nil {
+					seq = len(LogLines(s.o.Admin.Root))
+				}
 				write(agent.Event{Type: "notice", Fields: map[string]any{"text": text, "terminal": true, "seq": seq}})
-				seq++
 			})
 			pcancel()
 			switch {

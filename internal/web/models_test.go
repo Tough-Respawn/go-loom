@@ -1,0 +1,306 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	"github.com/Tough-Respawn/go-loom/internal/runtime"
+	"github.com/Tough-Respawn/go-loom/internal/sysmon"
+)
+
+// adminServer : serveur avec administration branchée sur une racine temporaire.
+func adminServer(t *testing.T, calibrate func(config.Local, func(string)) ([]string, func() error, error), add func(string) Wizard) (http.Handler, string) {
+	t.Helper()
+	fake := fakellm.Start()
+	t.Cleanup(fake.Close)
+	o := testOptions(t, fake)
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "config"), 0o755)
+	os.WriteFile(filepath.Join(root, "config", "local.toml"), []byte("[server]\nport = 1\n"), 0o644)
+	dir := filepath.Join(root, "models", "local", "text", "local")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("# garde\nrepo = \"r\"\nfilename = \"l.gguf\"\nn_layers = 4\nsize_mb = 1\n"), 0o644)
+	load := func() (*config.Config, error) { return config.Load(root) }
+	cfg, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := o.Models
+	catalogue := func(c *config.Config) []Model {
+		out := []Model{base[0], base[1]}
+		for _, r := range c.Remotes {
+			out = append(out, Model{ID: r.ID, Name: r.Model, Client: base[1].Client})
+		}
+		return out
+	}
+	o.Models = catalogue(cfg)
+	mgr := runtime.New(root, cfg.Server, cfg.Locals)
+	o.Admin = &Admin{Root: root, Manager: mgr, Monitor: sysmon.New(), Config: cfg, Load: load, Catalogue: catalogue, Calibrate: calibrate, Add: add}
+	return New(o), root
+}
+
+// WEB-13, MOD-26 : la notice de chargement porte le rang courant de serve.log ; le bloc
+// terminal ne relit que les lignes écrites après elle, pas le journal du lancement passé.
+func TestLoadNoticeSeqFollowsServeLog(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"r"}})
+	defer fake.Close()
+	o, ready := cacheOptions(t, fake)
+	ready.Store(false) // pas d'amorçage : seul le tour appelle Ensure
+	root := t.TempDir()
+	logPath := filepath.Join(root, "var", "logs", "serve.log")
+	os.MkdirAll(filepath.Dir(logPath), 0o755)
+	os.WriteFile(logPath, []byte("ancien 1\nancien 2\n"), 0o644)
+	o.Admin = &Admin{Root: root}
+	o.Ensure = func(ctx context.Context, id string, notice func(string)) error {
+		notice("Lancement")
+		f, _ := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
+		f.WriteString("load_tensors\n")
+		f.Close()
+		notice("prêt")
+		return nil
+	}
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	newSession(t, h, url.Values{"model": {"local"}})
+	ch := stream(t, livePost(t, httptestServer(t, h), "/chat", url.Values{"message": {"go"}}))
+	first, _ := until(t, ch, "notice")
+	second, _ := until(t, ch, "notice")
+	drainAll(ch)
+	if first["seq"] != 2.0 || second["seq"] != 3.0 {
+		t.Fatalf("seq : %v puis %v", first["seq"], second["seq"])
+	}
+}
+
+// WEB-09 (écart avec Loom) : modèle de la session retiré du catalogue, jamais de bascule
+// silencieuse vers un distant (l'historique partirait chez un autre fournisseur) ; un
+// catalogue vide refuse le tour au lieu de paniquer.
+func TestChatRefusesSilentSwitchToRemote(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"r"}})
+	defer fake.Close()
+	o := testOptions(t, fake)
+	local, fort := o.Models[0], o.Models[1]
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	newSession(t, h, url.Values{"model": {"local"}})
+	srv := h.(*server)
+	srv.setCatalogue([]Model{fort})
+	if rec := post(h, "/chat", msg("bonjour")); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "« local »") {
+		t.Fatalf("bascule vers un distant : %d %q", rec.Code, rec.Body.String())
+	}
+	srv.setCatalogue(nil)
+	if rec := post(h, "/chat", msg("bonjour")); rec.Code != http.StatusConflict {
+		t.Fatalf("catalogue vide : %d %q", rec.Code, rec.Body.String())
+	}
+	if n := len(fake.Requests()); n != 0 {
+		t.Fatalf("%d requête(s) envoyée(s) au modèle", n)
+	}
+	local.ID = "local-2" // un autre local : rien ne sort de la machine, bascule admise
+	srv.setCatalogue([]Model{local, fort})
+	if rec := post(h, "/chat", msg("bonjour")); rec.Code != http.StatusOK {
+		t.Fatalf("bascule vers un local : %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func del(h http.Handler, path string) *httptest.ResponseRecorder {
+	return serve(h, httptest.NewRequest(http.MethodDelete, path, nil))
+}
+
+func postJSON(h http.Handler, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return serve(h, req)
+}
+
+func TestAdminMachineAndMonitor(t *testing.T) { // WEB-51, WEB-52
+	h, root := adminServer(t, nil, nil)
+	st := decodeJSON(t, get(h, "/machine_state"))
+	if st["reachable"] != false || st["managed"] != false || st["mode"] != "home" || st["model"] != "local" {
+		t.Fatalf("état : %v", st)
+	}
+	if r := decodeJSON(t, post(h, "/machine/server/stop", nil)); r["ok"] != false {
+		t.Fatalf("stop sans serveur : %v", r)
+	}
+	if r := decodeJSON(t, post(h, "/machine/unload", nil)); r["ok"] != true {
+		t.Fatalf("unload : %v", r)
+	}
+	logs := decodeJSON(t, get(h, "/server/log?since=abc"))
+	if logs["seq"] != 0.0 || len(logs["lines"].([]any)) != 0 {
+		t.Fatalf("journal absent : %v", logs)
+	}
+	os.MkdirAll(filepath.Join(root, "var", "logs"), 0o755)
+	os.WriteFile(filepath.Join(root, "var", "logs", "serve.log"), []byte("[loom] Lancement : x\n\n0.01.139.576 I load_tensors: loading model tensors\r\nfin\n"), 0o644)
+	logs = decodeJSON(t, get(h, "/server/log?since=1"))
+	if logs["seq"] != 3.0 || strings.Join(toStrings(logs["lines"]), "|") != "load_tensors: loading model tensors|fin" {
+		t.Fatalf("journal : %v", logs)
+	}
+	mon := decodeJSON(t, get(h, "/sysmon"))
+	for _, k := range []string{"cpu", "ram", "gpu", "available", "downloads"} {
+		if _, ok := mon[k]; !ok {
+			t.Fatalf("/sysmon sans %s : %v", k, mon)
+		}
+	}
+	if up := decodeJSON(t, get(h, "/llama/update")); up["notice"] != nil {
+		t.Fatalf("veille : %v", up)
+	}
+}
+
+func toStrings(v any) []string {
+	var out []string
+	for _, x := range v.([]any) {
+		out = append(out, x.(string))
+	}
+	return out
+}
+
+func TestAdminRemotesHotMount(t *testing.T) { // WEB-49, WEB-48, MOD-37
+	h, root := adminServer(t, nil, nil)
+	rec := postJSON(h, "/models/remote", `{"id": "t1", "base_url": "http://127.0.0.1:9/v1/", "model": "m", "api_key": "sk-abcd1234"}`)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "sk-abcd1234") {
+		t.Fatalf("création : %d %s", rec.Code, rec.Body)
+	}
+	cfgRec := get(h, "/models/config")
+	if strings.Contains(cfgRec.Body.String(), "sk-abcd1234") {
+		t.Fatalf("clé exposée : %s", cfgRec.Body)
+	}
+	var cfg struct{ Remotes []map[string]any }
+	json.Unmarshal(cfgRec.Body.Bytes(), &cfg)
+	if len(cfg.Remotes) != 1 || cfg.Remotes[0]["base_url"] != "http://127.0.0.1:9/v1" || cfg.Remotes[0]["has_key"] != true || cfg.Remotes[0]["key_hint"] != "…1234" {
+		t.Fatalf("distants : %v", cfg.Remotes)
+	}
+	if h.(*server).model("t1").ID != "t1" {
+		t.Fatal("distant non monté au sélecteur sans redémarrage")
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "remote", "t1", "model.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postJSON(h, "/models/remote", `{"id": ".x", "base_url": "u", "model": "m"}`); rec.Code != 400 {
+		t.Fatalf("id invalide : %d", rec.Code)
+	}
+	if rec := postJSON(h, "/models/remote", `{"id": "local", "base_url": "u", "model": "m"}`); rec.Code != 400 {
+		t.Fatalf("id local : %d", rec.Code)
+	}
+	if !strings.Contains(get(h, "/models/removable").Body.String(), `"t1"`) {
+		t.Fatal("distant absent des supprimables")
+	}
+	if rec := del(h, "/models/installed/t1"); rec.Code != 200 || decodeJSON(t, rec)["ok"] != true {
+		t.Fatalf("suppression : %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(get(h, "/models/config").Body.String(), `"t1"`) || h.(*server).model("t1").ID == "t1" {
+		t.Fatal("distant encore présent")
+	}
+	if rec := del(h, "/models/remote/inconnu"); rec.Code != 404 {
+		t.Fatalf("distant inconnu : %d", rec.Code)
+	}
+	if rec := del(h, "/models/installed/inconnu"); rec.Code != 404 {
+		t.Fatalf("modèle inconnu : %d", rec.Code)
+	}
+}
+
+func TestAdminLocalSet(t *testing.T) { // WEB-50, MOD-25
+	h, root := adminServer(t, nil, nil)
+	if rec := postJSON(h, "/models/local/set", `{"id": "local", "key": "ubatch", "value": "512"}`); rec.Code != 200 || decodeJSON(t, rec)["applies"] != "model-reload" {
+		t.Fatalf("réglage : %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(get(h, "/models/local").Body.String(), `"ubatch":512`) {
+		t.Fatalf("relecture : %s", get(h, "/models/local").Body)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "models", "local", "text", "local", "model.toml"))
+	if !strings.HasPrefix(string(b), "# garde\n") || !strings.Contains(string(b), "ubatch = 512") {
+		t.Fatalf("model.toml : %s", b)
+	}
+	if rec := postJSON(h, "/models/local/set", `{"id": "local", "key": "threads", "value": "4"}`); rec.Code != 400 {
+		t.Fatalf("champ non éditable : %d", rec.Code)
+	}
+	if rec := postJSON(h, "/models/local/set", `{"id": "absent", "key": "ubatch", "value": "4"}`); rec.Code != 404 {
+		t.Fatalf("modèle inconnu : %d", rec.Code)
+	}
+	postJSON(h, "/models/local/set", `{"id": "local", "key": "ubatch", "value": null}`)
+	if b, _ := os.ReadFile(filepath.Join(root, "models", "local", "text", "local", "model.toml")); strings.Contains(string(b), "ubatch") {
+		t.Fatalf("clé non retirée : %s", b)
+	}
+}
+
+func TestAdminRebenchPanel(t *testing.T) { // WEB-47, CAL-49, CAL-50
+	release := make(chan bool)
+	applied := 0
+	h, _ := adminServer(t, func(m config.Local, say func(string)) ([]string, func() error, error) {
+		say("pente : chargement à ctx=8192…")
+		<-release
+		return []string{"contexte 8192 → 16384 (amélioration)"}, func() error { applied++; return nil }, nil
+	}, nil)
+	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench"))); !strings.Contains(r["reply"].(string), "local") || r["active"] != true {
+		t.Fatalf("liste : %v", r)
+	}
+	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench fort"))); !strings.Contains(r["reply"].(string), "LOCAUX") {
+		t.Fatalf("modèle distant : %v", r)
+	}
+	if rec := post(h, "/models/rebench", msg("bonjour")); rec.Code != 409 {
+		t.Fatalf("panneau fermé : %d", rec.Code)
+	}
+	post(h, "/models/rebench", msg("/rebench local"))
+	r := decodeJSON(t, post(h, "/models/rebench", msg("oui")))
+	if r["busy"] != true {
+		t.Fatalf("lancement : %v", r)
+	}
+	if rec := post(h, "/models/rebench", msg("/rebench local")); rec.Code != 409 || !strings.Contains(rec.Body.String(), "déjà en cours") {
+		t.Fatalf("seconde calibration : %d %s", rec.Code, rec.Body)
+	}
+	release <- true
+	deadline := time.Now().Add(5 * time.Second)
+	for decodeJSON(t, get(h, "/models/rebench"))["busy"] == true && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	snap := decodeJSON(t, get(h, "/models/rebench"))
+	if !strings.Contains(snap["reply"].(string), "16384") || len(snap["log"].([]any)) == 0 || snap["secret"] != false {
+		t.Fatalf("verdict : %v", snap)
+	}
+	post(h, "/models/rebench", msg("non"))
+	if applied != 0 {
+		t.Fatal("appliqué sans « oui »")
+	}
+	post(h, "/models/rebench", msg("/rebench local"))
+	post(h, "/models/rebench", msg("oui"))
+	release <- true
+	for decodeJSON(t, get(h, "/models/rebench"))["busy"] == true {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if r := decodeJSON(t, post(h, "/models/rebench", msg("oui"))); applied != 1 || r["models_changed"] != true {
+		t.Fatalf("application : %d %v", applied, r)
+	}
+}
+
+type fakeWizard struct{ steps []string }
+
+func (f *fakeWizard) Step(m string) (string, []string, bool, bool, bool) {
+	f.steps = append(f.steps, m)
+	return "Local ou distant ?", []string{"local", "distant"}, false, false, false
+}
+func (f *fakeWizard) Status() (bool, string, bool) { return false, "", false }
+
+func TestAdminAddPanel(t *testing.T) { // WEB-47
+	h, _ := adminServer(t, nil, func(string) Wizard { return &fakeWizard{} })
+	sid := decodeJSON(t, post(h, "/session/new", nil))["id"].(string)
+	if rec := post(h, "/models/add", map[string][]string{"session_id": {sid}, "message": {"bonjour"}}); rec.Code != 409 {
+		t.Fatalf("panneau fermé : %d %s", rec.Code, rec.Body)
+	}
+	r := decodeJSON(t, post(h, "/models/add", map[string][]string{"session_id": {sid}, "message": {"/add-model"}}))
+	if r["active"] != true || r["reply"] != "Local ou distant ?" {
+		t.Fatalf("ouverture : %v", r)
+	}
+	if rec := post(h, "/models/add", map[string][]string{"session_id": {"absente"}, "message": {"/add-model"}}); rec.Code != 404 {
+		t.Fatalf("session inconnue : %d", rec.Code)
+	}
+	if rec := post(h, "/models/add", map[string][]string{"session_id": {sid}, "message": {"/rebench"}}); rec.Code != 400 {
+		t.Fatalf("commande d'un autre panneau : %d", rec.Code)
+	}
+}

@@ -182,10 +182,20 @@ func (s *server) primeAsync(l *live, wait time.Duration) {
 		if s.o.Calibrating != nil && s.o.Calibrating() {
 			return
 		}
+		// Verrou d'abord : Ensure bascule le serveur, il tuerait le modèle d'une génération
+		// ou d'une calibration en cours (WEB-23, CAL-49).
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if !s.machine.try("prime", cancel) {
+			return // une génération ou une calibration tient la machine
+		}
+		defer s.machine.release()
 		if wait > 0 && s.o.Ensure != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), wait)
-			err := s.o.Ensure(ctx, m.ID, nil)
-			cancel()
+			// Démarrage non préemptible : le message qui préempte en a besoin, l'interrompre
+			// rechargerait le même modèle.
+			ectx, ecancel := context.WithTimeout(context.Background(), wait)
+			err := s.o.Ensure(ectx, m.ID, nil)
+			ecancel()
 			if err != nil {
 				s.debug(l.id, "WARN", "prime.serveur_indisponible", "msg", err.Error())
 				return
@@ -193,12 +203,6 @@ func (s *server) primeAsync(l *live, wait time.Duration) {
 		} else if !s.o.LocalReady() {
 			return
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if !s.machine.try("prime", cancel) {
-			return // une génération tient la machine : modèle déjà chaud
-		}
-		defer s.machine.release()
 		ok := s.prime(ctx, l)
 		s.debug(l.id, "DEBUG", "prime", "ok", ok)
 		if ok {

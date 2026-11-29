@@ -292,7 +292,7 @@ func (s *server) mediaTurn(w http.ResponseWriter, r *http.Request, l *live, mess
 
 // textModel rend le modèle texte d'id donné, s'il est au catalogue.
 func (s *server) textModel(id string) (Model, bool) {
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		if id != "" && m.ID == id {
 			return m, true
 		}

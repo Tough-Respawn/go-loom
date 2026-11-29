@@ -8,8 +8,9 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 
 ## État
 
-Deuxième vague : le cœur de Loom est porté, l'interface et les extensions arrivent. Pour un
-usage quotidien complet, Loom reste la référence.
+Troisième vague : le cœur, l'interface, les extensions et l'installation sont portés. Restent
+la console de configuration et quelques réglages fins (liste plus bas). Pour un usage
+quotidien complet, Loom reste la référence.
 
 Vérifié le 2026-11-29 en exécution réelle (modèle local Ministral 3B démarré par go-loom,
 modèle distant glm-5.2, navigateur) :
@@ -30,22 +31,35 @@ modèle distant glm-5.2, navigateur) :
 - **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
   garde CSRF, deny-list, anti-SSRF, frontière de confiance.
 
-Vague 3, déjà intégré (vérifié par les tests et par le binaire contre le faux modèle) :
+Vague 3, vérifié en exécution réelle le 2026-11-29 (modèle local Ministral 3B lancé par
+go-loom sur GPU, distant glm-5.2, navigateur) :
 
 - **interface** complète (`internal/web/static/`, Preact + htm sans étape de build,
-  bibliothèques vendorées, hors ligne) : fil Markdown assaini avec code et formules, cartes
-  d'outils et de sous-agents, notes en vol, Stop, palette « / », onglets et vue partagée,
-  sessions, jauge de contexte. Banc manuel : `go run ./e2e/uibench -bin <binaire>` ;
-- **navigateur** : `check_page` (rendu et scénario `steps`, Chrome, Chromium ou Edge),
-  `serve_and_check`, `monitor` (ses événements entrent dans le fil), `read_image` selon la
-  vision du modèle ;
+  bibliothèques vendorées, hors ligne) : fil Markdown assaini avec code, tableaux et
+  formules, cartes d'outils et de sous-agents, bloc terminal du chargement, notes en vol,
+  Stop, palette « / », onglets et vue partagée, sessions, jauge de contexte. Banc manuel :
+  `go run ./e2e/uibench -bin <binaire>` ;
+- **extensions** : `use_skill`, `dispatch_agent` (sous-agents), `check_page`.
+
+Vague 3, vérifié par les tests et par le binaire contre le faux modèle, pas encore en
+exécution réelle :
+
+- **navigateur** : `serve_and_check`, `monitor` (ses événements entrent dans le fil),
+  `read_image` selon la vision du modèle ;
+- **extensions** : skills appris, plugins (store, installation), serveurs MCP, workflows
+  Starlark (`run_workflow`) ;
+- **Âme** (export et import chiffrés `.soul`), cache KV du slot 0, reprise à chaud,
+  maintien au chaud ;
+- **installation** : `go-loom setup`, `/add-model`, `/rebench`, calibration mesurée,
+  téléchargement des poids manquants, veille des versions de llama.cpp ;
 - **multimédia** : génération d'image et de vidéo par ComfyUI, transcription sans
   sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
 
-En cours : installation et calibration, skills, plugins, MCP, sous-agents et workflows,
-Âme et cache KV. `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué
-par son anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
-[docs/spec/](docs/spec/README.md).
+Pas encore porté : console de configuration (`/config/effective`, WEB-56), sélecteur de
+dossier natif (WEB-58), en-tête CSP (WEB-06), todos et notes persistés dans la session
+(MEM-06), fenêtre des distants lue chez le fournisseur (MOD-35). `web_search` a besoin de
+SearXNG (Docker) : le repli DuckDuckGo est bloqué par son anti-robot. La spec de
+comportement, qui définit la parité avec Loom, est dans [docs/spec/](docs/spec/README.md).
 
 ## Démarrer
 
@@ -54,6 +68,13 @@ Prérequis : Go 1.27 pour compiler.
 ```sh
 go build -o go-loom.exe ./cmd/go-loom
 ```
+
+Installation guidée : `go-loom.exe setup` (ou `setup --yes`) installe le binaire llama.cpp
+officiel adapté à la machine (CUDA, Vulkan ou CPU) dans `var/runtime/llama/`, propose un
+premier modèle selon la mémoire disponible, le télécharge (reprise après coupure) et le
+calibre ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
+binaire ni modèle local et sans distant, go-loom le propose au premier lancement dans un
+terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent un modèle.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
@@ -94,9 +115,10 @@ défaut).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
 serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
-Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé. Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA`
-(binaire), `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par
-défaut), puis `go test -run TestRealLlamaServer -v ./internal/runtime/`.
+Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé.
+Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA` (binaire),
+`GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par défaut), puis
+`go test -run TestRealLlamaServer -v ./internal/runtime/`.
 
 Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le test `e2e`
 et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.

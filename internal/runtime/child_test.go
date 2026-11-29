@@ -17,7 +17,7 @@ func TestStartChildAndStop(t *testing.T) {
 	port := freePort(t)
 	cmd := exec.Command(self, "--port", strconv.Itoa(port))
 	cmd.Env = append(os.Environ(), "GOLOOM_FAKE_LLAMA=1", "FAKE_LOAD_MS=0")
-	c, err := StartChild(cmd)
+	c, err := Spawn(cmd, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

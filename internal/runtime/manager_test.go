@@ -92,7 +92,7 @@ func fakeParent() {
 		fmt.Println("erreur :", err)
 		os.Exit(1)
 	}
-	fmt.Println("prêt", m.cur.cmd.Process.Pid)
+	fmt.Println("prêt", m.cur.child.Cmd.Process.Pid)
 	select {}
 }
 
@@ -383,6 +383,42 @@ func TestExternalServerIsNeverTouched(t *testing.T) { // MOD-09
 	}
 }
 
+func TestEnsureDownloadsMissingWeights(t *testing.T) { // MOD-05
+	f := newFixture(t, 0)
+	split := local(f.root, "s")
+	os.Remove(filepath.Join(split.Dir, "s.gguf"))
+	split.Filename, split.Mmproj = "s-00001-of-00002.gguf", "mmproj.gguf"
+	os.WriteFile(filepath.Join(split.Dir, split.Filename), []byte("GGUF"), 0o644) // partie 1 seule : coupure
+	f.m.Configure(f.m.server(), []config.Local{split})
+	awake := NewStayAwake()
+	f.m.Awake = awake
+	var got []string
+	f.m.Fetch = func(ctx context.Context, repo, name, dir string) error {
+		if awake.Active() != 1 {
+			t.Errorf("garde-éveil non tenu pendant le téléchargement de %s", name)
+		}
+		got = append(got, repo+" "+name)
+		return os.WriteFile(filepath.Join(dir, name), []byte("GGUF"), 0o644)
+	}
+	if err := f.m.Ensure(context.Background(), "s", f.notice); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, "|") != "org/s s-00002-of-00002.gguf|org/s mmproj.gguf" || awake.Active() != 0 {
+		t.Fatalf("téléchargements : %q, garde %d", got, awake.Active())
+	}
+	if n := f.takeNotices(); !strings.HasPrefix(n[0], "téléchargement du modèle manquant") {
+		t.Fatalf("notices : %q", n)
+	}
+	f.m.Stop()
+	os.Remove(filepath.Join(split.Dir, "mmproj.gguf"))
+	f.m.Fetch = func(context.Context, string, string, string) error {
+		return errors.New("Modèle indisponible : réseau")
+	}
+	if err := f.m.Ensure(context.Background(), "s", nil); err == nil || !strings.Contains(err.Error(), "Modèle indisponible") || awake.Active() != 0 {
+		t.Fatalf("échec : %v, garde %d", err, awake.Active())
+	}
+}
+
 func TestEnsureErrors(t *testing.T) {
 	f := newFixture(t, 0)
 	if err := f.m.Ensure(context.Background(), "inconnu", nil); err == nil {
@@ -406,15 +442,15 @@ func TestDetectAndHelpProbe(t *testing.T) { // MOD-11, MOD-15
 	t.Setenv("GOLOOM_FAKE_LLAMA", "1")
 	t.Setenv("PATH", "") // pas de nvidia-smi
 	t.Setenv("FAKE_DEVICES", "Vulkan0: Radeon (8192 MiB, 6000 MiB free)\n")
-	hw := detect(self)
+	hw := Detect(self)
 	if !hw.GPU || hw.Backend != "Vulkan" || hw.Discrete || hw.FreeMB != 6000 || hw.Threads < 1 {
 		t.Fatalf("Vulkan : %+v", hw)
 	}
 	t.Setenv("FAKE_DEVICES", "Available devices:\n")
-	if hw := detect(self); hw.GPU {
+	if hw := Detect(self); hw.GPU {
 		t.Fatalf("binaire sans device : %+v", hw)
 	}
-	if hw := detect(filepath.Join(t.TempDir(), "absent.exe")); hw.GPU || hw.Threads < 1 {
+	if hw := Detect(filepath.Join(t.TempDir(), "absent.exe")); hw.GPU || hw.Threads < 1 {
 		t.Fatalf("binaire absent, sans nvidia-smi : %+v", hw)
 	}
 

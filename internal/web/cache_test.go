@@ -278,6 +278,30 @@ func TestPrimeEmptyAndSkips(t *testing.T) {
 	}
 }
 
+// WEB-23, CAL-49 : choisir un modèle local pendant qu'une génération ou une calibration
+// tient la machine ne relance pas le serveur (Ensure tuerait l'autre modèle en plein flux).
+func TestPrimeLeavesBusyMachineAlone(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"r"}})
+	defer fake.Close()
+	o, _ := cacheOptions(t, fake)
+	var ensured atomic.Int32
+	o.Ensure = func(ctx context.Context, id string, notice func(string)) error { ensured.Add(1); return nil }
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	newSession(t, h, url.Values{"model": {"fort"}})
+	waitBackground(h)
+	srv := h.(*server)
+	if !srv.machine.try("calibration", nil) {
+		t.Fatal("verrou machine déjà pris")
+	}
+	post(h, "/model", url.Values{"model": {"local"}})
+	waitBackground(h)
+	srv.machine.release()
+	if n := ensured.Load(); n != 0 {
+		t.Fatalf("Ensure appelé %d fois sous un verrou machine tenu", n)
+	}
+}
+
 // CTX-26 : un message préempte l'amorçage en cours et le dit.
 func TestPrimePreempted(t *testing.T) {
 	fake := fakellm.Start()

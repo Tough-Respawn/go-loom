@@ -1,0 +1,109 @@
+package install
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
+	"github.com/Tough-Respawn/go-loom/internal/runtime"
+)
+
+func TestCatalogEntries(t *testing.T) { // CAL-14
+	var got []string
+	for _, e := range Fitting(12000) {
+		got = append(got, e.Query)
+	}
+	want := "Qwen3.5-9B-GGUF,gemma-4-E4B,Qwen3.5-4B-GGUF,Ternary-Bonsai-2-4B,Qwen2.5-1.5B-Instruct-GGUF"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("catalogue : %v", got)
+	}
+	if b := CatalogBudget(runtime.Hardware{GPU: true, Discrete: true, FreeMB: 5000}, 10000); b != 10904 {
+		t.Fatalf("budget : %d", b)
+	}
+	if b := CatalogBudget(runtime.Hardware{GPU: true, FreeMB: 5000}, 3000); b != 0 {
+		t.Fatalf("budget plancher, VRAM unifiée exclue : %d", b)
+	}
+}
+
+// setupFor : installeur hors réseau (GitHub et Hugging Face sur un serveur fermé).
+func TestInterruptedAbsoluteFilename(t *testing.T) { // CAL-23
+	gguf := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(gguf, []byte("GGUF"), 0o644)
+	cfg := &config.Config{Locals: []config.Local{{ID: "abs", Dir: t.TempDir(), Filename: gguf}}}
+	if l, missing, ok := interrupted(cfg); ok {
+		t.Fatalf("GGUF absolu présent jugé interrompu : %s %v", l.ID, missing)
+	}
+	dir := t.TempDir()
+	cfg = &config.Config{Locals: []config.Local{{ID: "split", Dir: dir, Filename: "m-00001-of-00002.gguf"}}}
+	os.WriteFile(filepath.Join(dir, "m-00001-of-00002.gguf"), nil, 0o644)
+	if _, missing, ok := interrupted(cfg); !ok || len(missing) != 1 || missing[0] != "m-00002-of-00002.gguf" {
+		t.Fatalf("partie manquante : %v %v", missing, ok)
+	}
+}
+
+func setupFor(t *testing.T, root string, yes bool, input string) (*Setup, *bytes.Buffer) {
+	out := &bytes.Buffer{}
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	return &Setup{Root: root, In: strings.NewReader(input), Out: out, Yes: yes, GOOS: "windows", Arch: "x64",
+		GitHub: &llamacpp.GitHub{API: closed.URL}, HF: &hf.Client{Base: closed.URL},
+		Detect:   func(string) runtime.Hardware { return runtime.Hardware{Threads: 4} },
+		RAMAvail: func() int { return 8000 }, RAMTotal: func() int { return 16000 },
+		LookPath:        func(name string) (string, error) { return "", os.ErrNotExist },
+		SkipCalibration: true}, out
+}
+
+func TestSetupOfflineReportsFailure(t *testing.T) { // CAL-02
+	root := t.TempDir()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // réseau coupé
+	s, out := setupFor(t, root, true, "")
+	s.GitHub = &llamacpp.GitHub{API: srv.URL}
+	code := s.Run()
+	if code != 1 || !strings.Contains(out.String(), "[échec]") {
+		t.Fatalf("code %d, sortie :\n%s", code, out)
+	}
+	log, err := os.ReadFile(filepath.Join(root, "var", "logs", "setup.log"))
+	if err != nil || !strings.HasPrefix(string(log), "# loom-setup ") || strings.Contains(string(log), "\x1b[") || !strings.Contains(string(log), "[échec]") {
+		t.Fatalf("journal : %v\n%s", err, log)
+	}
+	if !strings.Contains(out.String(), "[manuel]") || !strings.Contains(out.String(), "rg (ripgrep) absent") {
+		t.Fatalf("outillage :\n%s", out)
+	}
+}
+
+func TestSetupReusesExtractedBinary(t *testing.T) { // CAL-07, CAL-01
+	root := t.TempDir()
+	self, _ := os.Executable()
+	exe, _ := os.ReadFile(self)
+	name := "llama-server"
+	if goruntime.GOOS == "windows" {
+		name += ".exe"
+	}
+	build := filepath.Join(root, "var", "runtime", "llama", "b5")
+	os.MkdirAll(build, 0o755)
+	os.WriteFile(filepath.Join(build, name), exe, 0o755)
+	t.Setenv("GOLOOM_FAKE_VERSION", "version: 5 (abc)")
+	var hits atomic.Int64
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) }))
+	defer gh.Close()
+	s, out := setupFor(t, root, false, "\xef\xbb\xbfo\n0\n") // BOM d'un pipe PowerShell
+	s.GitHub = &llamacpp.GitHub{API: gh.URL}
+	s.Run()
+	cfg, _ := config.Load(root)
+	if hits.Load() != 0 || cfg.Server.Bin != filepath.ToSlash(filepath.Join(build, name)) {
+		t.Fatalf("réemploi : %d requêtes GitHub, bin %q\n%s", hits.Load(), cfg.Server.Bin, out)
+	}
+	if !NeedsSetup(cfg) {
+		t.Fatal("aucun modèle local : installation encore nécessaire")
+	}
+}

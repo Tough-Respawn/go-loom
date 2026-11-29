@@ -111,6 +111,9 @@ type server struct {
 
 	machine machine
 	cache   cacheState // cache KV local et fenêtres des fournisseurs (cache.go)
+
+	catMu sync.RWMutex // catalogue s.o.Models, modifiable à chaud
+	admin adminState   // panneaux modèles et calibration (models.go)
 }
 
 // New construit le serveur HTTP (07-api-web.md).
@@ -254,7 +257,7 @@ func (s *server) create(workspace, title, model string) (*live, error) {
 }
 
 func (s *server) known(id string) bool {
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		if m.ID == id {
 			return true
 		}
@@ -271,28 +274,43 @@ func (s *server) defaultModel() string {
 			return id
 		}
 	}
-	if len(s.o.Models) > 0 {
-		return s.o.Models[0].ID
+	if cat := s.catalogue(); len(cat) > 0 {
+		return cat[0].ID
 	}
 	return ""
 }
 
 // model rend le modèle d'id donné, sinon le premier du catalogue (WEB-09).
 func (s *server) model(id string) Model {
-	for _, m := range s.o.Models {
+	cat := s.catalogue()
+	for _, m := range cat {
 		if m.ID == id {
 			return m
 		}
 	}
-	if len(s.o.Models) == 0 {
+	if len(cat) == 0 {
 		return Model{}
 	}
-	return s.o.Models[0]
+	return cat[0]
+}
+
+// catalogue rend le catalogue du sélecteur ; il change à chaud (WEB-48, WEB-49).
+func (s *server) catalogue() []Model {
+	s.catMu.RLock()
+	defer s.catMu.RUnlock()
+	return s.o.Models
+}
+
+// setCatalogue remplace le catalogue (modèle ajouté, édité ou supprimé).
+func (s *server) setCatalogue(models []Model) {
+	s.catMu.Lock()
+	s.o.Models = models
+	s.catMu.Unlock()
 }
 
 // kind rend le type d'un modèle pour l'interface (WEB-29).
 func (s *server) kind(id string) string {
-	for _, m := range s.o.Models {
+	for _, m := range s.catalogue() {
 		if m.ID == id && !m.Local {
 			return "remote"
 		}

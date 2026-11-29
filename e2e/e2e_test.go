@@ -73,7 +73,18 @@ func start(t *testing.T, bin, root string) string {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+		// Les enfants (monitor, serve_and_check) meurent avec le Job Object, un peu après :
+		// sous Windows leurs journaux restent verrouillés jusque-là.
+		for range 50 {
+			if os.RemoveAll(root) == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	lines := make(chan string)
 	go func() {
 		sc := bufio.NewScanner(stdout)

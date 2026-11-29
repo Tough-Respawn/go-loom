@@ -125,20 +125,23 @@ func TestServerDefaultsAndOverrides(t *testing.T) {
 		s.Bin != "llama-server" || s.StartTimeout != 600 || s.UBatch != 0 || s.OverrideNGL != nil || s.OverrideThreads != 0 {
 		t.Fatalf("défauts [server] : %+v", s)
 	}
+	if !s.UpdateCheck || len(s.TrackPRs) != 0 || s.RebuildHint != "" { // CFG-07
+		t.Fatalf("veille llama.cpp : %+v", s)
+	}
 	if c.MaxTokens != 8192 {
 		t.Fatalf("[chat] max_tokens : %d", c.MaxTokens)
 	}
 
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"),
-		"[server]\nport = 18091\nubatch = 1024\nbatch = 4096\ncheckpoint_min_step = 128\nbin = \"C:/l/llama-server.exe\"\n[override]\nn_gpu_layers = 0\nthreads = 12\n[chat]\nmax_tokens = 4096\n")
+		"[server]\nport = 18091\nubatch = 1024\nbatch = 4096\ncheckpoint_min_step = 128\nbin = \"C:/l/llama-server.exe\"\nupdate_check = false\ntrack_prs = [26004]\n[override]\nn_gpu_layers = 0\nthreads = 12\n[chat]\nmax_tokens = 4096\n")
 	c, err = Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s = c.Server
 	if s.Port != 18091 || c.ServerPort != 18091 || s.UBatch != 1024 || s.Batch != 4096 || s.CheckpointMinStep != 128 ||
-		s.Bin != "C:/l/llama-server.exe" || s.OverrideNGL == nil || *s.OverrideNGL != 0 || s.OverrideThreads != 12 || c.MaxTokens != 4096 {
+		s.Bin != "C:/l/llama-server.exe" || s.UpdateCheck || len(s.TrackPRs) != 1 || s.TrackPRs[0] != 26004 || s.OverrideNGL == nil || *s.OverrideNGL != 0 || s.OverrideThreads != 12 || c.MaxTokens != 4096 {
 		t.Fatalf("surcharges : %+v", s)
 	}
 }

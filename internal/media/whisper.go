@@ -140,7 +140,7 @@ func (w *Whisper) ensure(ctx context.Context) error {
 			defer log.Close() // l'enfant garde son propre handle
 		}
 	}
-	child, err := goruntime.StartChild(cmd)
+	child, err := goruntime.Spawn(cmd, nil)
 	if err != nil {
 		return fmt.Errorf("démarrage de whisper-server impossible : %v", err)
 	}

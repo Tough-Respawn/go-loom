@@ -61,9 +61,9 @@ func probe(timeout time.Duration, name string, args ...string) (out string, ok b
 	return string(b), true
 }
 
-// detect : le binaire configuré fait foi (`--list-devices`, 30 s) ; nvidia-smi
+// Detect : le binaire configuré fait foi (`--list-devices`, 30 s) ; nvidia-smi
 // (10 s) seulement s'il ne répond pas (MOD-11).
-func detect(bin string) Hardware {
+func Detect(bin string) Hardware {
 	_, smiErr := exec.LookPath("nvidia-smi")
 	if out, ok := probe(30*time.Second, exe(bin), "--list-devices"); ok {
 		hw := parseDevices(out)

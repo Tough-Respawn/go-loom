@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,43 @@ func TestBinaryDispatchAgent(t *testing.T) {
 	raw, _ := io.ReadAll(tl.Body)
 	if !strings.Contains(string(raw), "subagent_end") {
 		t.Fatalf("chronologie sans subagent_end : %s", raw)
+	}
+}
+
+// WEB-49 + EXT-29 : un distant ajouté à chaud sert aussi aux ouvriers (la délégation lit
+// le catalogue vivant, pas celui du démarrage).
+func TestBinaryDispatchOnHotAddedRemote(t *testing.T) {
+	fake := fakellm.Start(
+		fakellm.Reply{Calls: []fakellm.Call{call("p1", "dispatch_agent", `{"task":"dis bonjour"}`)}}, // parent
+		fakellm.Reply{Text: []string{"bonjour"}},                                                     // ouvrier
+		fakellm.Reply{Text: []string{"fini"}},                                                        // parent
+	)
+	defer fake.Close()
+	root := t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(root)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	base := start(t, buildBinary(t), root)
+
+	add, err := http.Post(base+"models/remote", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"id":"chaud","base_url":%q,"model":"fake-model"}`, fake.URL)))
+	if err != nil || add.StatusCode != 200 {
+		t.Fatalf("ajout du distant : %v %v", err, add)
+	}
+	add.Body.Close()
+	ns, err := http.PostForm(base+"session/new", url.Values{"model": {"chaud"}})
+	if err != nil || ns.StatusCode != 200 {
+		t.Fatalf("session : %v %v", err, ns)
+	}
+	ns.Body.Close()
+	sse := chat(t, base, "délègue")
+	if !strings.Contains(sse, `"status":"completed"`) || !strings.Contains(sse, `"type":"done"`) {
+		t.Fatalf("ouvrier sur le distant ajouté à chaud : %s", sse)
+	}
+	if tool := toolResults(fake); tool["p1"] != "bonjour" {
+		t.Fatalf("résultat parent : %q", tool["p1"])
 	}
 }
 

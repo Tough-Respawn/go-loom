@@ -5,28 +5,32 @@ import (
 	"sync"
 )
 
-// Child est un moteur externe géré comme llama-server (DEP-02) : Job Object
-// kill-on-close sous Windows, groupe et Pdeathsig sous Linux. Il meurt avec go-loom,
-// et Stop tue tout son arbre.
+// Child est un processus externe qui meurt avec go-loom, plantage compris (Job Object
+// sous Windows, Pdeathsig sous Linux) : serveur modèle, sondes de calibration, moteurs
+// média (DEP-02). Stop tue tout son arbre.
 type Child struct {
-	cmd  *exec.Cmd
-	tree *tree
-	done chan struct{}
-	once sync.Once
+	Cmd       *exec.Cmd
+	AttachErr error // garde non posée : le processus survivrait à un plantage
+	tree      *tree
+	done      chan struct{}
+	once      sync.Once
 }
 
-// StartChild démarre cmd sous la garde de processus de go-loom. Un rattachement au
-// Job Object impossible n'empêche pas le démarrage (comme llama-server).
-func StartChild(cmd *exec.Cmd) (*Child, error) {
+// Spawn démarre cmd ; after (facultatif) s'exécute à sa sortie, avant Done. Un
+// rattachement au Job Object impossible n'empêche pas le démarrage (AttachErr).
+func Spawn(cmd *exec.Cmd, after func()) (*Child, error) {
 	sysAttr(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	t, _ := attach(cmd.Process)
-	c := &Child{cmd: cmd, tree: t, done: make(chan struct{})}
+	c := &Child{Cmd: cmd, done: make(chan struct{})}
+	c.tree, c.AttachErr = attach(cmd.Process)
 	go func() {
 		cmd.Wait()
-		t.close()
+		if after != nil {
+			after()
+		}
+		c.tree.close()
 		close(c.done)
 	}()
 	return c, nil
@@ -35,7 +39,7 @@ func StartChild(cmd *exec.Cmd) (*Child, error) {
 // Done est fermé à la sortie du processus.
 func (c *Child) Done() <-chan struct{} { return c.done }
 
-// Alive dit si le processus tourne encore.
+// Alive : le processus tourne encore (false pour un Child nil).
 func (c *Child) Alive() bool {
 	if c == nil {
 		return false
@@ -48,11 +52,12 @@ func (c *Child) Alive() bool {
 	}
 }
 
-// Stop tue l'arbre du processus et attend sa sortie ; sans effet s'il est déjà mort.
-func (c *Child) Stop() {
+// Stop tue l'arbre du processus et attend sa sortie ; false s'il était déjà mort.
+func (c *Child) Stop() bool {
 	if !c.Alive() {
-		return
+		return false
 	}
-	c.once.Do(func() { c.tree.kill(c.cmd.Process, c.done) })
+	c.once.Do(func() { c.tree.kill(c.Cmd.Process, c.done) })
 	<-c.done
+	return true
 }
