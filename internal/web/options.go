@@ -94,4 +94,7 @@ type Options struct {
 	// Compact réduit l'historique sans appel modèle (CTX-11) ; rend les messages et les
 	// tokens libérés estimés.
 	Compact func(messages []map[string]any, system string, targetChars int) ([]map[string]any, int)
+
+	SoulOptions  // Âme (ame.go)
+	CacheOptions // cache KV local et maintien au chaud (cache.go)
 }

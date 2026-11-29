@@ -87,6 +87,12 @@ type Config struct {
 	LearnedSkillsDir                    string
 	ReflectEnabled                      bool
 	ReflectMinActions                   int
+
+	// Cache KV local, maintien au chaud, skills utilisateur (CTX-22, MOD-27, CFG-10).
+	SlotKV, HotResume, RestoreSafe bool
+	KeepWarmEnabled                bool
+	KeepWarmInterval               int // secondes
+	UserSkillsDir                  string
 }
 
 // WebSearch : table [web_search] (CFG-10, CFG-19) ; durées en secondes.
@@ -153,6 +159,12 @@ func Load(root string) (*Config, error) {
 		LearnedSkillsDir:  text(chat["learned_skills_dir"]),
 		ReflectEnabled:    chat["reflect_enabled"] == true,
 		ReflectMinActions: integer(chat["reflect_min_actions"]),
+		SlotKV:            server["slot_kv"] == true,
+		HotResume:         server["hot_resume"] == true,
+		RestoreSafe:       server["restore_safe"] == true,
+		KeepWarmEnabled:   chat["keepwarm_enabled"] == true,
+		KeepWarmInterval:  integer(chat["keepwarm_interval"]),
+		UserSkillsDir:     text(chat["user_skills_dir"]),
 	}
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
 	perm := table(merged, "permissions")
