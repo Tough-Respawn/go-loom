@@ -130,6 +130,12 @@ workspace_dir = "C:/chemin/du/projet"
 Puis lance `go-loom.exe` et ouvre l'adresse affichée (`http://127.0.0.1:8000/` par
 défaut).
 
+Fenêtre d'application liée : `go-loom.exe --app` (ou `[chat] app_window = true`) ouvre
+l'interface dans une fenêtre Chrome ou Edge à profil dédié (`var/browser-profile`). La
+fermer arrête go-loom et le serveur modèle ; fermer la console ferme la fenêtre. Autre
+navigateur Chromium, Brave par exemple : `[chat] browser = "C:/chemin/brave.exe"`
+(variables `%VAR%` et `$VAR` développées).
+
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
 serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
 Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé.
@@ -139,6 +145,8 @@ Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA` (binaire),
 
 Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le test `e2e`
 et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.
+macOS : compile seulement (`GOOS=darwin go build ./...`), rien n'y est vérifié ; un
+processus enfant y survit à un plantage de go-loom.
 
 ## Cap
 

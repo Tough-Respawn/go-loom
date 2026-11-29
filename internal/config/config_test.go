@@ -151,6 +151,25 @@ func TestMCPServers(t *testing.T) {
 	}
 }
 
+// CFG-09 : fenêtre d'application liée (WEB-02), coupée par défaut.
+func TestAppWindowKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AppWindow || c.Browser != "" {
+		t.Fatalf("défauts : app_window=%v browser=%q", c.AppWindow, c.Browser)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\napp_window = true\nbrowser = '%LOCALAPPDATA%\\b.exe'\n")
+	if c, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if !c.AppWindow || c.Browser != `%LOCALAPPDATA%\b.exe` {
+		t.Fatalf("lu : app_window=%v browser=%q", c.AppWindow, c.Browser)
+	}
+}
+
 func TestLocalOverridesKeyByKeyAndReplacesArrays(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\nweb_port = 8100\n[tools]\nenabled = [\"read_file\"]\n")

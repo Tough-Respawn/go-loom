@@ -43,6 +43,9 @@ request_timeout = 120
 max_retries = 6
 max_iters = 500
 # default_model = "<id d'un modèle>"
+# Fenêtre d'application liée, équivaut à --app (WEB-02) ; browser : exécutable imposé.
+# app_window = false
+# browser = "%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
 # Outils longue traîne via tool_search : coupé tant que non validé par A/B.
 deferred_tools = false
 # Son dossier est la racine des données : sessions sous <dossier>/sessions (CFG-05).
