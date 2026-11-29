@@ -93,8 +93,8 @@ Puis lance `go-loom.exe` et ouvre l'adresse affichée (`http://127.0.0.1:8000/` 
 défaut).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
-serveur modèle). Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire
-déjà compilé. Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA`
+serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
+Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé. Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA`
 (binaire), `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par
 défaut), puis `go test -run TestRealLlamaServer -v ./internal/runtime/`.
 

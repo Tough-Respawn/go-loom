@@ -62,8 +62,11 @@ export function Composer({ tab, sid, focused, width }) {
     emit();
   };
 
+  // tab.draft et non `text` : le rendu est différé d'une image (emit), Entrée frappée juste
+  // après la saisie verrait encore le brouillon du rendu précédent.
   const send = async () => {
-    const value = text.trim();
+    const raw = tab.draft;
+    const value = raw.trim();
     if (!value) return;
     let target = tab;
     if (!sid) {
@@ -73,7 +76,7 @@ export function Composer({ tab, sid, focused, width }) {
       tab.images = [];
     }
     tab.draft = '';
-    if (!submit(target, value)) tab.draft = text; // refus : le texte reste
+    if (!submit(target, value)) tab.draft = raw; // refus : le texte reste
     emit();
   };
 
