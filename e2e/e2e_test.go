@@ -162,7 +162,7 @@ func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
 	for _, tl := range first["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_dir,read_file" {
+	if strings.Join(names, ",") != "list_dir,read_file,calculate,current_date,web_search,fetch_url,manage_todos,write_note,read_note,recall,remember" {
 		t.Fatalf("outils annoncés : %v", names)
 	}
 }

@@ -12,7 +12,12 @@ max_iters = 500
 # default_model = "<id d'un modèle>"
 
 [tools]
-enabled = ["list_dir", "read_file"]
+# Ordre de Loom (CFG-10), réduit aux outils déjà portés.
+enabled = [
+    "list_dir", "read_file", "calculate", "current_date",
+    "web_search", "fetch_url",
+    "manage_todos", "write_note", "read_note", "recall", "remember",
+]
 workspace_dir = "."
 read_file_max_bytes = 40000
 
