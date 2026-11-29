@@ -101,6 +101,14 @@ func fixture(t *testing.T) Paths {
 	return p
 }
 
+// cheap abaisse le coût scrypt le temps d'un test qui ne vérifie pas le format ;
+// TestExportFormat garde le coût de production (déchiffrement indépendant à 2^17).
+func cheap(t *testing.T) {
+	old := scryptN
+	scryptN = 1 << 10
+	t.Cleanup(func() { scryptN = old })
+}
+
 func write(t *testing.T, path, s string) {
 	t.Helper()
 	os.MkdirAll(filepath.Dir(path), 0o755)
@@ -193,6 +201,7 @@ func TestExportFormat(t *testing.T) {
 
 // WEB-46 : fusion sans perte, réimport idempotent, refus avant toute écriture.
 func TestImportMerge(t *testing.T) {
+	cheap(t)
 	src := fixture(t)
 	pass := Generate()
 	recap, err := Export(src, []string{"aaaaaaaaaaaa"}, t.TempDir(), pass)
@@ -259,6 +268,7 @@ func TestImportMerge(t *testing.T) {
 
 // WEB-46 : session plus récente dans l'archive, timeline absente supprimée.
 func TestImportReplacesOlderSession(t *testing.T) {
+	cheap(t)
 	src := fixture(t)
 	os.Remove(filepath.Join(src.SessionsRoot, "aaaaaaaaaaaa", "timeline.jsonl"))
 	write(t, filepath.Join(src.SessionsRoot, "aaaaaaaaaaaa", "session.json"), `{"id":"aaaaaaaaaaaa","updated_at":"2026-12-01T10:00:00+00:00","v":2}`)
@@ -275,6 +285,7 @@ func TestImportReplacesOlderSession(t *testing.T) {
 }
 
 func TestImportRejects(t *testing.T) {
+	cheap(t)
 	p := fixture(t)
 	dir := t.TempDir()
 	if _, err := Import(p, filepath.Join(dir, "absent.soul"), "x"); err == nil || !strings.HasPrefix(err.Error(), "fichier introuvable") {

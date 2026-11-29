@@ -39,7 +39,11 @@ import (
 const magic = "LOOMSOUL1"
 
 // Coût scrypt : chaque essai hors ligne coûte ~100 ms ; ne pas le réduire.
-const scryptN, scryptR, scryptP = 1 << 17, 8, 1
+const scryptR, scryptP = 8, 1
+
+// scryptN vaut 2^17 en production ; seuls les tests du paquet qui ne vérifient pas le
+// format l'abaissent (règle 8 de la spec), pour ne pas charger la machine du banc.
+var scryptN = 1 << 17
 
 var (
 	//go:embed diceware_fr.txt
