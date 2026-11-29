@@ -49,6 +49,7 @@ type Outcome struct {
 	Unknowns      []string
 	Isolation     *bool
 	IsolationText string
+	Placement     *PlacementResult
 	Calib         Result
 	Cache         *CacheCheck
 	Changes       []Change
@@ -111,6 +112,18 @@ func weightsPath(dir, name string) string {
 	return filepath.Join(dir, filepath.FromSlash(name))
 }
 
+// weightsMB : poids du modèle, toutes parties comprises, hors projecteur.
+func weightsMB(o Options) int {
+	if o.WeightsMB != 0 {
+		return o.WeightsMB
+	}
+	var files []string
+	for _, p := range hf.Parts(o.Model.Filename) {
+		files = append(files, weightsPath(o.Model.Dir, p))
+	}
+	return fileMB(files...)
+}
+
 // precheck estime si un démarrage tient, avant tout chargement (CAL-31).
 //
 // ponytail: le verdict « hors_budget » (aucun placement au plancher, comptabilité de
@@ -129,14 +142,7 @@ func precheck(o Options) (verdict, why string, unknowns []string) {
 		}
 	}
 	unknowns = Unknowns(model, mmproj)
-	weights := o.WeightsMB
-	if weights == 0 {
-		var files []string
-		for _, p := range hf.Parts(m.Filename) {
-			files = append(files, weightsPath(m.Dir, p))
-		}
-		weights = fileMB(files...)
-	}
+	weights := weightsMB(o)
 	if mmproj != "" {
 		weights += fileMB(mmproj)
 	}
@@ -156,13 +162,14 @@ func (o Options) sonde(m config.Local) Sonde {
 	return &ServerProbe{Model: m, Server: o.Server, HW: o.HW, LoadMode: o.LoadMode, Port: o.Port}
 }
 
-// Run calibre le modèle tel qu'il est configuré : précontrôle, isolation, pente et
-// vitesse, vérification du cache ; archive le compte rendu, réussi ou non. Rien n'est
-// écrit dans la configuration : Apply le fait après confirmation (CAL-50).
+// Run calibre le modèle tel qu'il est configuré : précontrôle, isolation, placement x
+// batchs x threads, pente et vitesse sur le placement élu, vérification du cache ;
+// archive le compte rendu, réussi ou non. Rien n'est écrit dans la configuration :
+// Apply le fait après confirmation (CAL-50).
 //
-// ponytail: la comparaison des placements, des couples de batchs et des threads
-// (CAL-32, CAL-34 à CAL-37, CAL-41) n'est pas portée : la calibration mesure les
-// flags actuels de l'exécutant, comme le repli de CAL-37.
+// ponytail: llama-bench (CAL-32), la validation du réglage final (CAL-41) et le contrôle
+// du repli de CAL-37 (rien de mesurable : flags actuels, sans vérifier qu'ils tiennent
+// aux barreaux de pente) ne sont pas portés.
 func Run(o Options) Outcome {
 	say := o.Say
 	if say == nil {
@@ -222,6 +229,19 @@ func Run(o Options) Outcome {
 	}
 	say("isolation : " + out.IsolationText)
 
+	pr, err := comparePlacements(o, m, out.Precheck == "incertain", payload, say)
+	out.Placement = &pr
+	payload["placement"] = pr
+	if err != nil {
+		return finish("placement", err.Error())
+	}
+	if pr.Elected != nil {
+		m = pr.Elected.model(m)
+		say("placement élu : " + pr.Elected.Describe())
+	} else {
+		say("aucun placement validé : repli sur les flags actuels")
+	}
+
 	topo := Topology(meta.ExpertCount, o.HW.GPU, o.HW.TotalMB)
 	budget := Budget(topo, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, o.HW.GPU && !o.HW.Discrete)
 	sonde := o.sonde(m)
@@ -253,11 +273,20 @@ func Run(o Options) Outcome {
 	if out.Isolation != nil && *out.Isolation != o.Model.CacheIsolation {
 		out.Changes = append(out.Changes, Change{"cache_isolation", o.Model.CacheIsolation, *out.Isolation, fmt.Sprintf("cache_isolation %v → %v (%s)", o.Model.CacheIsolation, *out.Isolation, out.IsolationText)})
 	}
+	out.Changes = append(out.Changes, placementChanges(o.Model, pr)...)
 	for _, c := range out.Changes {
 		out.Verdict = append(out.Verdict, c.Text)
 	}
+	if pr.Elected != nil {
+		out.Verdict = append(out.Verdict, "sonde de placement : "+pr.Mechanism+".")
+	} else {
+		out.Verdict = append(out.Verdict, "sonde de placement : aucun placement validé ("+pr.Mechanism+") : flags actuels conservés.")
+	}
 	if len(out.Changes) == 0 {
-		missing := []string{"placement non comparé (sonde de placement non portée)"}
+		missing := []string{"réglage final non validé (CAL-41 non porté)"}
+		if !pr.Compared {
+			missing = append(missing, "placement non comparé")
+		}
 		if !res.Valid {
 			missing = append(missing, "contexte non validé en vitesse")
 		}
@@ -273,9 +302,44 @@ func Run(o Options) Outcome {
 	return finish("calibration", "")
 }
 
-// Apply écrit dans le model.toml le contexte calibré (toujours) et l'isolation si elle
-// change, chaque groupe sous un seul commentaire, puis note l'application dans
-// l'archive ; effet au prochain chargement du modèle (CAL-44, CAL-50).
+// placementChanges : placement, batchs et threads élus qui diffèrent du model.toml
+// (CAL-50) ; rien si aucun placement n'a été validé.
+func placementChanges(m config.Local, pr PlacementResult) []Change {
+	e := pr.Elected
+	if e == nil {
+		return nil
+	}
+	var out []Change
+	if pl := (Placement{Label: e.Label, NGL: e.NGL, NCPUMoE: e.NCPUMoE}); !pl.pinned(m) {
+		text := fmt.Sprintf("placement %s → %s", pr.Before, pl.place())
+		if pr.Before == pl.place() {
+			text = fmt.Sprintf("placement %s écrit dans model.toml (jusqu'ici résolu par l'exécutant)", pl.place())
+		}
+		if pr.GainPct != nil {
+			text += fmt.Sprintf(" (%+.0f %% de génération)", *pr.GainPct)
+		}
+		out = append(out, Change{"placement", pr.Before, pl, text})
+	}
+	if e.UBatch != m.UBatch || e.Batch != m.Batch {
+		old := "défaut"
+		if m.UBatch != 0 || m.Batch != 0 {
+			old = fmt.Sprintf("%d/%d", m.UBatch, m.Batch)
+		}
+		out = append(out, Change{"batchs", [2]int{m.UBatch, m.Batch}, [2]int{e.UBatch, e.Batch}, fmt.Sprintf("ubatch/batch %s → %d/%d", old, e.UBatch, e.Batch)})
+	}
+	if th := pr.Threads[e.place()]; e.Threads != 0 && th.Compared && e.Threads != m.Threads {
+		old := "machine"
+		if m.Threads != 0 {
+			old = fmt.Sprint(m.Threads)
+		}
+		out = append(out, Change{"threads", m.Threads, e.Threads, fmt.Sprintf("threads %s → %d (%s)", old, e.Threads, th.Mechanism)})
+	}
+	return out
+}
+
+// Apply écrit dans le model.toml le contexte calibré (toujours), puis isolation,
+// placement, batchs et threads s'ils changent, chaque groupe sous un seul commentaire,
+// et note l'application dans l'archive ; effet au prochain chargement (CAL-44, CAL-50).
 func Apply(o Options, out Outcome) error {
 	if out.Err != "" {
 		return fmt.Errorf("calibration en échec : rien à appliquer")
@@ -288,9 +352,23 @@ func Apply(o Options, out Outcome) error {
 	applied := map[string]any{"context": out.Calib.Context}
 	d.SetGroup("context calibré par go-loom (pente mesurée) — "+out.Calib.Mechanism, "context calibré", config.Field{Key: "context", Value: out.Calib.Context})
 	for _, c := range out.Changes {
-		if c.Key == "cache_isolation" {
+		switch c.Key {
+		case "cache_isolation":
 			d.SetGroup("cache_isolation sondé par le bench (A -> pollution -> A) — "+out.IsolationText, "cache_isolation sondé", config.Field{Key: "cache_isolation", Value: c.New})
 			applied["cache_isolation"] = c.New
+		case "placement":
+			p := c.New.(Placement)
+			// Préfixe large : remplace aussi le « placement NON mesuré » de l'installation.
+			d.SetGroup("placement élu par la sonde (go-loom) : "+p.Describe(), "placement", p.fields()...)
+			applied["placement"] = p.place()
+		case "batchs":
+			v := c.New.([2]int)
+			d.SetGroup(fmt.Sprintf("ubatch/batch élus par la sonde (go-loom) : %d/%d", v[0], v[1]), "ubatch/batch élus",
+				config.Field{Key: "ubatch", Value: v[0]}, config.Field{Key: "batch", Value: v[1]})
+			applied["ubatch"], applied["batch"] = v[0], v[1]
+		case "threads":
+			d.SetGroup(fmt.Sprintf("threads élus par la sonde (go-loom) : %d", c.New), "threads élus", config.Field{Key: "threads", Value: c.New})
+			applied["threads"] = c.New
 		}
 	}
 	if err := d.WriteFile(path); err != nil {

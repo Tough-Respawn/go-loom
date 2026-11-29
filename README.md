@@ -60,6 +60,16 @@ Vague 4, vérifié par les tests et par le binaire contre le faux modèle : le p
 (`manage_todos`) et les notes (`write_note`, `read_note`) vivent dans `session.json`,
 repris d'un tour à l'autre et après redémarrage, effacés par `/reset` (MEM-06).
 
+Vague 5, placement des poids (CAL-35, CAL-36) : `/rebench` et `go-loom setup` comparent
+les placements faisables par le vrai serveur (présélection à 8192 tokens, finale au
+contexte utile croisée avec deux couples de batchs, threads réglés sur les finalistes qui
+calculent sur CPU), puis écrivent l'élu dans le `model.toml` (`n_gpu_layers`, `cpu_moe` ou
+`n_cpu_moe`, `ubatch`/`batch`, `threads`). Contraintes facultatives dans `local.toml` :
+`[placement] prefill_new_tokens`, `prefill_max_s`, `prefill_floor_ratio`. Vérifié en réel
+le 2026-11-29 par `/rebench` sur Ministral 3B Q4_K_M (RTX 2060 6 Go, `n_gpu_layers = 20`
+imposé) : tout-GPU élu (36,1 contre 12,1 t/s au contexte 16384), ub 2048/b 4096 départagé
+au prefill, 9 min 37 s, puis appliqué. Pas vérifié en réel : un MoE, une machine sans GPU.
+
 Console de configuration (WEB-56), vérifiée le 2026-11-29 sur le binaire (curl et
 navigateur, sans modèle) : `GET /config`, `POST /config/set` et `/config/reset` écrivent
 `config/local.toml` en gardant ses commentaires, et les réglages listés par

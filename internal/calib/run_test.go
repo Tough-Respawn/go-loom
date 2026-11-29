@@ -59,7 +59,9 @@ func TestRunAndApply(t *testing.T) { // CAL-31, CAL-44, CAL-45, CAL-50
 		t.Fatalf("calibration : %+v", out)
 	}
 	text := strings.Join(out.Verdict, "\n")
-	if !strings.Contains(text, "contexte 16384 → 262144 (amélioration)") || !strings.Contains(text, "cache_isolation") || len(out.Changes) != 2 {
+	// Placement et batchs résolus jusqu'ici par l'exécutant : épinglés (CAL-50).
+	if !strings.Contains(text, "contexte 16384 → 262144 (amélioration)") || !strings.Contains(text, "cache_isolation") || len(out.Changes) != 4 ||
+		!strings.Contains(text, "placement gpu_total écrit dans model.toml") {
 		t.Fatalf("verdict :\n%s", text)
 	}
 	if out.Archive == "" {
@@ -77,7 +79,7 @@ func TestRunAndApply(t *testing.T) { // CAL-31, CAL-44, CAL-45, CAL-50
 	after, _ := os.ReadFile(filepath.Join(dir, "model.toml"))
 	s := string(after)
 	if !strings.Contains(s, "context = 262144") || strings.Count(s, "# context calibré") != 1 || strings.Count(s, "# cache_isolation sondé") != 1 ||
-		!strings.Contains(s, "cache_isolation = true") || !strings.HasPrefix(s, "# commentaire\n") {
+		!strings.Contains(s, "cache_isolation = true") || !strings.HasPrefix(s, "# commentaire\n") || !strings.Contains(s, "n_gpu_layers = 999") || !strings.Contains(s, "ubatch = 512") {
 		t.Fatalf("model.toml :\n%s", s)
 	}
 	arch, _ := os.ReadFile(out.Archive)
