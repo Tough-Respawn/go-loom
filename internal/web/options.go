@@ -2,9 +2,11 @@
 package web
 
 import (
+	"context"
 	"io"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/skills"
 	"github.com/Tough-Respawn/go-loom/internal/tools"
@@ -22,6 +24,8 @@ type Model struct {
 	Vision    bool           // reçoit les images jointes en ligne (WEB-14)
 	Slots     int            // slots du serveur local ; 2 ou plus = slot annexe 1 (AGT-35, MEM-03)
 	Context   int            // fenêtre déclarée, dénominateur de la jauge (totals)
+	// ThinkingParam : distant qui accepte chat_template_kwargs (enable_thinking_param, MOD-33).
+	ThinkingParam bool
 	// Prix en dollars par million de tokens (totals.cost_usd) ; cache nul = prix d'entrée.
 	PriceIn, PriceOut, PriceCached float64
 }
@@ -75,6 +79,14 @@ type Options struct {
 	NotesCap       int           // file de notes par session (WEB-24), défaut 10
 	InterruptWait  time.Duration // attente du verrou après STOP (WEB-25), défaut 15 s
 	ConfirmTimeout time.Duration // délai d'une confirmation d'outil (WEB-18), défaut 300 s
+
+	// Ensure démarre ou bascule le serveur local du modèle avant un tour (WEB-13) ;
+	// chaque notice devient un événement `notice`. nil : rien n'est démarré.
+	Ensure func(ctx context.Context, modelID string, notice func(text string)) error
+	// Permission décide chaque appel d'outil (SEC-02) ; nil : tout est permis.
+	Permission func(name string, args map[string]any) agent.Decision
+	// StayAwake empêche la veille pendant un tour et rend la fonction qui la libère (MOD-47).
+	StayAwake func() (release func())
 
 	// Points d'accroche d'autres domaines ; nil = sans effet.
 	StopMonitors    func(sessionID string) // arrête les moniteurs d'une session (reset, suppression)

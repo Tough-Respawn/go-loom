@@ -529,8 +529,12 @@ func TestNotes(t *testing.T) {
 			notes = append(notes, e["text"].(string))
 		}
 	}
-	if strings.Join(notes, "|") != "et ajoute un test|utilise C:/b" || all[len(all)-1]["type"] != "done" ||
-		!strings.Contains(types(all), "note,note,") || find(all[len(all)-6:], "text")["text"] != "reprise" {
+	// AGT-27 : injectées par la boucle au stop naturel, préfixées comme le modèle les voit.
+	const prefix = "[User note received mid-turn"
+	wrapped := func(s, text string) bool { return strings.HasPrefix(s, prefix) && strings.HasSuffix(s, "] "+text) }
+	if len(notes) != 2 || !wrapped(notes[0], "et ajoute un test") || !wrapped(notes[1], "utilise C:/b") ||
+		all[len(all)-1]["type"] != "done" || !strings.Contains(types(all), "note,user,note,") ||
+		find(all[len(all)-6:], "text")["text"] != "reprise" {
 		t.Fatalf("flux : %s %v", types(all), notes)
 	}
 	ms := messages(t, o, id)
@@ -538,7 +542,9 @@ func TestNotes(t *testing.T) {
 	for _, m := range ms {
 		roles = append(roles, m["role"].(string)+":"+m["content"].(string))
 	}
-	if strings.Join(roles, "|") != "user:long|assistant:première|user:et ajoute un test|user:utilise C:/b|assistant:reprise" {
+	if len(ms) != 5 || roles[0] != "user:long" || roles[1] != "assistant:première" ||
+		!wrapped(strings.TrimPrefix(roles[2], "user:"), "et ajoute un test") ||
+		!wrapped(strings.TrimPrefix(roles[3], "user:"), "utilise C:/b") || roles[4] != "assistant:reprise" {
 		t.Fatalf("messages : %v", roles)
 	}
 

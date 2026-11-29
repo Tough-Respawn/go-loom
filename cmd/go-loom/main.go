@@ -13,9 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
+	"github.com/Tough-Respawn/go-loom/internal/permissions"
 	"github.com/Tough-Respawn/go-loom/internal/prompts"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/searxng"
@@ -56,6 +58,7 @@ func run() error {
 	// avec go-loom (Job Object, Pdeathsig) et à Ctrl+C (DEP-02).
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
 	defer mgr.Stop()
+	awake := runtime.NewStayAwake()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -67,8 +70,17 @@ func run() error {
 	timeout := time.Duration(cfg.RequestTimeout) * time.Second
 	var models []web.Model
 	for _, l := range cfg.Locals {
+		window := l.Context
+		if window == 0 {
+			window = cfg.Server.Context
+		}
+		slots := max(cfg.Server.NParallel, 1)
+		if l.CacheIsolation {
+			slots = max(slots, 2)
+		}
 		models = append(models, web.Model{
 			ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
+			Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
 			// Le prefill local peut rester muet des minutes : lecture max(600, request_timeout) (MOD-32).
 			Client: &llm.Client{BaseURL: mgr.URL(), APIKey: "loom-local", MaxRetries: cfg.MaxRetries,
 				ConnectTimeout: timeout, ReadTimeout: max(600*time.Second, timeout)},
@@ -77,6 +89,8 @@ func run() error {
 	for _, r := range cfg.Remotes {
 		models = append(models, web.Model{
 			ID: r.ID, Name: r.Model, MaxTokens: r.MaxTokens, Strong: r.Strong,
+			Vision: r.Vision, Context: r.Context, ThinkingParam: r.ThinkingParam,
+			PriceIn: r.PriceIn, PriceOut: r.PriceOut, PriceCached: r.PriceCached,
 			Client: &llm.Client{BaseURL: r.BaseURL, APIKey: r.APIKey, MaxRetries: cfg.MaxRetries,
 				ConnectTimeout: timeout, ReadTimeout: timeout},
 		})
@@ -210,6 +224,20 @@ func run() error {
 		Reflect: cfg.ReflectEnabled, ReflectMinActions: cfg.ReflectMinActions, ReflectPrompt: prompts.Reflect(),
 		LearnedSkillsDir: abs(cfg.LearnedSkillsDir),
 		SkillStore:       skillStore, Skills: skillStore.Catalog, SkillNames: skillStore.Names,
+		SystemBlock: tools.SystemBlock(),
+		Ensure:      mgr.Ensure,
+		Permission: func(name string, args map[string]any) agent.Decision {
+			d := permissions.Evaluate(cfg.Permissions, name, args)
+			return agent.Decision{Action: d.Action, Reason: d.Reason}
+		},
+		StayAwake: func() func() { awake.Acquire(); return awake.Release },
+		Remember: func(text, source string) error {
+			mem.Remember(text, "episodic", source)
+			return nil
+		},
+		Compact: func(msgs []map[string]any, system string, _ int) ([]map[string]any, int) {
+			return agent.CompactManual(msgs, system)
+		},
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
 	if err != nil {

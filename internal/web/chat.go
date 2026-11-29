@@ -256,12 +256,28 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		write(agent.Event{Type: "session_title", Fields: map[string]any{"id": l.id, "title": provisional}})
 	}
 	ctx := session.WithPrivate(r.Context(), private)
+	if s.o.StayAwake != nil {
+		defer s.o.StayAwake()() // pas de veille par inactivité pendant le tour (MOD-47)
+	}
 	if m.Local {
 		if !s.acquireMachine(ctx, write) {
 			t.interrupted(goneMarker)
 			return
 		}
 		defer s.machine.release()
+		// Démarrage ou bascule du serveur local sous le verrou machine (WEB-13, WEB-23).
+		if s.o.Ensure != nil {
+			seq := 0
+			err := s.o.Ensure(ctx, m.ID, func(text string) {
+				write(agent.Event{Type: "notice", Fields: map[string]any{"text": text, "terminal": true, "seq": seq}})
+				seq++
+			})
+			if err != nil {
+				s.logf("chat: session %s, démarrage du modèle %s : %v", l.id, m.ID, err)
+				write(agent.Event{Type: "error", Fields: map[string]any{"message": err.Error()}})
+				return
+			}
+		}
 	}
 	for {
 		tctx, cancel := context.WithCancel(ctx)
@@ -285,7 +301,8 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 			return
 		case err != nil:
 			var egress *session.EgressError
-			if errors.As(err, &egress) {
+			var loopEgress *agent.PrivateEgressError
+			if errors.As(err, &egress) || errors.As(err, &loopEgress) {
 				s.logf("WARN prive.sortie_refusee session=%s msg=%q", l.id, err.Error())
 				write(agent.Event{Type: "error", Fields: map[string]any{"message": err.Error()}})
 			} else {
@@ -374,11 +391,39 @@ func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	if s.o.NewTools != nil {
 		reg = s.o.NewTools(env)
 	}
+	l.mu.Lock()
+	refocus := &l.refocus
+	l.mu.Unlock()
+	window, source := t.m.Context, "config"
+	if t.m.Local {
+		source = "local"
+	}
 	a := &agent.Agent{Client: t.m.Client, Model: t.m.Name, MaxTokens: t.m.MaxTokens, Extra: extra(t.m, thinking),
-		Tools: reg, System: system, MaxIters: s.o.MaxIters}
-	// INTÉGRATION (boucle) : brancher ici les points d'accroche de l'agent quand ils
-	// existeront : notes en vol (AGT-27) = l.drain, confirmation (WEB-18) = t.confirm,
-	// session privée (SEC-20) = session.Private(ctx) / session.CheckRemote.
+		Tools: reg, System: system, MaxIters: s.o.MaxIters,
+		Limits: agent.DefaultLimits(), Strong: t.m.Strong, Remote: !t.m.Local, NoThinking: !thinking,
+		ThinkingParam: t.m.ThinkingParam,
+		Private:       env.Private, Window: window, WindowSource: source, RefocusHandled: refocus,
+		// metrics et totals viennent de la couche web (turn.on) : pas de Counters ici.
+		Confirm: t.confirm,
+		Notes: func() []string { // AGT-27 : la note d'origine suit son texte jusqu'à midNote
+			notes := l.drain()
+			texts := make([]string, len(notes))
+			for i, n := range notes {
+				texts[i] = n.Text
+			}
+			t.notes = append(t.notes, notes...)
+			return texts
+		},
+	}
+	if s.o.Permission != nil {
+		a.Permission = func(name string, args map[string]any) agent.Decision {
+			if reg != nil && reg.RequiresSchema(name) {
+				// Un outil différé non chargé renvoie sa marche à suivre sans confirmation (OUT-05).
+				return agent.Decision{Action: "allow"}
+			}
+			return s.o.Permission(name, args)
+		}
+	}
 	last := history[len(history)-1]
 	// ponytail: Turn prend le message user en chaîne : un contenu multimodal (images en
 	// ligne, WEB-14) n'envoie que son texte tant que Turn n'accepte pas un historique
@@ -406,6 +451,7 @@ type turn struct {
 	m       Model
 	write   func(agent.Event)
 	prov    []session.Provenance // provenance portée par les `text` (WEB-20)
+	notes   []session.Note       // notes rendues à la boucle, en attente de leur événement `note`
 	answer  string               // texte du segment de réponse courant
 	actions []string             // trace compacte des outils du tour
 	a0, idx int                  // début des actions du segment ; index du message assistant
@@ -465,7 +511,12 @@ func (t *turn) on(e agent.Event) {
 		t.write(agent.Event{Type: "metrics", Fields: map[string]any{"sent": t.sent, "recv": t.recv, "tok_s": t.rate}})
 		t.write(agent.Event{Type: "totals", Fields: tot})
 	case "note":
+		if len(t.notes) > 0 {
+			e.Fields["note"], t.notes = t.notes[0], t.notes[1:]
+		}
 		t.midNote(e)
+	case "user", "tool_request":
+		// Émis côté web : midNote persiste et diffuse la note, confirm diffuse la demande.
 	case "tool_call", "parallel", "harness", "monitor_event", "artifact", "subagent_start", "subagent_tool_call",
 		"subagent_tool_result", "subagent_usage", "subagent_end":
 		t.tl(e.Type, e.Fields)
@@ -561,11 +612,13 @@ func (t *turn) midNote(e agent.Event) {
 		prov = n.Provenance
 		data = map[string]any{"content": n.Shown(), "provenance": n.Provenance, "handoff_id": n.HandoffID}
 	}
+	t.persist() // la réponse déjà reçue reste avant la note (AGT-27)
 	t.s.update(t.l, func(s *session.Session) {
 		s.Conv.Messages = append(s.Conv.Messages, map[string]any{"role": "user", "content": text})
 	})
 	t.tl("user", data)
 	t.write(agent.Event{Type: "note", Fields: map[string]any{"text": data["content"], "provenance": prov, "handoff_id": n.HandoffID}})
+	t.answer, t.idx, t.a0 = "", -1, len(t.actions) // la suite ouvre un nouveau segment
 }
 
 var artifactExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".svg": true}
