@@ -98,6 +98,25 @@ func TestAddMedia(t *testing.T) {
 	}
 }
 
+func TestTranscriptionKeys(t *testing.T) { // OUT-39, DEP-02, CFG-19
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := c.Transcription
+	if tr.Bin != "whisper-server" || tr.Model != "models/whisper/ggml-small-q8_0.bin" || tr.Threads != 0 || tr.FFmpeg != "ffmpeg" {
+		t.Fatalf("défauts : %+v", tr)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[transcription]\nbin = \"C:/tools/whisper/whisper-server.exe\"\nthreads = 4\n")
+	if c, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if c.Transcription.Bin != "C:/tools/whisper/whisper-server.exe" || c.Transcription.Threads != 4 || c.Transcription.FFmpeg != "ffmpeg" {
+		t.Fatalf("surcharge : %+v", c.Transcription)
+	}
+}
+
 func TestCheckWorkflow(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "ok.json"), `{"a":"{PROMPT}"}`)

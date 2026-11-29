@@ -27,6 +27,20 @@ type Media struct {
 	RefineHints        string
 }
 
+// Transcription : table [transcription], créée par go-loom (CFG-19) : whisper-server de
+// whisper.cpp (DEP-02) et ffmpeg pour les formats qu'il ne lit pas (OUT-39).
+type Transcription struct {
+	Bin, Model, FFmpeg string // Model relatif à la racine de données
+	Threads            int    // 0 = la moitié des processeurs logiques
+}
+
+func transcription(t map[string]any) Transcription {
+	return Transcription{
+		Bin: textOr(t["bin"], "whisper-server"), Model: textOr(t["model"], "models/whisper/ggml-small-q8_0.bin"),
+		FFmpeg: textOr(t["ffmpeg"], "ffmpeg"), Threads: integer(t["threads"]),
+	}
+}
+
 // DefaultComfyDir : installation ComfyUI quand model.toml ne la dit pas.
 func DefaultComfyDir() string {
 	if runtime.GOOS == "windows" {
