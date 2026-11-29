@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +157,19 @@ func TestFetchBoundedBodyAndBlockPage(t *testing.T) {
 	want := "erreur: page de blocage sur http://site.test/blocked (« verify you are human ») : le site exige un vrai " +
 		"navigateur ou une vérification, contenu inaccessible à un outil ; cherche une autre source"
 	if got != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Texte attendu : `trafilatura.extract(html)` de Loom (trafilatura 2.0.0) sur la même
+// page, relevé le 2026-11-29 ; une ligne par bloc, puces « - », lignes de tableau « | ».
+func TestExtractTextMatchesTrafilatura(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("testdata", "article.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Réussir son compost en ville\nLe compost urbain réduit d'un tiers le volume de la poubelle. Il demande peu de place et un peu de régularité, surtout au début.\nLe matériel\nUn bac fermé de 300 litres suffit pour un foyer de quatre personnes. On le pose sur la terre, jamais sur du béton.\n- un bac en bois ou en plastique recyclé\n- une fourche pour aérer\n- un seau de cuisine avec couvercle\nLes erreurs fréquentes\nTrop de déchets verts rendent le compost humide et odorant. Il faut équilibrer avec des matières sèches : carton, feuilles mortes, sciure.\n| Vert | épluchures |\n| Brun | carton |\nAu bout de six à neuf mois, le compost est mûr : il sent la terre de forêt et ne contient plus de morceaux reconnaissables."
+	if got := extractText(page); got != want {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -398,6 +413,12 @@ func TestWebSearchForcedBackendAndUnavailable(t *testing.T) {
 	}
 	cfg = DefaultWebConfig()
 	cfg.Backend = "ddgs"
+	// DuckDuckGo répond 202 (page anti-robot) : constaté en réel le 2026-11-29.
+	cfg.DDGURL = ddg(t, "anomaly", http.StatusAccepted)
+	got = NewRegistry(WebSearch(cfg)).Run("web_search", map[string]any{"query": "x"})
+	if got != "erreur: recherche impossible : DDGS en échec (DuckDuckGo HTTP 202). Ce n'est pas « aucun résultat » : réessaie plus tard, ou lis directement une source connue avec fetch_url" {
+		t.Fatalf("DDGS refusé : %q", got)
+	}
 	cfg.DDGURL = ddg(t, ddgPage, 200)
 	cfg.MaxResults = 1
 	got = NewRegistry(WebSearch(cfg)).Run("web_search", map[string]any{"query": "x"})

@@ -281,6 +281,11 @@ func (c *WebConfig) search(query string, notes *[]string) ([]hit, error) {
 		return out, netUnavailable(err)
 	}
 	out, err := c.ddgs(query)
+	if err != nil && !isNetErr(err) {
+		// Écart assumé : Loom rend ici « erreur inattendue » ; un refus de DuckDuckGo
+		// (202 anti-robot) est une recherche qui n'a pas eu lieu.
+		return nil, &searchUnavailable{fmt.Sprintf("DDGS en échec (%s)", err)}
+	}
 	return out, netUnavailable(err)
 }
 

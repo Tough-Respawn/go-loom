@@ -24,6 +24,7 @@ import (
 
 	"github.com/markusmobius/go-trafilatura"
 	utls "github.com/refraction-networking/utls"
+	"golang.org/x/net/html"
 	"golang.org/x/net/http2"
 
 	"github.com/Tough-Respawn/go-loom/internal/netguard"
@@ -322,11 +323,75 @@ func extractText(body []byte) string {
 	if err != nil || res == nil {
 		return ""
 	}
-	text := res.ContentText
-	if res.CommentsText != "" {
-		text = strings.TrimSpace(text + "\n" + res.CommentsText)
+	text := blockText(res.ContentNode)
+	if comments := blockText(res.CommentsNode); comments != "" {
+		text = strings.TrimSpace(text + "\n" + comments)
 	}
 	return text
+}
+
+var blockTags = map[string]bool{
+	"p": true, "div": true, "h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
+	"ul": true, "ol": true, "table": true, "blockquote": true, "pre": true, "section": true,
+	"article": true, "figure": true, "dl": true, "dt": true, "dd": true, "hr": true,
+}
+
+// blockText rend le texte d'un nœud extrait comme la sortie texte de trafilatura : une
+// ligne par bloc, « - » devant un élément de liste, « | a | b | » par ligne de tableau,
+// espaces compactés, lignes vides retirées.
+func blockText(n *html.Node) string {
+	if n == nil {
+		return ""
+	}
+	var b strings.Builder
+	var walk func(*html.Node)
+	children := func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk = func(n *html.Node) {
+		switch {
+		case n.Type == html.TextNode:
+			b.WriteString(n.Data)
+			return
+		case n.Type != html.ElementNode:
+			children(n)
+			return
+		}
+		switch n.Data {
+		case "br":
+			b.WriteString("\n")
+		case "li":
+			b.WriteString("\n- ")
+			children(n)
+			b.WriteString("\n")
+		case "tr":
+			b.WriteString("\n|")
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && (c.Data == "td" || c.Data == "th") {
+					b.WriteString(" " + strings.Join(strings.Fields(nodeText(c)), " ") + " |")
+				}
+			}
+			b.WriteString("\n")
+		default:
+			if blockTags[n.Data] {
+				b.WriteString("\n")
+			}
+			children(n)
+			if blockTags[n.Data] {
+				b.WriteString("\n")
+			}
+		}
+	}
+	walk(n)
+	var lines []string
+	for _, l := range strings.Split(b.String(), "\n") {
+		if l = strings.Join(strings.Fields(l), " "); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // fetchPage récupère une page et en extrait le texte (OUT-38, SEC-12). Tout échec rend
