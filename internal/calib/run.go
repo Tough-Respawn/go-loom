@@ -1,7 +1,9 @@
 package calib
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,12 +165,11 @@ func (o Options) sonde(m config.Local) Sonde {
 }
 
 // Run calibre le modèle tel qu'il est configuré : précontrôle, isolation, placement x
-// batchs x threads, pente et vitesse sur le placement élu, vérification du cache ;
+// batchs x threads, pente et vitesse sur le placement élu, réglage final, cache ;
 // archive le compte rendu, réussi ou non. Rien n'est écrit dans la configuration :
 // Apply le fait après confirmation (CAL-50).
 //
-// ponytail: llama-bench (CAL-32) et la validation du réglage final (CAL-41) ne sont pas
-// portés.
+// ponytail: llama-bench (CAL-32) n'est pas porté.
 func Run(o Options) Outcome {
 	say := o.Say
 	if say == nil {
@@ -251,6 +252,18 @@ func Run(o Options) Outcome {
 		return finish("calibration", err.Error())
 	}
 	say(fmt.Sprintf("contexte : %d (%s)", res.Context, res.Mechanism))
+	cons := Constraint{o.Server.PrefillNewTokens, o.Server.PrefillMaxS, o.Server.PrefillFloorRatio}
+	sat := prefillSatisfiable(pr.Measures, cons)
+	say(fmt.Sprintf("réglage final : %d mesures au contexte calibré %d…", placementReps, res.Context))
+	fin := validateFinal(sonde.Run, res.Context, cmp.Or(pr.DepthFinal, probeDepth), pr.TG, cons, sat != nil && !*sat)
+	payload["final"] = fin
+	switch {
+	case fin.Err != "":
+		return finish("réglage final", "[échec] réglage final non validé ("+fin.Err+") : réglages NON écrits, configuration actuelle conservée")
+	case fin.Blocking != "":
+		return finish("réglage final", "[échec] "+fin.Text()+" : "+fin.Blocking+" ; réglages NON écrits, configuration actuelle conservée")
+	}
+	say(fin.Text())
 	if c, err := sonde.VerifyCache(res.Context); err == nil {
 		out.Cache = &c
 		payload["cache"] = map[string]any{"first": c.First, "back": c.Back, "annex_slot": c.AnnexSlot, "slots": c.Slots, "reused": c.Reused, "texte": c.Text()}
@@ -281,24 +294,150 @@ func Run(o Options) Outcome {
 	} else {
 		out.Verdict = append(out.Verdict, "sonde de placement : aucun placement validé ("+pr.Mechanism+") : flags actuels conservés.")
 	}
+	out.Verdict = append(out.Verdict, fin.Text()+".")
 	if len(out.Changes) == 0 {
-		missing := []string{"réglage final non validé (CAL-41 non porté)"}
-		if !pr.Compared {
-			missing = append(missing, "placement non comparé")
-		}
+		// « Déjà au top » exige des preuves complètes ; sinon le verdict dit ce qui manque.
+		var missing []string
 		if !res.Valid {
 			missing = append(missing, "contexte non validé en vitesse")
 		}
-		if out.Cache == nil || out.Cache.Reused == nil || !*out.Cache.Reused {
-			missing = append(missing, "cache non réutilisé ou illisible")
+		if !pr.Compared {
+			missing = append(missing, "placement non comparé")
 		}
-		out.Verdict = append(out.Verdict, "rien à changer d'après les mesures disponibles (manque : "+strings.Join(missing, ", ")+").")
+		switch {
+		case out.Cache == nil || out.Cache.Reused == nil:
+			missing = append(missing, "cache non vérifié")
+		case !*out.Cache.Reused:
+			missing = append(missing, "cache NON réutilisé")
+		}
+		if fin.Coherent != nil && !*fin.Coherent {
+			missing = append(missing, "génération du réglage final incohérente avec la mesure de placement")
+		}
+		if fin.Prefill != nil && !fin.Prefill.Respected {
+			missing = append(missing, "contrainte prefill non respectée par le réglage final")
+		}
+		if len(missing) == 0 {
+			out.Verdict = append(out.Verdict, fmt.Sprintf("déjà au top : contexte actuel %d = mesuré %d (%s). Rien à changer.", old, res.Context, res.Mechanism))
+		} else {
+			out.Verdict = append(out.Verdict, "rien à changer d'après les mesures disponibles (manque : "+strings.Join(missing, ", ")+").")
+		}
 	}
 	if n := len(res.Speeds); n > 0 {
 		out.Verdict = append(out.Verdict, UsageVerdict(res.Speeds[0].TG, res.Speeds[0].PP)...)
 	}
 	payload["verdict"] = out.Changes
 	return finish("calibration", "")
+}
+
+// PrefillCheck : la contrainte explicite de prefill vérifiée sur le réglage final.
+type PrefillCheck struct {
+	NewTokens     int      `json:"new_tokens"`
+	MaxS          float64  `json:"max_seconds"`
+	Seconds       *float64 `json:"secondes"` // nil : prefill illisible
+	Respected     bool     `json:"respectee"`
+	Insatisfiable bool     `json:"insatisfiable,omitempty"` // aucun candidat ne la tenait
+}
+
+func (p PrefillCheck) text() string {
+	if p.Seconds == nil {
+		return fmt.Sprintf("%d tokens, prefill illisible (limite %g s)", p.NewTokens, p.MaxS)
+	}
+	sign := ">"
+	if p.Respected {
+		sign = "<="
+	}
+	return fmt.Sprintf("%d tokens en %.1f s %s %g s", p.NewTokens, *p.Seconds, sign, p.MaxS)
+}
+
+// Final : le réglage complet validé au contexte calibré (CAL-41).
+type Final struct {
+	Ctx   int `json:"ctx"`
+	Depth int `json:"depth"`
+	Agg
+	RefTG    float64       `json:"reference_tg,omitempty"`
+	GapPct   *float64      `json:"ecart_pct,omitempty"`
+	Coherent *bool         `json:"coherent"` // nil : pas de référence
+	Prefill  *PrefillCheck `json:"prefill_contrainte,omitempty"`
+	Blocking string        `json:"bloquant,omitempty"`
+}
+
+// validateFinal : 2 mesures au contexte calibré, à la profondeur de la finale. Cohérent si
+// l'écart à la génération qui a fait élire le placement est >= -max(5 %, dispersion) ;
+// contrainte de prefill violée alors qu'un candidat la tenait : bloquant ; échec d'une
+// mesure : Err, rien ne doit être écrit.
+func validateFinal(measure func(ctx, depth int) (Point, error), ctx, depth int, refTG float64, c Constraint, insatisfiable bool) Final {
+	f := Final{Ctx: ctx, Depth: depth}
+	var samples []Point
+	for range placementReps {
+		pt, err := measure(ctx, depth)
+		if err != nil {
+			f.Err = err.Error()
+			return f
+		}
+		samples = append(samples, pt)
+	}
+	f.Agg = aggregate(samples)
+	if f.Err != "" {
+		return f
+	}
+	if refTG > 0 {
+		gap := math.Round((f.TG/refTG-1)*1000) / 10
+		ok := gap >= -max(marginPct, f.DispPct)
+		f.RefTG, f.GapPct, f.Coherent = refTG, &gap, &ok
+	}
+	if c.NewTokens > 0 && c.MaxS > 0 {
+		p := &PrefillCheck{NewTokens: c.NewTokens, MaxS: c.MaxS}
+		if f.PP > 0 {
+			s := float64(c.NewTokens) / f.PP
+			p.Seconds, p.Respected = &s, s <= c.MaxS
+		}
+		p.Insatisfiable = !p.Respected && insatisfiable
+		f.Prefill = p
+		if !p.Respected && !insatisfiable {
+			f.Blocking = "contrainte prefill non respectée : " + p.text()
+		}
+	}
+	return f
+}
+
+// Text : la mesure du réglage final et ses contrôles, chacun pour ce qu'il est.
+func (f Final) Text() string {
+	s := fmt.Sprintf("réglage final (ctx %d, profondeur %d) : génération %s t/s, prefill %s t/s", f.Ctx, f.Depth, num(f.TG), num(f.PP))
+	switch {
+	case f.Coherent != nil && *f.Coherent:
+		s += fmt.Sprintf(" ; cohérent avec la mesure de placement (%+.1f %%)", *f.GapPct)
+	case f.Coherent != nil:
+		s += fmt.Sprintf(" ; ne reproduit pas la mesure de placement (%+.1f %% contre %s t/s) : à appliquer avec prudence", *f.GapPct, num(f.RefTG))
+	}
+	if p := f.Prefill; p != nil {
+		switch {
+		case p.Respected:
+			s += " ; contrainte prefill respectée (" + p.text() + ")"
+		case p.Insatisfiable:
+			s += " ; contrainte prefill NON respectée (" + p.text() + "), insatisfiable sur cette machine : aucun candidat ne la tenait"
+		default:
+			s += " ; contrainte prefill NON respectée (" + p.text() + ")"
+		}
+	}
+	return s
+}
+
+// prefillSatisfiable : un candidat mesuré tenait-il la contrainte ? nil sans contrainte
+// ou sans prefill mesuré.
+func prefillSatisfiable(mes map[string]Agg, c Constraint) *bool {
+	if c.NewTokens <= 0 || c.MaxS <= 0 {
+		return nil
+	}
+	var out *bool
+	for _, a := range mes {
+		if a.PP > 0 {
+			ok := float64(c.NewTokens)/a.PP <= c.MaxS
+			if out == nil || ok {
+				out = &ok
+			}
+		}
+	}
+	return out
 }
 
 // placementChanges : placement, batchs et threads élus qui diffèrent du model.toml
