@@ -114,6 +114,50 @@ func TestSearchFilteredByBudget(t *testing.T) { // CAL-15
 	}
 }
 
+// CAL-21 : recherche de famille (taille, architecture, modèle de base) et filiation.
+func TestSearchFamilyAndBaseModel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/api/models":
+			if q.Get("search") != "Qwen3.8" || q.Get("filter") != "gguf" || q.Get("limit") != "40" || strings.Join(q["expand"], ",") != "gguf,downloads,tags" {
+				http.Error(w, "paramètres : "+r.URL.RawQuery, 400)
+				return
+			}
+			fmt.Fprint(w, `[{"id":"x/Qwen3.8-27B-GGUF","downloads":9,"gguf":{"total":1900000000,"architecture":"clip"},"tags":["gguf","base_model:quantized:Qwen/Qwen3.8-27B","base_model:Qwen/Qwen3.8-27B"]},
+				{"id":"y/sans-gguf","downloads":1}]`)
+		case r.URL.Path == "/api/models/Empero/Qwen3.8-35B-A3B" && q.Get("expand") == "tags":
+			fmt.Fprint(w, `{"tags":["base_model:Qwen/Qwen3.6-35B-A3B","base_model:finetune:Qwen/Qwen3.6-35B-A3B","license:apache-2.0"]}`)
+		case r.URL.Path == "/api/models/Qwen/Qwen3.6-35B-A3B":
+			fmt.Fprint(w, `{"tags":["text-generation"]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{Base: srv.URL}
+	hits, err := c.SearchFamily(context.Background(), "Qwen3.8")
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("%v %+v", err, hits)
+	}
+	if h := hits[0]; h.ID != "x/Qwen3.8-27B-GGUF" || h.Params != 1900000000 || h.Arch != "clip" || h.Base != "Qwen/Qwen3.8-27B" {
+		t.Fatalf("résultat : %+v", h)
+	}
+	if h := hits[1]; h.Params != 0 || h.Arch != "" || h.Base != "" {
+		t.Fatalf("sans gguf : %+v", h)
+	}
+	rel, parent, ok, err := c.BaseModel(context.Background(), "Empero/Qwen3.8-35B-A3B")
+	if err != nil || !ok || rel != "finetune" || parent != "Qwen/Qwen3.6-35B-A3B" {
+		t.Fatalf("filiation : %q %q %v %v", rel, parent, ok, err)
+	}
+	if _, _, ok, err := c.BaseModel(context.Background(), "Qwen/Qwen3.6-35B-A3B"); ok || err != nil {
+		t.Fatalf("modèle d'origine : %v %v", ok, err)
+	}
+	if _, _, _, err := c.BaseModel(context.Background(), "absent/x"); err == nil {
+		t.Fatal("dépôt introuvable sans erreur")
+	}
+}
+
 func TestFilesGroupsPartsAndMarksAux(t *testing.T) { // CAL-16
 	_, c := newHub(t)
 	files, err := c.Files(context.Background(), "org/m")

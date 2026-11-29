@@ -52,7 +52,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	setConsoleTitle() // WEB-01
+	// WEB-01 : titre de la console Windows.
+	setConsoleTitle()
 	if len(os.Args) > 1 && os.Args[1] == "searxng" { // MOD-45
 		os.Exit((&searxng.Manager{Root: root, Out: os.Stdout}).Main(os.Args[2:]))
 	}
@@ -61,6 +62,9 @@ func run() error {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "setup" {
 		os.Exit(setup(len(os.Args) > 2 && os.Args[2] == "--yes"))
+	}
+	for _, line := range config.MigrateLegacy(root) { // distants hérités de Loom (MOD-31)
+		fmt.Fprintln(os.Stderr, line)
 	}
 	cfg, err := config.Load(root)
 	if err != nil {

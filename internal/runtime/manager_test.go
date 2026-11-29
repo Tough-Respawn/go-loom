@@ -46,6 +46,10 @@ func fakeLlama() {
 		fmt.Print(os.Getenv("FAKE_HELP"))
 		os.Exit(0)
 	}
+	if len(args) > 0 && strings.HasPrefix(args[0], "--query-gpu=") { // faux nvidia-smi
+		fmt.Print(os.Getenv("FAKE_SMI"))
+		os.Exit(0)
+	}
 	if f := os.Getenv("FAKE_ARGV"); f != "" {
 		line, _ := json.Marshal(args)
 		fh, _ := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -452,6 +456,31 @@ func TestDetectAndHelpProbe(t *testing.T) { // MOD-11, MOD-15
 	}
 	if hw := Detect(filepath.Join(t.TempDir(), "absent.exe")); hw.GPU || hw.Threads < 1 {
 		t.Fatalf("binaire absent, sans nvidia-smi : %+v", hw)
+	}
+
+	// Repli nvidia-smi : VRAM totale lue ; GPU exploitable pour la calibration seulement
+	// si un backend GPU en bibliothèque est à côté du binaire.
+	smiDir := t.TempDir()
+	if b, err := os.ReadFile(self); err != nil || os.WriteFile(filepath.Join(smiDir, "nvidia-smi"+filepath.Ext(self)), b, 0o755) != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", smiDir)
+	t.Setenv("FAKE_SMI", "NVIDIA GeForce RTX 2060, 5013, 6144\n")
+	binDir := t.TempDir()
+	bin := filepath.Join(binDir, "llama-server.exe") // absent : le binaire ne répond pas
+	hw = Detect(bin)
+	if !hw.GPU || hw.Backend != "" || !hw.Discrete || hw.FreeMB != 5013 || hw.TotalMB != 6144 || hw.Name != "NVIDIA GeForce RTX 2060" {
+		t.Fatalf("repli nvidia-smi : %+v", hw)
+	}
+	if c := ForCalibration(hw, bin); c.GPU || c.TotalMB != 0 || c.Threads != hw.Threads {
+		t.Fatalf("sans bibliothèque GPU : %+v", c)
+	}
+	os.WriteFile(filepath.Join(binDir, "ggml-cuda.dll"), nil, 0o644)
+	if c := ForCalibration(hw, bin); c != hw {
+		t.Fatalf("avec ggml-cuda.dll : %+v", c)
+	}
+	if vk := (Hardware{GPU: true, Backend: "Vulkan", TotalMB: 8192}); ForCalibration(vk, filepath.Join(t.TempDir(), "x")) != vk {
+		t.Fatal("profil --list-devices : le backend fait foi, sans bibliothèque (build statique)")
 	}
 
 	m := New(t.TempDir(), config.Server{}, nil)

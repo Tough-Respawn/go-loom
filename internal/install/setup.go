@@ -19,6 +19,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/hf"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
+	"github.com/Tough-Respawn/go-loom/internal/searxng"
 )
 
 // Entry est une graine de recherche du catalogue de démarrage, pas un classement de
@@ -94,6 +95,7 @@ type Setup struct {
 	RAMAvail        func() int
 	RAMTotal        func() int
 	LookPath        func(string) (string, error)
+	SearXNG         *searxng.Manager // nil = conteneur géré de Root
 	SkipCalibration bool
 
 	in     *bufio.Reader
@@ -204,6 +206,7 @@ func (s *Setup) Run() int {
 	hw := s.stepDetection()
 	s.stepBinary(hw)
 	s.stepTooling()
+	s.stepSearxng()
 	hw = s.Detect(s.cfg().Server.Bin) // re-détection par le binaire installé
 	s.stepModel(hw)
 	if !s.SkipCalibration {
@@ -399,6 +402,27 @@ func (s *Setup) stepTooling() {
 	s.add("outillage", "ok", "rg, npx, docker présents")
 }
 
+// stepSearxng propose la mise à jour du SearXNG géré (CAL-13) ; sans Docker ni
+// conteneur géré, étape silencieuse.
+func (s *Setup) stepSearxng() {
+	if _, err := s.LookPath("docker"); err != nil {
+		return
+	}
+	m := s.SearXNG
+	if m == nil {
+		m = &searxng.Manager{Root: s.Root}
+	}
+	if m.Out == nil {
+		m.Out = s.Out
+		if s.log != nil {
+			m.Out = io.MultiWriter(s.Out, s.log)
+		}
+	}
+	if st, detail, ok := m.Step(func(q string) bool { return s.confirm(q, true) }); ok {
+		s.add("searxng", st, detail)
+	}
+}
+
 // interrupted : modèle dont un fichier de poids manque (toutes les parties vérifiées).
 func interrupted(cfg *config.Config) (config.Local, []string, bool) {
 	for _, l := range cfg.Locals {
@@ -494,22 +518,36 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 		vram = hw.TotalMB
 	}
 	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU}
-	qs := Recommend(repo, files, Analyze(ctx, s.HF, repo, files, sup), sup, m)
+	a := Analyze(ctx, s.HF, repo, files, sup)
+	qs := Recommend(repo, files, a, sup, m)
 	if len(qs) == 0 {
 		s.add("modèle", "manuel", "aucun GGUF dans "+repo)
 		return
 	}
-	s.say("  Quants de %s :", repo)
-	for _, l := range strings.Split(strings.TrimSpace(Inventory(qs)), "\n") {
-		s.say("    %s", l)
-	}
-	def := "1"
+	def, text := "", Inventory(qs)
 	for i, q := range qs {
 		if q.Recommended {
 			def = strconv.Itoa(i + 1)
 		}
 	}
-	n, err := strconv.Atoi(s.ask("Quant ?", def))
+	var alts []Alternative
+	if def == "" { // rien ne convient : même famille (CAL-21)
+		def = "1"
+		alts = Alternatives(ctx, s.HF, repo, a, func(r string, f []hf.File) []Quant {
+			return Recommend(r, f, Analyze(ctx, s.HF, r, f, sup), sup, m)
+		})
+		text += AlternativesText(alts)
+	}
+	s.say("  Quants de %s :", repo)
+	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
+		s.say("    %s", l)
+	}
+	answer := s.ask("Quant ?", def)
+	if i := letterIndex(answer); i >= 0 && i < len(alts) {
+		s.installRepo(alts[i].Repo, hw, cfg)
+		return
+	}
+	n, err := strconv.Atoi(answer)
 	if err != nil || n < 1 || n > len(qs) {
 		n, _ = strconv.Atoi(def)
 	}
@@ -598,7 +636,7 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	if bin == "" {
 		bin = cfg.Server.Bin
 	}
-	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: hw, LoadMode: runtime.LoadMode(bin),
+	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: runtime.ForCalibration(hw, bin), LoadMode: runtime.LoadMode(bin),
 		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }}
 	out := calib.Run(o)
 	if out.Err != "" {

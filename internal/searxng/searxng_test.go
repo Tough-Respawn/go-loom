@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,9 @@ type fakeDocker struct {
 	pullErr bool
 	calls   []string
 	onStart func()
+	port    string // sortie de `docker port`, 8891 par défaut
+	digest  string // empreinte de l'image du conteneur
+	pulled  string // empreinte tirée par pull, prise par le conteneur recréé
 }
 
 func (f *fakeDocker) run(_ time.Duration, args ...string) (string, string, error) {
@@ -38,13 +42,24 @@ func (f *fakeDocker) run(_ time.Duration, args ...string) (string, string, error
 		if f.state == "absent" {
 			return "", "No such object", errors.New("exit status 1")
 		}
+		if args[2] == "{{.Image}}" {
+			return "sha256:imageid\n", "", nil
+		}
 		return f.state + "\n", "", nil
+	case "image":
+		return `["searxng/searxng@` + f.digest + `"]|2026-07-01T10:00:00.5Z` + "\n", "", nil
 	case "run", "start":
 		f.state = "running"
+		if args[0] == "run" && f.pulled != "" {
+			f.digest = f.pulled
+		}
 		if f.onStart != nil {
 			f.onStart()
 		}
 	case "port":
+		if f.port != "" {
+			return "127.0.0.1:" + f.port + "\n", "", nil
+		}
 		return "127.0.0.1:8891\n", "", nil
 	case "pull":
 		if f.pullErr {
@@ -178,6 +193,80 @@ func TestUpdateKeepsRunningContainerWhenPullFails(t *testing.T) {
 	}
 	if strings.Join(d.calls, ",") != "port loom-searxng 8080,pull searxng/searxng" {
 		t.Fatalf("appels : %v", d.calls)
+	}
+}
+
+// hub simule le tag latest de Docker Hub ; hits compte les requêtes.
+func hub(t *testing.T, digest string) (url string, hits *int) {
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		w.Write([]byte(`{"name":"latest","digest":"` + digest + `","last_updated":"2026-11-20T08:00:00.123Z"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &n
+}
+
+// CAL-13 : comparaison par empreinte avec le tag publié, proposition, mise à jour.
+func TestSetupStepComparesDigests(t *testing.T) {
+	never := func(string) bool { t.Fatal("question posée"); return false }
+
+	// Pas de conteneur géré : étape silencieuse, aucune requête au registre.
+	url, hits := hub(t, "sha256:neuf")
+	m, out := manager(t, &fakeDocker{daemon: true, state: "absent"})
+	m.HubURL = url
+	if _, _, ok := m.Step(never); ok || out.Len() != 0 || *hits != 0 {
+		t.Fatalf("sans conteneur : ok=%v sortie=%q requêtes=%d", ok, out, *hits)
+	}
+
+	// Hors ligne : « mise à jour non vérifiée ».
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	m, out = manager(t, &fakeDocker{daemon: true, state: "running", digest: "sha256:vieux"})
+	m.HubURL = closed.URL
+	if st, detail, ok := m.Step(never); !ok || st != "ok" || detail != "mise à jour non vérifiée" ||
+		!strings.Contains(out.String(), "SearXNG (image du 2026-07-01) : mise à jour non vérifiée : Docker Hub injoignable") {
+		t.Fatalf("hors ligne : %s %s %q", st, detail, out)
+	}
+
+	// Même empreinte : à jour.
+	m, out = manager(t, &fakeDocker{daemon: true, state: "running", digest: "sha256:neuf"})
+	m.HubURL = url
+	if st, detail, _ := m.Step(never); st != "ok" || detail != "à jour" || !strings.Contains(out.String(), "SearXNG (image du 2026-07-01) : à jour, rien à faire.") {
+		t.Fatalf("à jour : %s %s %q", st, detail, out)
+	}
+
+	// Autre empreinte : proposée ; refusée, rien ne bouge.
+	d := &fakeDocker{daemon: true, state: "running", digest: "sha256:vieux", pulled: "sha256:neuf"}
+	m, out = manager(t, d)
+	m.HubURL = url
+	var asked string
+	if st, _, _ := m.Step(func(q string) bool { asked = q; return false }); st != "ignore" || asked != "Mettre à jour SearXNG (~200 Mo, conteneur recréé, réglages conservés) ?" ||
+		!strings.Contains(out.String(), "SearXNG : image du 2026-07-01 en service, version du 2026-11-20 disponible.") {
+		t.Fatalf("refus : %s %q %q", st, asked, out)
+	}
+	for _, c := range d.calls {
+		if strings.HasPrefix(c, "pull") || strings.HasPrefix(c, "rm") {
+			t.Fatalf("mise à jour sans accord : %v", d.calls)
+		}
+	}
+
+	// Acceptée : le conteneur tourne sur la nouvelle empreinte.
+	port, setReady := health(t)
+	d.port, d.onStart = port, func() { setReady(true) }
+	if st, detail, _ := m.Step(func(string) bool { return true }); st != "fait" || detail != "image du 2026-11-20" {
+		t.Fatalf("mise à jour : %s %s %q %v", st, detail, out, d.calls)
+	}
+	if digests, _, ok := m.InstalledImage(); !ok || len(digests) != 1 || digests[0] != "sha256:neuf" {
+		t.Fatalf("empreinte après mise à jour : %v", digests)
+	}
+
+	// Échec du téléchargement : statut manuel, conteneur intact.
+	d = &fakeDocker{daemon: true, state: "running", digest: "sha256:vieux", pullErr: true}
+	m, out = manager(t, d)
+	m.HubURL = url
+	if st, _, _ := m.Step(func(string) bool { return true }); st != "manuel" || d.state != "running" || !strings.Contains(out.String(), "la recherche web passe sur le repli") {
+		t.Fatalf("échec : %s %q", st, out)
 	}
 }
 

@@ -89,13 +89,19 @@ go build -o go-loom.exe ./cmd/go-loom
 Installation guidée : `go-loom.exe setup` (ou `setup --yes`) installe le binaire llama.cpp
 officiel adapté à la machine (CUDA, Vulkan ou CPU) dans `var/runtime/llama/`, propose un
 premier modèle selon la mémoire disponible, le télécharge (reprise après coupure) et le
-calibre ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
+calibre ; si un conteneur SearXNG géré existe, il propose sa mise à jour quand Docker Hub
+publie une autre image ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
 binaire ni modèle local et sans distant, go-loom le propose au premier lancement dans un
 terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent un modèle.
+Quand aucun quant d'un dépôt ne convient à la machine, l'installeur et `/add-model`
+proposent jusqu'à trois dépôts de la même famille (réponse `a`, `b` ou `c`), en signalant
+une variante publiée par un tiers.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
-Sinon, déclare au moins un modèle distant dans `models/remote/<id>/model.toml` :
+Au démarrage, les distants des anciens emplacements de Loom (`[[remote_models]]` de
+`config/local.toml`, `remote_models.json` à côté de `history_path`) sont migrés en dossiers
+`remote/<id>/` sur la première racine, puis retirés de leur source. Sinon, déclare au moins un modèle distant dans `models/remote/<id>/model.toml` :
 
 ```toml
 base_url = "http://127.0.0.1:8080/v1"  # tout serveur OpenAI-compatible
