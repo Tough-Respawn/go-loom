@@ -7,6 +7,13 @@
 context = 8192
 # Slots de base ; 2 au moins pour un modèle `cache_isolation = true` (MOD-17).
 n_parallel = 1
+# Cache KV du slot 0 (CTX-22) : save et restore à chaque tour, coupé (nuisible aux
+# hybrides, inutile avec le cache de prompt natif) ; reprise à chaud sur slot froid
+# seulement, coupée par défaut ; hybrides admis à la reprise seulement avec un binaire
+# qui garde leurs checkpoints (PR ggml-org #26004).
+slot_kv = false
+hot_resume = false
+restore_safe = false
 # Journal par modèle var/logs/llama/<id>.log : 4 = décisions de cache, 0 = aucun fichier.
 log_verbosity = 4
 # Marge VRAM hors couches GPU de la reco -ngl (MOD-12).
@@ -41,6 +48,10 @@ project_memory_max_tokens = 600
 learned_skills_dir = "var/skills_learned"
 reflect_enabled = true
 reflect_min_actions = 1
+user_skills_dir = "var/skills_user"
+# Maintien au chaud du modèle local inactif (MOD-27).
+keepwarm_enabled = true
+keepwarm_interval = 150
 
 [memory]
 soul_path = "var/identity/SOUL.md"

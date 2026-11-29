@@ -15,6 +15,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/agent"
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/memory"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
@@ -68,15 +69,14 @@ func run() error {
 
 	timeout := time.Duration(cfg.RequestTimeout) * time.Second
 	var models []web.Model
+	hybrid := map[string]bool{}
 	for _, l := range cfg.Locals {
 		window := l.Context
 		if window == 0 {
 			window = cfg.Server.Context
 		}
-		slots := max(cfg.Server.NParallel, 1)
-		if l.CacheIsolation {
-			slots = max(slots, 2)
-		}
+		slots := kv.Slots(cfg.Server.NParallel, l.CacheIsolation)
+		hybrid[l.ID] = l.CacheIsolation // restore qui perd les checkpoints (CTX-24)
 		models = append(models, web.Model{
 			ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
 			Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
@@ -219,6 +219,17 @@ func run() error {
 		},
 		Compact: func(msgs []map[string]any, system string, _ int) ([]map[string]any, int) {
 			return agent.CompactManual(msgs, system)
+		},
+		SoulOptions: web.SoulOptions{MemoryDB: abs(cfg.Memory.DBPath), UserSkillsDir: abs(cfg.UserSkillsDir)},
+		CacheOptions: web.CacheOptions{
+			Slots: &kv.Cache{Root: strings.TrimSuffix(mgr.URL(), "/v1"), Dir: filepath.Join(root, "var", "cache", "slots"),
+				SlotKV: cfg.SlotKV, HotResume: cfg.HotResume, RestoreSafe: cfg.RestoreSafe, Console: os.Stdout,
+				Hybrid: func(id string) bool { return hybrid[id] }},
+			LocalReady: func() bool { return mgr.State().Reachable },
+			// ponytail: réglages lus au démarrage ; relus à chaud avec la console de config (WEB-56).
+			KeepWarm: func() (bool, time.Duration) {
+				return cfg.KeepWarmEnabled, time.Duration(cfg.KeepWarmInterval) * time.Second
+			},
 		},
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))

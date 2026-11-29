@@ -48,6 +48,22 @@ func TestPermissionsAndToolKeys(t *testing.T) {
 }
 
 // CFG-05 et clés des sessions, de l'identité et de la réflexion.
+// CFG-07, 05-configuration.md : cache KV, maintien au chaud, skills utilisateur.
+func TestCacheKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SlotKV || c.HotResume || c.RestoreSafe || !c.KeepWarmEnabled || c.KeepWarmInterval != 150 || c.UserSkillsDir != "var/skills_user" {
+		t.Fatalf("défauts : %+v", c)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[server]\nhot_resume = true\n[chat]\nkeepwarm_enabled = false\nkeepwarm_interval = 45\n")
+	if c, _ = Load(root); !c.HotResume || c.KeepWarmEnabled || c.KeepWarmInterval != 45 {
+		t.Fatalf("surcharge : %+v", c)
+	}
+}
+
 func TestSessionKeys(t *testing.T) {
 	c, err := Load(t.TempDir())
 	if err != nil {
