@@ -39,7 +39,7 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 			if bin == "" {
 				bin = c.Server.Bin
 			}
-			o := calib.Options{Root: root, Model: m, Server: c.Server, HW: runtime.Detect(bin), LoadMode: runtime.LoadMode(bin),
+			o := calib.Options{Root: root, Model: m, Server: c.Server, HW: runtime.ForCalibration(runtime.Detect(bin), bin), LoadMode: runtime.LoadMode(bin),
 				RAMTotalMB: runtime.RAMTotalMB(), Source: "/rebench", Say: say}
 			out := calib.Run(o)
 			if out.Err != "" {

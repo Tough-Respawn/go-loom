@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -33,19 +34,41 @@ func parseDevices(out string) Hardware {
 	return hw
 }
 
-// parseNvidiaSMI lit la première ligne de `nvidia-smi --query-gpu=name,memory.free
-// --format=csv,noheader,nounits`.
-func parseNvidiaSMI(out string) (name string, freeMB int, ok bool) {
+// parseNvidiaSMI lit la première ligne de `nvidia-smi --query-gpu=name,memory.free,
+// memory.total --format=csv,noheader,nounits` ; total 0 s'il manque.
+func parseNvidiaSMI(out string) (name string, freeMB, totalMB int, ok bool) {
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	parts := strings.Split(line, ",")
 	if len(parts) < 2 {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	free, err := strconv.Atoi(strings.TrimSpace(parts[1]))
 	if err != nil || free < 0 {
-		return "", 0, false
+		return "", 0, 0, false
 	}
-	return strings.TrimSpace(parts[0]), free, true
+	if len(parts) > 2 {
+		totalMB, _ = strconv.Atoi(strings.TrimSpace(parts[2]))
+	}
+	return strings.TrimSpace(parts[0]), free, max(0, totalMB), true
+}
+
+// gpuLibs : backends GPU livrés en bibliothèque à côté du binaire (MOD-11).
+var gpuLibs = []string{"ggml-vulkan.dll", "libggml-vulkan.so", "ggml-cuda.dll", "libggml-cuda.so"}
+
+// ForCalibration rend le profil vu par la calibration : un profil `--list-devices`
+// fait foi (un build statique n'a aucune bibliothèque) ; le repli nvidia-smi, sans
+// backend, ne sait pas si le build offloade : GPU seulement si une bibliothèque GPU est
+// à côté du binaire, sinon profil CPU (MOD-11).
+func ForCalibration(hw Hardware, bin string) Hardware {
+	if !hw.GPU || hw.Backend != "" {
+		return hw
+	}
+	for _, n := range gpuLibs {
+		if fi, err := os.Stat(filepath.Join(filepath.Dir(exe(bin)), n)); err == nil && !fi.IsDir() {
+			return hw
+		}
+	}
+	return Hardware{Threads: hw.Threads}
 }
 
 // probe lance une commande bornée ; ok = le programme a répondu (code de sortie
@@ -75,9 +98,9 @@ func Detect(bin string) Hardware {
 	if smiErr != nil {
 		return hw
 	}
-	if out, ok := probe(10*time.Second, "nvidia-smi", "--query-gpu=name,memory.free", "--format=csv,noheader,nounits"); ok {
-		if name, free, ok := parseNvidiaSMI(out); ok {
-			hw.GPU, hw.Name, hw.FreeMB, hw.Discrete = true, name, free, true
+	if out, ok := probe(10*time.Second, "nvidia-smi", "--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"); ok {
+		if name, free, total, ok := parseNvidiaSMI(out); ok {
+			hw.GPU, hw.Name, hw.FreeMB, hw.TotalMB, hw.Discrete = true, name, free, total, true
 		}
 	}
 	return hw

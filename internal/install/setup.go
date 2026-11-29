@@ -598,7 +598,7 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	if bin == "" {
 		bin = cfg.Server.Bin
 	}
-	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: hw, LoadMode: runtime.LoadMode(bin),
+	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: runtime.ForCalibration(hw, bin), LoadMode: runtime.LoadMode(bin),
 		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }}
 	out := calib.Run(o)
 	if out.Err != "" {
