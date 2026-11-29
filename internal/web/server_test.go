@@ -52,7 +52,7 @@ func testOptions(t *testing.T, fake *fakellm.Server) Options {
 	c := &llm.Client{BaseURL: fake.URL}
 	return Options{
 		Models: []Model{
-			{ID: "local", Name: "fake-local", Client: c, Local: true, Slots: 1, Context: 8192},
+			{ID: "local", Name: "fake-local", Client: c, Local: true, Slots: 1, Context: 32768},
 			{ID: "fort", Name: "fake-fort", Client: c, Strong: true},
 		},
 		NewTools: func(env ToolEnv) *tools.Registry {
@@ -388,7 +388,7 @@ func TestChatToolTurnStream(t *testing.T) {
 		t.Fatalf("texte échappé : %q", raw)
 	}
 	tot := find(evs, "totals")
-	if tot["tokens_in"] != 10.0 || tot["api_calls"] != 1.0 || tot["context_window"] != 8192.0 || tot["context_source"] != "local" {
+	if tot["tokens_in"] != 10.0 || tot["api_calls"] != 1.0 || tot["context_window"] != 32768.0 || tot["context_source"] != "local" {
 		t.Fatalf("totals : %v", tot)
 	}
 	body := fake.Requests()[0].Body
@@ -398,37 +398,45 @@ func TestChatToolTurnStream(t *testing.T) {
 	}
 }
 
-func TestChatCutStreamEmitsError(t *testing.T) {
+// Une coupure de connexion en plein flux est une erreur du serveur modèle (AGT-25) :
+// texte d'interruption, raison api_error, puis fin normale du tour.
+func TestChatCutStreamEndsWithInterruption(t *testing.T) {
 	fake := fakellm.Start(fakellm.Reply{Text: []string{"Bonjour", " le monde"}, CutAfter: 1})
 	defer fake.Close()
 	o := testOptions(t, fake)
 	evs := events(t, serve(New(o), chatReq(msg("salut"))))
-	last := evs[len(evs)-1]
-	if core(evs) != "text,error" || last["message"] != "erreur interne" || len(last) != 2 {
-		t.Fatalf("événements : %v", evs)
+	var texts []string
+	for _, e := range evs {
+		if e["type"] == "text" {
+			texts = append(texts, e["text"].(string))
+		}
 	}
-	if log := o.Log.(*lockedBuffer).String(); !strings.Contains(log, "unexpected EOF") {
-		t.Fatalf("trace absente du journal : %q", log)
+	joined := strings.Join(texts, "")
+	if !strings.HasPrefix(joined, "Bonjour") || !strings.Contains(joined, "[génération interrompue") || evs[len(evs)-1]["type"] != "done" {
+		t.Fatalf("événements : %v", evs)
 	}
 }
 
-func TestChatWithoutTextSaysOnlyThought(t *testing.T) {
+// Une réponse faite seulement de raisonnement est une réponse vide (AGT-18) : 2 relances
+// `réponse vide`, puis le texte d'interruption et la fin du tour.
+func TestChatReasoningOnlyIsEmptyResponse(t *testing.T) {
 	fake := fakellm.Start(fakellm.Reply{Reasoning: []string{"je pense"}})
 	defer fake.Close()
-	o := testOptions(t, fake)
-	h := New(o)
-	evs := events(t, serve(h, chatReq(msg("x"))))
-	if core(evs) != "reasoning,usage,text,done" || find(evs, "text")["text"] != wantOnlyThought {
-		t.Fatalf("événements : %v", evs)
-	}
-	// Texte du harnais : affiché et rejoué, jamais relu par le modèle comme sa réponse.
-	for _, m := range messages(t, o, focusID(h)) {
-		if m["role"] == "assistant" {
-			t.Fatalf("message assistant persisté : %v", m)
+	evs := events(t, serve(New(testOptions(t, fake)), chatReq(msg("x"))))
+	harness, last := 0, ""
+	for _, e := range evs {
+		switch e["type"] {
+		case "harness":
+			if e["kind"] == "réponse vide" {
+				harness++
+			}
+		case "text":
+			last = e["text"].(string)
 		}
 	}
-	if tl := get(h, "/session/"+focusID(h)+"/timeline").Body.String(); !strings.Contains(tl, "seulement réfléchi") {
-		t.Fatalf("timeline : %s", tl)
+	if len(fake.Requests()) != 3 || harness != 2 || !strings.Contains(last, "réponse vide malgré les relances") ||
+		evs[len(evs)-1]["type"] != "done" {
+		t.Fatalf("requêtes=%d relances=%d dernier texte=%q", len(fake.Requests()), harness, last)
 	}
 }
 
