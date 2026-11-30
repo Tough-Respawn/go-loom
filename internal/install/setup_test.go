@@ -112,6 +112,22 @@ func TestSetupStopsOnUnreadableConfig(t *testing.T) {
 	}
 }
 
+// CAL-01 : on ne calibre que les modèles locaux ; un défaut distant est sauté en le
+// disant, avec le chemin pour un local (/rebench), pas « pas de modèle local ».
+func TestCalibrationSkipsRemoteDefault(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "config"), 0o755)
+	os.WriteFile(filepath.Join(root, "config", "local.toml"), []byte("[chat]\ndefault_model = \"glm\"\n"), 0o644)
+	os.MkdirAll(filepath.Join(root, "models", "remote", "glm"), 0o755)
+	os.WriteFile(filepath.Join(root, "models", "remote", "glm", "model.toml"), []byte("base_url = \"http://127.0.0.1:1/v1\"\nmodel = \"glm\"\n"), 0o644)
+	s, _ := setupFor(t, root, true, "")
+	s.stepCalibration(runtime.Hardware{})
+	got := s.report[len(s.report)-1]
+	if got[0] != "calibration" || got[1] != "ignore" || !strings.Contains(got[2], "« glm » est distant") || !strings.Contains(got[2], "/rebench") {
+		t.Fatalf("bilan : %v", got)
+	}
+}
+
 // CAL-13 : l'étape SearXNG compare l'image du conteneur géré au tag publié.
 func TestSetupSearxngStep(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -633,8 +634,16 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 			target = &l
 		}
 	}
-	if target == nil || !binFound(cfg.Server.Bin, s.LookPath) {
-		s.add("calibration", "ignore", "pas de modèle local ou de binaire")
+	isRemote := slices.ContainsFunc(cfg.Remotes, func(r config.Remote) bool { return r.ID == cfg.DefaultModel })
+	switch {
+	case target == nil && isRemote: // on ne calibre que les locaux (CAL-01)
+		s.add("calibration", "ignore", fmt.Sprintf("modèle par défaut « %s » est distant : seuls les modèles locaux se calibrent (/rebench dans l'interface)", cfg.DefaultModel))
+		return
+	case target == nil:
+		s.add("calibration", "ignore", "pas de modèle local par défaut ([chat] default_model)")
+		return
+	case !binFound(cfg.Server.Bin, s.LookPath):
+		s.add("calibration", "ignore", "binaire llama-server introuvable")
 		return
 	}
 	if !s.confirm(fmt.Sprintf("Calibrer « %s » (5 à 20 min, GPU et RAM occupés) ?", target.ID), true) {
