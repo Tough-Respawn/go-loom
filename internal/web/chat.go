@@ -539,6 +539,7 @@ type turn struct {
 	prov    []session.Provenance // provenance portée par les `text` (WEB-20)
 	notes   []session.Note       // notes rendues à la boucle, en attente de leur événement `note`
 	answer  string               // texte du segment de réponse courant
+	emoji   emojiFilter          // emojis retirés du texte affiché et enregistré (CTX-15)
 	actions []string             // trace compacte des outils du tour
 	a0, idx int                  // début des actions du segment ; index du message assistant
 	saved   bool
@@ -562,6 +563,10 @@ func (t *turn) on(e agent.Event) {
 	switch e.Type {
 	case "text":
 		text, _ := e.Fields["text"].(string)
+		if text = t.emoji.clean(text); text == "" {
+			t.tick() // morceau fait d'emojis seulement : rien à afficher
+			return
+		}
 		t.answer += text
 		data := map[string]any{"text": text}
 		if t.prov != nil {
