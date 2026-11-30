@@ -20,6 +20,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
+	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
 // cacheOptions : runtime local attaché, cache KV piloté par kv.Cache vers le faux
@@ -241,6 +242,51 @@ func TestPrimeOnActivate(t *testing.T) {
 	pb, _ := json.Marshal(prime.Body["tools"])
 	if string(tb) != string(pb) {
 		t.Fatal("schémas d'outils différents")
+	}
+}
+
+// WEB-53, CTX-25 : l'amorçage de fin de tour envoie exactement les outils du tour, même
+// quand le registre dépend de la vision, des notes ou du modèle (vu en réel le 2026-11-30 :
+// 27 outils au tour, 26 à l'amorçage, faute de vision : cache jeté à chaque tour).
+func TestPrimeSendsTurnTools(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"r"}})
+	defer fake.Close()
+	o, _ := cacheOptions(t, fake)
+	o.Models[0].Vision = true
+	o.NewTools = func(env ToolEnv) *tools.Registry {
+		specs := []tools.Spec{tools.ListDir(env.Workspace)}
+		if env.Vision {
+			specs = append(specs, tools.Spec{Name: "read_image", Description: "image", Parameters: map[string]any{"type": "object"},
+				Run: func(map[string]any) (string, error) { return "", nil }})
+		}
+		if env.Work != nil {
+			specs = append(specs, tools.WriteNote(env.Work))
+		}
+		specs = append(specs, tools.Spec{Name: "modele", Description: "modèle " + env.Model, Parameters: map[string]any{"type": "object"},
+			Run: func(map[string]any) (string, error) { return "", nil }})
+		return tools.NewRegistry(specs...)
+	}
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	newSession(t, h, url.Values{"model": {"local"}})
+	waitBackground(h)
+	events(t, serve(h, chatReq(msg("bonjour"))))
+	waitBackground(h)
+	var turn, prime fakellm.Request
+	for _, r := range fake.Requests() {
+		if r.Body["max_tokens"] == 1.0 {
+			prime = r
+		} else {
+			turn = r
+		}
+	}
+	if prime.Body == nil {
+		t.Fatal("pas d'amorçage après le tour")
+	}
+	tb, _ := json.Marshal(turn.Body["tools"])
+	pb, _ := json.Marshal(prime.Body["tools"])
+	if string(tb) != string(pb) {
+		t.Fatalf("outils différents :\ntour %s\namorçage %s", tb, pb)
 	}
 }
 

@@ -418,16 +418,23 @@ func (s *server) systemPrompt(l *live, m Model) string {
 
 func (s *server) scratch(id string) string { return filepath.Join(s.store.Dir(id), "scratch") }
 
+// toolEnv : environnement d'outils d'une session pour le modèle m, l.mu tenu. Le tour et
+// l'amorçage (WEB-53) le partagent : un seul outil de plus ou de moins change le préfixe
+// et jette le cache du serveur local à chaque tour.
+func (s *server) toolEnv(l *live, m Model) ToolEnv {
+	return ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: s.scratch(l.id),
+		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly, Vision: m.Vision,
+		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: m.ID,
+		Work: s.work(l)}
+}
+
 // runAgent joue un passage de la boucle sur l'historique de la session, qui finit par
 // le message user.
 func (s *server) runAgent(ctx context.Context, t *turn, system string) error {
 	l := t.l
 	l.mu.Lock()
 	history := slices.Clone(l.s.Conv.Messages)
-	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: t.scratch,
-		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly, Vision: t.m.Vision,
-		DisabledSkills: slices.Clone(l.s.Conv.DisabledSkills), SkillOverrides: maps.Clone(l.s.Conv.SkillOverrides), Model: t.m.ID,
-		Work: s.work(l)}
+	env := s.toolEnv(l, t.m)
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	if len(history) == 0 || history[len(history)-1]["role"] != "user" {

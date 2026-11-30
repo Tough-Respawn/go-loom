@@ -147,8 +147,7 @@ func (s *server) prime(ctx context.Context, l *live) bool {
 	l.mu.Lock()
 	system := s.systemPrompt(l, m) // le tour réel rendrait le même ; rien n'est sauvegardé
 	msgs := slices.Clone(l.s.Conv.Messages)
-	env := ToolEnv{SessionID: l.id, Workspace: l.s.Workspace, Scratch: s.scratch(l.id),
-		Active: slices.Clone(l.s.Conv.ActiveTools), Private: l.s.Conv.LocalOnly}
+	env := s.toolEnv(l, m) // mêmes outils que le tour, sinon le préfixe diverge
 	thinking := l.s.Conv.Thinking
 	l.mu.Unlock()
 	if len(msgs) == 0 {
