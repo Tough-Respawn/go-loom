@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -522,9 +523,16 @@ func run() error {
 			},
 		},
 	})
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.WebPort))
+	addr, err := listenAddr(os.Getenv("LOOM_LISTEN_HOST"), cfg.WebPort)
 	if err != nil {
 		return err
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(addr, "127.0.0.1:") { // conteneur seulement (DEP-03)
+		fmt.Printf("[loom] écoute sur %s (LOOM_LISTEN_HOST) : ne publier le port que sur 127.0.0.1 de l'hôte\n", addr)
 	}
 	if w := cfg.ContextWarning(); w != "" {
 		fmt.Println(w)
@@ -538,6 +546,20 @@ func run() error {
 			})
 	}
 	return http.Serve(ln, handler)
+}
+
+// listenAddr rend l'adresse d'écoute : 127.0.0.1 (WEB-01), ou l'IP de LOOM_LISTEN_HOST,
+// posée par le compose.yaml pour un conteneur dont le port n'est publié que sur
+// 127.0.0.1 de l'hôte (DEP-03). Le contrôle d'hôte (WEB-60) reste actif dans tous les cas.
+func listenAddr(env string, port int) (string, error) {
+	host := "127.0.0.1"
+	if env != "" {
+		if net.ParseIP(env) == nil {
+			return "", fmt.Errorf("[loom] LOOM_LISTEN_HOST=%q : adresse IP attendue (0.0.0.0 en conteneur)", env)
+		}
+		host = env
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
 // shutdown exécute les arrêts dans l'ordre, au plus `wait` ou jusqu'à un second signal :

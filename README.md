@@ -8,9 +8,10 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 
 ## État
 
-Toutes les capacités de la spec sont portées, sauf deux blocs laissés pour la suite : les
-évals (spec 10, banc de parité avec Loom) et le déploiement en conteneur (spec 11 : Docker,
-puis Kiri). Le détail, capacité par capacité, est dans [docs/spec/](docs/spec/README.md).
+Toutes les capacités de la spec sont portées, sauf les évals (spec 10, banc de parité
+avec Loom) et Kiri (spec 11, `DEP-06`, pas encore essayé). L'image Docker et son Compose
+sont livrés (voir [Conteneur](#conteneur-docker)). Le détail, capacité par capacité, est
+dans [docs/spec/](docs/spec/README.md).
 
 Vérifié en exécution réelle le 2026-11-29 (Windows 11, RTX 2060 6 Go ; modèle local
 Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, navigateur) :
@@ -136,6 +137,49 @@ Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le te
 et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.
 macOS : compile seulement (`GOOS=darwin go build ./...`), rien n'y est vérifié ; un
 processus enfant y survit à un plantage de go-loom.
+
+Binaire reproductible, sans cgo (celui de l'image) :
+`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" ./cmd/go-loom` ; le commit compilé se
+lit avec `go version -m <binaire>`.
+
+## Conteneur (Docker)
+
+`Dockerfile` et `compose.yaml` à la racine lancent go-loom et SearXNG
+([DEP-03 à DEP-05](docs/spec/11-deploiement.md)). Racine de données `/data` :
+
+| Hôte | Conteneur | Contenu |
+|---|---|---|
+| volume `loom-var` | `/data/var` | sessions, mémoire, cache, skills appris |
+| `LOOM_CONFIG_DIR` (défaut `./config`) | `/data/config` | `local.toml` |
+| `LOOM_MODELS_DIR` (défaut `./models`) | `/data/models`, lecture seule | `remote/<id>/model.toml`, locaux |
+
+```sh
+echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env   # une fois
+docker compose up -d
+```
+
+`config/local.toml` doit porter `[web_search] searxng_url = "http://searxng:8080"` pour
+que `web_search` passe par le SearXNG du Compose. L'interface répond sur
+`http://127.0.0.1:8000/` (autre port de l'hôte : `LOOM_PORT=8245` dans `.env`), jamais
+sur le réseau local : dans le conteneur, go-loom écoute sur `0.0.0.0` parce que le
+Compose pose `LOOM_LISTEN_HOST=0.0.0.0`, et le port n'est publié que sur `127.0.0.1`.
+Ne pas publier ce port ailleurs : le contrôle d'en-tête `Host` bloque le DNS rebinding,
+pas un client du réseau. Garder `[chat] web_port` à 8000 dans la config du conteneur.
+
+Pas de GPU dans le conteneur : `llama-server` tourne sur l'hôte et se déclare comme un
+distant, `base_url = "http://host.docker.internal:<port>/v1"` (`DEP-04`). Image
+`alpine:3.22` avec `bash` et `git`, utilisateur `loom` (uid 10001) : sur un hôte Linux,
+le dossier de config monté doit lui être accessible en écriture pour la console.
+
+Sans la place pour l'image Go de l'étape de compilation, injecter un binaire compilé sur
+l'hôte : `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o
+dist/go-loom ./cmd/go-loom`, puis `docker build --build-context build=dist -t
+go-loom:local .` avant `docker compose up -d`.
+
+Vérifié le 2026-11-30 sous Docker Desktop (Windows 11) : interface en `200` sur
+`127.0.0.1`, refusée sur l'IP LAN, tour avec `glm-4.7-flash` et `web_search` servi par
+le SearXNG du Compose, session intacte après `down` puis `up`. Non vérifié : l'étape de
+compilation du Dockerfile, un hôte Linux, un `llama-server` de l'hôte, Kiri.
 
 ## Cap
 
