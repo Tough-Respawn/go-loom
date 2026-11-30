@@ -116,21 +116,26 @@ func TestExtensionKeys(t *testing.T) {
 	}
 }
 
-// EXT-21, EXT-28 : serveurs MCP, déclaration fautive = refus de démarrer.
+// EXT-21, EXT-28, CFG-11 : serveurs MCP, déclaration fautive = refus de démarrer ; un
+// serveur http activé est gardé (url, headers) pour être signalé indisponible.
 func TestMCPServers(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"), "[[mcp_servers]]\nname = \"a\"\ncommand = \"srv\"\nargs = [\"-x\"]\n"+
-		"env = { K = \"v\" }\ntimeout_s = 0.01\ndanger_override = false\n[[mcp_servers]]\nname = \"off\"\nenabled = false\ntransport = \"http\"\nurl = \"http://x\"\n")
+		"env = { K = \"v\" }\ntimeout_s = 0.01\ndanger_override = false\n[[mcp_servers]]\nname = \"off\"\nenabled = false\ntransport = \"http\"\nurl = \"http://x\"\n"+
+		"[[mcp_servers]]\nname = \"h\"\ntransport = \" HTTP \"\nurl = \"http://h/mcp\"\nheaders = { Authorization = \"Bearer k\" }\n")
 	c, err := Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.MCPServers) != 1 {
+	if len(c.MCPServers) != 2 {
 		t.Fatalf("serveurs : %+v", c.MCPServers)
 	}
 	s := c.MCPServers[0]
-	if s.Name != "a" || s.Command != "srv" || s.Args[0] != "-x" || s.Env["K"] != "v" || s.TimeoutS != 0.1 || !s.Trusted {
+	if s.Name != "a" || s.Transport != "stdio" || s.Command != "srv" || s.Args[0] != "-x" || s.Env["K"] != "v" || s.TimeoutS != 0.1 || !s.Trusted {
 		t.Fatalf("serveur : %+v", s)
+	}
+	if h := c.MCPServers[1]; h.Name != "h" || h.Transport != "http" || h.URL != "http://h/mcp" || h.Headers["Authorization"] != "Bearer k" || h.Trusted {
+		t.Fatalf("serveur http : %+v", h)
 	}
 	if c, _ = Load(t.TempDir()); len(c.MCPServers) != 0 {
 		t.Fatal("serveur par défaut")
@@ -141,13 +146,31 @@ func TestMCPServers(t *testing.T) {
 		"[[mcp_servers]]\nname = \"a\"\ntransport = \"ws\"\n":                                              "serveur MCP 'a' : transport attendu 'stdio' ou 'http'",
 		"[[mcp_servers]]\nname = \"a\"\ntransport = \"stdio\"\n":                                           "serveur MCP 'a' : champ 'command' obligatoire",
 		"[[mcp_servers]]\nname = \"a\"\ntransport = \"http\"\n":                                            "serveur MCP 'a' : champ 'url' obligatoire",
-		"[[mcp_servers]]\nname = \"h\"\ntransport = \"http\"\nurl = \"http://x\"\n":                        "serveur MCP 'h'",
 	} {
 		root := t.TempDir()
 		writeFile(t, filepath.Join(root, "config", "local.toml"), body)
 		if _, err := Load(root); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%q : %v", body, err)
 		}
+	}
+}
+
+// CFG-09 : fenêtre d'application liée (WEB-02), coupée par défaut.
+func TestAppWindowKeys(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AppWindow || c.Browser != "" {
+		t.Fatalf("défauts : app_window=%v browser=%q", c.AppWindow, c.Browser)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "config", "local.toml"), "[chat]\napp_window = true\nbrowser = '%LOCALAPPDATA%\\b.exe'\n")
+	if c, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if !c.AppWindow || c.Browser != `%LOCALAPPDATA%\b.exe` {
+		t.Fatalf("lu : app_window=%v browser=%q", c.AppWindow, c.Browser)
 	}
 }
 
@@ -185,6 +208,30 @@ func TestRemoteModelsDiscovered(t *testing.T) {
 	}
 	if faible.ID != "faible" || faible.Strong || faible.MaxTokens != 1000 || faible.APIKey != "clair" {
 		t.Fatalf("faible : %+v", faible)
+	}
+}
+
+// CFG-04 : seules les clés retenues de [remote] servent de base ; api_key_env est ignoré.
+func TestRemoteBaseKeepsOnlyRetainedKeys(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GOLOOM_TEST_KEY", "fuite")
+	writeFile(t, filepath.Join(root, "config", "local.toml"),
+		"[remote]\nbase_url = \"http://commun/v1\"\napi_key_env = \"GOLOOM_TEST_KEY\"\nmax_tokens = 8192\n")
+	writeFile(t, filepath.Join(root, "models", "remote", "a", "model.toml"), "model = \"x\"\n")
+	writeFile(t, filepath.Join(root, "models", "remote", "b", "model.toml"), "model = \"y\"\napi_key_env = \"GOLOOM_TEST_KEY\"\n")
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Remotes) != 2 {
+		t.Fatalf("distants : %+v", c.Remotes)
+	}
+	a, b := c.Remotes[0], c.Remotes[1]
+	if a.BaseURL != "http://commun/v1" || a.MaxTokens != 8192 || a.APIKey != "" {
+		t.Fatalf("a : %+v", a)
+	}
+	if b.APIKey != "fuite" { // posé dans son model.toml : honoré
+		t.Fatalf("b : %+v", b)
 	}
 }
 

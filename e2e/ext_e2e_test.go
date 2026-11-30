@@ -31,14 +31,16 @@ func toolResults(fake *fakellm.Server) map[string]string {
 	return out
 }
 
-// EXT-29, EXT-30, EXT-39, EXT-41 sur le binaire : ouvrier isolé, synthèse seule dans le
-// contexte du parent, télémétrie diffusée et rejouée par la chronologie.
+// EXT-29, EXT-30, EXT-39, EXT-41, OUT-48 sur le binaire : ouvrier isolé, synthèse seule
+// dans le contexte du parent, télémétrie diffusée et rejouée par la chronologie ; avec
+// une session, l'ouvrier a les notes, la mémoire et les skills, et ses notes vont dans
+// celles de la session.
 func TestBinaryDispatchAgent(t *testing.T) {
 	fake := fakellm.Start(
-		fakellm.Reply{Calls: []fakellm.Call{call("p1", "dispatch_agent", `{"task":"liste les .py"}`)}}, // parent
-		fakellm.Reply{Calls: []fakellm.Call{call("s1", "list_dir", `{}`)}},                             // ouvrier
-		fakellm.Reply{Text: []string{"a.py"}},                                                          // ouvrier
-		fakellm.Reply{Text: []string{"fini"}},                                                          // parent
+		fakellm.Reply{Calls: []fakellm.Call{call("p1", "dispatch_agent", `{"task":"liste les .py"}`)}},                     // parent
+		fakellm.Reply{Calls: []fakellm.Call{call("s1", "list_dir", `{}`), call("s2", "write_note", `{"note":"vu a.py"}`)}}, // ouvrier
+		fakellm.Reply{Text: []string{"a.py"}}, // ouvrier
+		fakellm.Reply{Text: []string{"fini"}}, // parent
 	)
 	defer fake.Close()
 	root := t.TempDir()
@@ -67,24 +69,33 @@ func TestBinaryDispatchAgent(t *testing.T) {
 		names = append(names, tl.(map[string]any)["function"].(map[string]any)["name"].(string))
 	}
 	got := "," + strings.Join(names, ",") + ","
-	for _, absent := range []string{"dispatch_agent", "run_workflow", "manage_todos", "use_skill", "write_note"} {
+	for _, absent := range []string{"dispatch_agent", "run_workflow", "manage_todos", "monitor"} {
 		if strings.Contains(got, ","+absent+",") {
 			t.Fatalf("%s chez l'ouvrier : %s", absent, got)
 		}
 	}
-	if !strings.Contains(got, ",run_shell,") || !strings.Contains(got, ",write_file,") {
-		t.Fatalf("outils de l'ouvrier : %s", got)
+	for _, present := range []string{"run_shell", "write_file", "write_note", "read_note", "recall", "remember", "use_skill"} {
+		if !strings.Contains(got, ","+present+",") {
+			t.Fatalf("%s absent chez l'ouvrier : %s", present, got)
+		}
 	}
-	if tool := toolResults(fake); tool["p1"] != "a.py" {
-		t.Fatalf("résultat parent : %q", tool["p1"])
+	if tool := toolResults(fake); tool["p1"] != "a.py" || tool["s2"] != "Notes (1) :\n1. vu a.py" {
+		t.Fatalf("résultats : parent %q, note %q", tool["p1"], tool["s2"])
 	}
 	sid := sessionIDFromSSE(t, base)
+	raw, _ := os.ReadFile(filepath.Join(root, "var", "sessions", sid, "session.json"))
+	var sess struct {
+		Conversation struct{ Notes []string } `json:"conversation"`
+	}
+	if json.Unmarshal(raw, &sess); len(sess.Conversation.Notes) != 1 || sess.Conversation.Notes[0] != "vu a.py" {
+		t.Fatalf("notes de la session : %s", raw)
+	}
 	tl, err := http.Get(base + "session/" + sid + "/timeline")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tl.Body.Close()
-	raw, _ := io.ReadAll(tl.Body)
+	raw, _ = io.ReadAll(tl.Body)
 	if !strings.Contains(string(raw), "subagent_end") {
 		t.Fatalf("chronologie sans subagent_end : %s", raw)
 	}

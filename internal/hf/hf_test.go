@@ -3,6 +3,8 @@ package hf
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ type fakeHub struct {
 	files    map[string][]byte // "org/repo/fichier" -> contenu
 	cutAfter atomic.Int64      // coupe le prochain téléchargement après n octets (0 = jamais)
 	served   atomic.Int64
+	badSHA   atomic.Bool // X-Linked-Etag faux (fichier corrompu en route)
 	mu       sync.Mutex
 	paths    []string
 }
@@ -44,6 +47,11 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{"rfilename":"mmproj-f16.gguf","size":838860800,"lfs":{"sha256":"p"}},
 			{"rfilename":"m-Q4_K_M.gguf","size":4724464025,"lfs":{"sha256":"q4"}},
 			{"rfilename":"README.md","size":10}]}`)
+	case r.URL.Path == "/org/m/resolve/main/redir.gguf": // empreinte sur la redirection seule
+		w.Header().Set("X-Linked-Etag", `"`+strings.Repeat("ab", 32)+`"`)
+		http.Redirect(w, r, "/cdn/redir", http.StatusFound)
+	case r.URL.Path == "/cdn/redir":
+		w.Write([]byte("contenu du CDN"))
 	case strings.Contains(r.URL.Path, "/resolve/main/"):
 		repo, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/resolve/main/")
 		body, ok := h.files[repo+"/"+name]
@@ -51,9 +59,23 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		// Comme Hugging Face : empreinte LFS en X-Linked-Etag, version en ETag, If-Range
+		// honoré (version changée : 200 complet), 416 sur un partiel déjà complet.
+		sum := sha256.Sum256(body)
+		if h.badSHA.Load() {
+			sum[0]++
+		}
+		etag := fmt.Sprintf(`"v%x"`, sha256.Sum256(body))
+		w.Header().Set("X-Linked-Etag", `"`+hex.EncodeToString(sum[:])+`"`)
+		w.Header().Set("ETag", etag)
 		start := 0
-		if rg := r.Header.Get("Range"); rg != "" {
+		if rg := r.Header.Get("Range"); rg != "" && (r.Header.Get("If-Range") == "" || r.Header.Get("If-Range") == etag) {
 			start, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+			if start >= len(body) {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(body)))
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(body)-1, len(body)))
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)-start))
 			w.WriteHeader(http.StatusPartialContent)
@@ -114,6 +136,50 @@ func TestSearchFilteredByBudget(t *testing.T) { // CAL-15
 	}
 }
 
+// CAL-21 : recherche de famille (taille, architecture, modèle de base) et filiation.
+func TestSearchFamilyAndBaseModel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/api/models":
+			if q.Get("search") != "Qwen3.8" || q.Get("filter") != "gguf" || q.Get("limit") != "40" || strings.Join(q["expand"], ",") != "gguf,downloads,tags" {
+				http.Error(w, "paramètres : "+r.URL.RawQuery, 400)
+				return
+			}
+			fmt.Fprint(w, `[{"id":"x/Qwen3.8-27B-GGUF","downloads":9,"gguf":{"total":1900000000,"architecture":"clip"},"tags":["gguf","base_model:quantized:Qwen/Qwen3.8-27B","base_model:Qwen/Qwen3.8-27B"]},
+				{"id":"y/sans-gguf","downloads":1}]`)
+		case r.URL.Path == "/api/models/Empero/Qwen3.8-35B-A3B" && q.Get("expand") == "tags":
+			fmt.Fprint(w, `{"tags":["base_model:Qwen/Qwen3.6-35B-A3B","base_model:finetune:Qwen/Qwen3.6-35B-A3B","license:apache-2.0"]}`)
+		case r.URL.Path == "/api/models/Qwen/Qwen3.6-35B-A3B":
+			fmt.Fprint(w, `{"tags":["text-generation"]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{Base: srv.URL}
+	hits, err := c.SearchFamily(context.Background(), "Qwen3.8")
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("%v %+v", err, hits)
+	}
+	if h := hits[0]; h.ID != "x/Qwen3.8-27B-GGUF" || h.Params != 1900000000 || h.Arch != "clip" || h.Base != "Qwen/Qwen3.8-27B" {
+		t.Fatalf("résultat : %+v", h)
+	}
+	if h := hits[1]; h.Params != 0 || h.Arch != "" || h.Base != "" {
+		t.Fatalf("sans gguf : %+v", h)
+	}
+	rel, parent, ok, err := c.BaseModel(context.Background(), "Empero/Qwen3.8-35B-A3B")
+	if err != nil || !ok || rel != "finetune" || parent != "Qwen/Qwen3.6-35B-A3B" {
+		t.Fatalf("filiation : %q %q %v %v", rel, parent, ok, err)
+	}
+	if _, _, ok, err := c.BaseModel(context.Background(), "Qwen/Qwen3.6-35B-A3B"); ok || err != nil {
+		t.Fatalf("modèle d'origine : %v %v", ok, err)
+	}
+	if _, _, _, err := c.BaseModel(context.Background(), "absent/x"); err == nil {
+		t.Fatal("dépôt introuvable sans erreur")
+	}
+}
+
 func TestFilesGroupsPartsAndMarksAux(t *testing.T) { // CAL-16
 	_, c := newHub(t)
 	files, err := c.Files(context.Background(), "org/m")
@@ -132,6 +198,19 @@ func TestFilesGroupsPartsAndMarksAux(t *testing.T) { // CAL-16
 	}
 	if imat.SizeMB != 1 {
 		t.Fatalf("taille minimale 1 Mo : %+v", imat)
+	}
+}
+
+func TestFileMB(t *testing.T) { // DEP-07 : taille annoncée avant téléchargement
+	_, c := newHub(t)
+	if mb, err := c.FileMB(context.Background(), "org/m", "m-Q4_K_M.gguf"); err != nil || mb != 4505 {
+		t.Fatalf("taille : %d %v", mb, err)
+	}
+	if mb, _ := c.FileMB(context.Background(), "org/m", "README.md"); mb != 1 {
+		t.Fatalf("taille minimale 1 Mo : %d", mb)
+	}
+	if _, err := c.FileMB(context.Background(), "org/m", "absent.bin"); err == nil || !strings.Contains(err.Error(), "absent.bin") {
+		t.Fatalf("fichier absent : %v", err)
 	}
 }
 
@@ -170,6 +249,71 @@ func TestDownloadResumesAfterCut(t *testing.T) { // CAL-22, CAL-23
 	n := len(h.paths)
 	if err := c.Fetch(context.Background(), "org/m", "sub/m.gguf", dir); err != nil || len(h.paths) != n {
 		t.Fatalf("fichier présent : %v, %d requêtes", err, len(h.paths)-n)
+	}
+}
+
+// CAL-23 : le fichier est haché ; un écart avec l'empreinte LFS supprime le partiel.
+func TestDownloadChecksSHA256(t *testing.T) {
+	h, c := newHub(t)
+	h.files["org/m/m.gguf"] = bytes.Repeat([]byte("x"), 1000)
+	h.badSHA.Store(true)
+	dir := t.TempDir()
+	if err := c.Fetch(context.Background(), "org/m", "m.gguf", dir); err == nil || !strings.Contains(err.Error(), "empreinte SHA-256") {
+		t.Fatalf("empreinte fausse : %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "m.gguf")); err == nil {
+		t.Fatal("fichier corrompu mis en place")
+	}
+	if _, err := os.Stat(partial(dir, "m.gguf")); err == nil {
+		t.Fatal("partiel corrompu gardé")
+	}
+	// Comme sur huggingface.co : l'empreinte est portée par la redirection vers le CDN.
+	if err := c.Fetch(context.Background(), "org/m", "redir.gguf", dir); err == nil || !strings.Contains(err.Error(), "empreinte SHA-256") {
+		t.Fatalf("empreinte de la redirection : %v", err)
+	}
+}
+
+// CAL-23 : la reprise porte If-Range ; le fichier a changé entre deux passages : on repart
+// de zéro au lieu de coller la fin de la nouvelle version au début de l'ancienne.
+func TestDownloadResumeDetectsNewVersion(t *testing.T) {
+	h, c := newHub(t)
+	a, b := bytes.Repeat([]byte("A"), 100_000), bytes.Repeat([]byte("B"), 100_000)
+	h.files["org/m/m.gguf"] = a
+	dir := t.TempDir()
+	h.cutAfter.Store(40_000)
+	if err := c.Fetch(context.Background(), "org/m", "m.gguf", dir); err == nil {
+		t.Fatal("téléchargement coupé sans erreur")
+	}
+	h.files["org/m/m.gguf"] = b
+	if err := c.Fetch(context.Background(), "org/m", "m.gguf", dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "m.gguf")); !bytes.Equal(got, b) {
+		t.Fatalf("versions mélangées : %d octets, %d « A »", len(got), bytes.Count(got, []byte("A")))
+	}
+}
+
+// CAL-23 : un partiel déjà complet est vérifié puis renommé, sans boucler sur le 416 ;
+// complet mais faux : supprimé, erreur.
+func TestDownloadCompletePartial(t *testing.T) {
+	h, c := newHub(t)
+	body := bytes.Repeat([]byte("z"), 5000)
+	h.files["org/m/m.gguf"], h.files["org/m/n.gguf"] = body, body
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Dir(partial(dir, "m.gguf")), 0o755)
+	os.WriteFile(partial(dir, "m.gguf"), body, 0o644)
+	os.WriteFile(partial(dir, "n.gguf"), bytes.Repeat([]byte("y"), 5000), 0o644)
+	if err := c.Fetch(context.Background(), "org/m", "m.gguf", dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "m.gguf")); !bytes.Equal(got, body) {
+		t.Fatalf("partiel complet : %d octets", len(got))
+	}
+	if err := c.Fetch(context.Background(), "org/m", "n.gguf", dir); err == nil || !strings.Contains(err.Error(), "empreinte SHA-256") {
+		t.Fatalf("partiel complet mais faux : %v", err)
+	}
+	if _, err := os.Stat(partial(dir, "n.gguf")); err == nil {
+		t.Fatal("partiel faux gardé : la relance bouclerait sur le 416")
 	}
 }
 

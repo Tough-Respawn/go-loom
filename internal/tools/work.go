@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -148,6 +149,25 @@ func truthy(v any) bool {
 	}
 	f, _, ok := number(v)
 	return !ok || f != 0
+}
+
+// AppendOnlyNotes restreint write_note à l'ajout : l'ouvrier écrit dans les notes de la
+// session parente et ne doit jamais les effacer (EXT-30) ; replace sort du schéma.
+func AppendOnlyNotes(s Spec) Spec {
+	params := maps.Clone(s.Parameters)
+	props := maps.Clone(params["properties"].(map[string]any))
+	delete(props, "replace")
+	params["properties"] = props
+	s.Parameters = params
+	s.Description = strings.Replace(s.Description, " replace=true starts clean.", " Appends only (the notes belong to the parent session).", 1)
+	run := s.Run
+	s.Run = func(args map[string]any) (string, error) {
+		if truthy(args["replace"]) {
+			return "", Errorf("sous-agent : tu ajoutes aux notes de la session, tu ne peux pas les remplacer. Réémets sans replace")
+		}
+		return run(args)
+	}
+	return s
 }
 
 // WriteNote rend l'outil write_note (OUT-44).

@@ -8,6 +8,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +37,11 @@ type Manager struct {
 	Docker      func(timeout time.Duration, args ...string) (stdout, stderr string, err error)
 	StartWait   time.Duration // attente après docker start (défaut 12 s)
 	InstallWait time.Duration // attente à l'installation (défaut 60 s)
+	HubURL      string        // tag latest publié ; "" = Docker Hub
 }
+
+// HubTagURL : tag `latest` de l'image sur Docker Hub.
+const HubTagURL = "https://hub.docker.com/v2/repositories/searxng/searxng/tags/latest"
 
 func cliDocker(timeout time.Duration, args ...string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -210,6 +217,86 @@ func (m *Manager) Update() string {
 	}
 	m.docker(30*time.Second, "rm", "-f", Container)
 	return m.Install(port)
+}
+
+// InstalledImage : empreintes et date (AAAA-MM-JJ) de l'image du conteneur géré ; ok
+// faux si Docker ou le conteneur manquent.
+func (m *Manager) InstalledImage() (digests []string, date string, ok bool) {
+	if m.ContainerState() == "absent" {
+		return nil, "", false
+	}
+	id, _, err := m.docker(30*time.Second, "inspect", "-f", "{{.Image}}", Container)
+	if err != nil {
+		return nil, "", false
+	}
+	out, _, err := m.docker(30*time.Second, "image", "inspect", "-f", "{{json .RepoDigests}}|{{.Created}}", strings.TrimSpace(id))
+	js, created, found := strings.Cut(strings.TrimSpace(out), "|")
+	var repo []string
+	if err != nil || !found || json.Unmarshal([]byte(js), &repo) != nil {
+		return nil, "", false
+	}
+	for _, d := range repo {
+		digests = append(digests, d[strings.IndexByte(d, '@')+1:])
+	}
+	return digests, cut(created, 10), true
+}
+
+// LatestImage : empreinte et date du tag latest publié ; erreur hors ligne.
+func (m *Manager) LatestImage() (digest, date string, err error) {
+	u := m.HubURL
+	if u == "" {
+		u = HubTagURL
+	}
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "loom")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return "", "", errors.New("Docker Hub injoignable")
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Digest      string `json:"digest"`
+		LastUpdated string `json:"last_updated"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("Docker Hub injoignable (HTTP %d)", resp.StatusCode)
+	}
+	if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Digest == "" {
+		return "", "", errors.New("Docker Hub n'a pas donné d'empreinte pour latest")
+	}
+	return body.Digest, cut(body.LastUpdated, 10), nil
+}
+
+// Step est l'étape SearXNG de l'installeur (CAL-13) : sans conteneur géré, ok faux et
+// rien d'affiché ; sinon l'image en service est comparée au tag publié par empreinte et
+// la mise à jour proposée. Rend le statut et le détail du bilan.
+func (m *Manager) Step(confirm func(question string) bool) (status, detail string, ok bool) {
+	digests, date, ok := m.InstalledImage()
+	if !ok {
+		return "", "", false
+	}
+	latest, latestDate, err := m.LatestImage()
+	switch {
+	case err != nil:
+		m.say("  SearXNG (image du %s) : mise à jour non vérifiée : %v", date, err)
+		return "ok", "mise à jour non vérifiée", true
+	case slices.Contains(digests, latest):
+		m.say("  SearXNG (image du %s) : à jour, rien à faire.", date)
+		return "ok", "à jour", true
+	}
+	m.say("  SearXNG : image du %s en service, version du %s disponible.", date, latestDate)
+	if !confirm("Mettre à jour SearXNG (~200 Mo, conteneur recréé, réglages conservés) ?") {
+		return "ignore", "mise à jour refusée (image du " + date + ")", true
+	}
+	if url := m.Update(); url != "" {
+		m.say("  [ok] SearXNG à jour (%s).", url)
+		return "fait", "image du " + latestDate, true
+	}
+	m.say("  [échec] mise à jour de SearXNG (détail ci-dessus) ; la recherche web passe sur le repli en attendant. Réessayer : go-loom searxng update")
+	return "manuel", "mise à jour en échec, à relancer", true
 }
 
 // Main exécute `go-loom searxng <commande>` et rend le code de sortie.

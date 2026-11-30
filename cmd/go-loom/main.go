@@ -52,6 +52,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// WEB-01 : titre de la console Windows.
+	setConsoleTitle()
 	if len(os.Args) > 1 && os.Args[1] == "searxng" { // MOD-45
 		os.Exit((&searxng.Manager{Root: root, Out: os.Stdout}).Main(os.Args[2:]))
 	}
@@ -60,6 +62,9 @@ func run() error {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "setup" {
 		os.Exit(setup(len(os.Args) > 2 && os.Args[2] == "--yes"))
+	}
+	for _, line := range config.MigrateLegacy(root) { // distants hérités de Loom (MOD-31)
+		fmt.Fprintln(os.Stderr, line)
 	}
 	cfg, err := config.Load(root)
 	if err != nil {
@@ -99,7 +104,8 @@ func run() error {
 	var servers []mcp.Server
 	for _, s := range cfg.MCPServers {
 		servers = append(servers, mcp.Server{Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env,
-			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted})
+			Timeout: time.Duration(s.TimeoutS * float64(time.Second)), Trusted: s.Trusted,
+			Transport: s.Transport, URL: s.URL, Headers: s.Headers}) // http : signalé indisponible (CFG-11)
 	}
 	hub := &mcp.Hub{Servers: servers, Log: os.Stderr}
 	defer hub.Close()
@@ -132,12 +138,12 @@ func run() error {
 	mgr.Fetch, mgr.Awake = (&hf.Client{}).Ensure, awake
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sig
+	exit := func() { // Ctrl+C ou fenêtre liée fermée (WEB-02)
 		shutdown([]func(){monitors.StopAll, checkServers.StopAll, engines.StopAll, whisper.Stop, hub.Close,
 			func() { mgr.Stop() }}, 5*time.Second, sig)
 		os.Exit(0)
-	}()
+	}
+	go func() { <-sig; exit() }()
 
 	// Catalogue du sélecteur, reconstruit à chaud après un ajout ou une édition (WEB-48 à WEB-50).
 	var hybrid sync.Map // id local -> restore qui perd les checkpoints (CTX-24), lu par le cache KV
@@ -360,33 +366,47 @@ func run() error {
 		var out []delegate.Model
 		for _, m := range liveModels() {
 			out = append(out, delegate.Model{ID: m.ID, Name: m.Name, Client: m.Client, Extra: m.Extra, Remote: !m.Local,
-				Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context})
+				Strong: m.Strong, MaxTokens: m.MaxTokens, Context: m.Context, Vision: m.Vision})
 		}
 		return out
 	}
+	// OUT-48 : exclus de tout ouvrier ; les outils de session, seulement sans session.
 	workerExcluded := map[string]bool{"dispatch_agent": true, "run_workflow": true, "manage_todos": true, "list_plugins": true,
-		"add_marketplace": true, "install_plugin": true, "monitor": true, "write_note": true, "read_note": true,
-		"recall": true, "remember": true, "use_skill": true}
+		"add_marketplace": true, "install_plugin": true, "monitor": true}
+	sessionOnly := map[string]bool{"write_note": true, "read_note": true, "recall": true, "remember": true, "use_skill": true}
 	runnerFor := func(env web.ToolEnv) *delegate.Runner {
 		cur := current.Load()
 		return &delegate.Runner{Models: tiers(), Session: env.Model, Chain: cfg.DispatchModels, Private: env.Private,
 			SessionID: env.SessionID, System: subSystem, MaxTokens: cur.MaxTokens, Context: cur.Server.Context,
 			Permission: permission,
-			Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+			Tools: func(cancel <-chan struct{}, vision bool, extra ...tools.Spec) *tools.Registry {
 				var specs []tools.Spec
 				cut := privateCut(env)
+				blind := false
 				for _, name := range env.Active {
 					switch {
-					case workerExcluded[name] || cut[name] != "":
+					case workerExcluded[name] || cut[name] != "" || env.SessionID == "" && sessionOnly[name]:
+					case name == "read_image" && !vision: // EXT-30 : modèle vision seulement
+						blind = true
 					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
 						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
 					case makers[name] != nil:
 						specs = append(specs, makers[name](env))
+					case work[name] != nil && env.Work != nil: // notes de la session, sous son verrou (MEM-06)
+						s := work[name](env.Work)
+						if name == "write_note" {
+							s = tools.AppendOnlyNotes(s) // jamais d'effacement des notes du parent
+						}
+						specs = append(specs, s)
 					}
 				}
 				ext, gone := mcpSpecs(env) // EXT-30 : les outils MCP aussi
 				specs = append(append(specs, ext...), extra...)
-				return markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
+				reg := markCut(markCut(tools.NewRegistryWith(tools.Options{DeferAll: cfg.DeferredTools}, specs...), cut), gone)
+				if blind {
+					reg.MarkUnavailable("read_image", tools.VisionUnavailable)
+				}
+				return reg
 			}}
 	}
 	makers["dispatch_agent"] = func(env web.ToolEnv) tools.Spec { return delegate.Dispatch(runnerFor(env)) }
@@ -510,6 +530,13 @@ func run() error {
 		fmt.Println(w)
 	}
 	fmt.Printf("[loom-chat] http://127.0.0.1:%d/  (modèle: http://127.0.0.1:%d/v1)\n", cfg.WebPort, cfg.ServerPort)
+	if slices.Contains(os.Args[1:], "--app") || cfg.AppWindow { // WEB-02
+		go openAppWindow(browserPath(cfg.Browser), fmt.Sprintf("http://127.0.0.1:%d/", cfg.WebPort),
+			filepath.Join(root, "var", "browser-profile"), os.Stdout, func() {
+				fmt.Println("[loom] fenêtre d'application fermée : arrêt de go-loom")
+				exit()
+			})
+	}
 	return http.Serve(ln, handler)
 }
 

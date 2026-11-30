@@ -210,7 +210,7 @@ func TestParseDevices(t *testing.T) { // MOD-11
 	if hw := parseDevices("Available devices:\n"); hw.GPU {
 		t.Fatalf("CPU seul : %+v", hw)
 	}
-	if name, free, ok := parseNvidiaSMI("NVIDIA GeForce RTX 2060, 5013\n"); !ok || name != "NVIDIA GeForce RTX 2060" || free != 5013 {
-		t.Fatalf("nvidia-smi : %q %d %v", name, free, ok)
+	if name, free, total, ok := parseNvidiaSMI("NVIDIA GeForce RTX 2060, 5013, 6144\n"); !ok || name != "NVIDIA GeForce RTX 2060" || free != 5013 || total != 6144 {
+		t.Fatalf("nvidia-smi : %q %d %d %v", name, free, total, ok)
 	}
 }

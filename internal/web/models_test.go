@@ -234,6 +234,39 @@ func TestAdminRemotesHotMount(t *testing.T) { // WEB-49, WEB-48, MOD-37
 	}
 }
 
+// MOD-07 : les modèles image et vidéo sont listés supprimables ; seule leur définition part.
+func TestRemovableListsImageAndVideo(t *testing.T) {
+	h, root := adminServer(t, nil, nil)
+	for kind, id := range map[string]string{"image": "sdxl", "video": "wan"} {
+		dir := filepath.Join(root, "models", "local", kind, id)
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "model.toml"), []byte("label = \"L\"\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "workflow.json"), []byte("{}"), 0o644)
+	}
+	if err := h.(*server).reload(); err != nil {
+		t.Fatal(err)
+	}
+	var body struct{ Models []map[string]any }
+	json.Unmarshal(get(h, "/models/removable").Body.Bytes(), &body)
+	got := map[string]map[string]any{}
+	for _, m := range body.Models {
+		got[m["id"].(string)] = m
+	}
+	img, vid := got["sdxl"], got["wan"]
+	if img["kind"] != "image" || img["label"] != "image (ComfyUI), définition seule" || img["busy"] != false {
+		t.Fatalf("image : %v", body.Models)
+	}
+	if vid["kind"] != "video" || vid["label"] != "video (ComfyUI), définition seule" {
+		t.Fatalf("vidéo : %v", body.Models)
+	}
+	if rec := del(h, "/models/installed/sdxl"); rec.Code != 200 {
+		t.Fatalf("suppression : %d %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "local", "image", "sdxl")); err == nil {
+		t.Fatal("définition encore présente")
+	}
+}
+
 func TestAdminLocalSet(t *testing.T) { // WEB-50, MOD-25
 	h, root := adminServer(t, nil, nil)
 	if rec := postJSON(h, "/models/local/set", `{"id": "local", "key": "ubatch", "value": "512"}`); rec.Code != 200 || decodeJSON(t, rec)["applies"] != "model-reload" {

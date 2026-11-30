@@ -44,7 +44,7 @@ func setup(t *testing.T, fake *fakellm.Server, body string) (Config, string) {
 	}
 	r := &delegate.Runner{Models: []delegate.Model{{ID: "m", Name: "m", Client: &llm.Client{BaseURL: fake.URL}, Remote: true}},
 		Session: "m", System: "SOUS-AGENT", MaxTokens: 1000, Context: 32768,
-		Tools: func(_ <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+		Tools: func(_ <-chan struct{}, _ bool, extra ...tools.Spec) *tools.Registry {
 			return tools.NewRegistry(append([]tools.Spec{tools.ListDir(ws)}, extra...)...)
 		}}
 	return Config{Runner: r, Workspace: ws, Remote: true, Workers: 4}, ws

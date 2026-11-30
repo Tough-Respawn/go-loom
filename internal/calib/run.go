@@ -1,9 +1,12 @@
 package calib
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +37,10 @@ type Options struct {
 	TimeBudget time.Duration
 	Say        func(string)
 	Sonde      func(config.Local) Sonde // nil = vrai llama-server
+	// LlamaBench : llama-bench livré à côté du binaire du modèle, installeur seulement
+	// (CAL-32) ; "" = étape sautée (/rebench, ou binaire absent).
+	LlamaBench  string
+	BenchRunner func(bin string, args []string, total int, say func(string)) ([]benchRow, error) // nil = vrai llama-bench
 }
 
 // Change est un réglage que la mesure propose de modifier (CAL-50).
@@ -47,8 +54,10 @@ type Change struct {
 type Outcome struct {
 	Precheck      string // faisable, incertain, impossible
 	Unknowns      []string
+	Bench         *BenchResult // llama-bench (installeur), nil si sauté
 	Isolation     *bool
 	IsolationText string
+	Placement     *PlacementResult
 	Calib         Result
 	Cache         *CacheCheck
 	Changes       []Change
@@ -111,6 +120,18 @@ func weightsPath(dir, name string) string {
 	return filepath.Join(dir, filepath.FromSlash(name))
 }
 
+// weightsMB : poids du modèle, toutes parties comprises, hors projecteur.
+func weightsMB(o Options) int {
+	if o.WeightsMB != 0 {
+		return o.WeightsMB
+	}
+	var files []string
+	for _, p := range hf.Parts(o.Model.Filename) {
+		files = append(files, weightsPath(o.Model.Dir, p))
+	}
+	return fileMB(files...)
+}
+
 // precheck estime si un démarrage tient, avant tout chargement (CAL-31).
 //
 // ponytail: le verdict « hors_budget » (aucun placement au plancher, comptabilité de
@@ -129,14 +150,7 @@ func precheck(o Options) (verdict, why string, unknowns []string) {
 		}
 	}
 	unknowns = Unknowns(model, mmproj)
-	weights := o.WeightsMB
-	if weights == 0 {
-		var files []string
-		for _, p := range hf.Parts(m.Filename) {
-			files = append(files, weightsPath(m.Dir, p))
-		}
-		weights = fileMB(files...)
-	}
+	weights := weightsMB(o)
 	if mmproj != "" {
 		weights += fileMB(mmproj)
 	}
@@ -156,13 +170,11 @@ func (o Options) sonde(m config.Local) Sonde {
 	return &ServerProbe{Model: m, Server: o.Server, HW: o.HW, LoadMode: o.LoadMode, Port: o.Port}
 }
 
-// Run calibre le modèle tel qu'il est configuré : précontrôle, isolation, pente et
-// vitesse, vérification du cache ; archive le compte rendu, réussi ou non. Rien n'est
-// écrit dans la configuration : Apply le fait après confirmation (CAL-50).
-//
-// ponytail: la comparaison des placements, des couples de batchs et des threads
-// (CAL-32, CAL-34 à CAL-37, CAL-41) n'est pas portée : la calibration mesure les
-// flags actuels de l'exécutant, comme le repli de CAL-37.
+// Run calibre le modèle tel qu'il est configuré : précontrôle, llama-bench (installeur),
+// isolation, placement x batchs x threads, pente et vitesse sur le placement élu,
+// réglage final, cache ; archive le compte rendu, réussi ou non. Rien n'est écrit dans
+// la configuration :
+// Apply le fait après confirmation (CAL-50).
 func Run(o Options) Outcome {
 	say := o.Say
 	if say == nil {
@@ -207,8 +219,25 @@ func Run(o Options) Outcome {
 	}
 
 	meta := gguf.Meta{}
-	if f, err := gguf.Open(model); err == nil {
+	f, _ := gguf.Open(model)
+	if f != nil {
 		meta = f.Meta()
+	}
+	if o.LlamaBench != "" {
+		lb := o.llamaBench(m, f, out.Precheck == "incertain", say)
+		out.Bench, payload["llama_bench"] = &lb, lb
+		if lb.Err != "" {
+			say("[attention] llama-bench : " + lb.Err + " ; point de départ de la sonde inchangé")
+		} else {
+			// Point de départ de la sonde, sous un model.toml qui ne fixe rien (CAL-28 :
+			// la sonde lance l'exécutant tel qu'il tournera une fois l'élu appliqué).
+			say(fmt.Sprintf("llama-bench : -t %d -ngl %d, génération %s t/s, prefill %s t/s", lb.Threads, lb.NGL, num(lb.TG), num(lb.PP)))
+			o.Server.OverrideThreads = lb.Threads
+			if lb.Decided {
+				n := lb.NGL
+				o.Server.OverrideNGL = &n
+			}
+		}
 	}
 	say("isolation du cache : sonde A, B, A…")
 	if first, back, err := o.sonde(m).Isolation(); err != nil {
@@ -222,6 +251,19 @@ func Run(o Options) Outcome {
 	}
 	say("isolation : " + out.IsolationText)
 
+	pr, err := comparePlacements(o, m, out.Precheck == "incertain", payload, say)
+	out.Placement = &pr
+	payload["placement"] = pr
+	if err != nil {
+		return finish("placement", err.Error())
+	}
+	if pr.Elected != nil {
+		m = pr.Elected.model(m)
+		say("placement élu : " + pr.Elected.Describe())
+	} else {
+		say("aucun placement validé : repli sur les flags actuels")
+	}
+
 	topo := Topology(meta.ExpertCount, o.HW.GPU, o.HW.TotalMB)
 	budget := Budget(topo, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, o.HW.GPU && !o.HW.Discrete)
 	sonde := o.sonde(m)
@@ -232,6 +274,18 @@ func Run(o Options) Outcome {
 		return finish("calibration", err.Error())
 	}
 	say(fmt.Sprintf("contexte : %d (%s)", res.Context, res.Mechanism))
+	cons := Constraint{o.Server.PrefillNewTokens, o.Server.PrefillMaxS, o.Server.PrefillFloorRatio}
+	sat := prefillSatisfiable(pr.Measures, cons)
+	say(fmt.Sprintf("réglage final : %d mesures au contexte calibré %d…", placementReps, res.Context))
+	fin := validateFinal(sonde.Run, res.Context, cmp.Or(pr.DepthFinal, probeDepth), pr.TG, cons, sat != nil && !*sat)
+	payload["final"] = fin
+	switch {
+	case fin.Err != "":
+		return finish("réglage final", "[échec] réglage final non validé ("+fin.Err+") : réglages NON écrits, configuration actuelle conservée")
+	case fin.Blocking != "":
+		return finish("réglage final", "[échec] "+fin.Text()+" : "+fin.Blocking+" ; réglages NON écrits, configuration actuelle conservée")
+	}
+	say(fin.Text())
 	if c, err := sonde.VerifyCache(res.Context); err == nil {
 		out.Cache = &c
 		payload["cache"] = map[string]any{"first": c.First, "back": c.Back, "annex_slot": c.AnnexSlot, "slots": c.Slots, "reused": c.Reused, "texte": c.Text()}
@@ -253,18 +307,57 @@ func Run(o Options) Outcome {
 	if out.Isolation != nil && *out.Isolation != o.Model.CacheIsolation {
 		out.Changes = append(out.Changes, Change{"cache_isolation", o.Model.CacheIsolation, *out.Isolation, fmt.Sprintf("cache_isolation %v → %v (%s)", o.Model.CacheIsolation, *out.Isolation, out.IsolationText)})
 	}
+	out.Changes = append(out.Changes, placementChanges(o.Model, pr)...)
+	// Repli sous le -ngl de llama-bench (le model.toml ne pose aucun placement) : contexte
+	// et réglage final ont été mesurés sous ce -ngl, il est écrit avec eux (CAL-37, CAL-41).
+	if lb := out.Bench; pr.Elected == nil && lb != nil && lb.Err == "" && lb.Decided &&
+		o.Model.NGPULayers == nil && !o.Model.CPUMoE && o.Model.NCPUMoE == nil {
+		pl := fromFlags(lb.NGL, false, -1, cmp.Or(meta.Layers, o.Model.NLayers))
+		out.Changes = append(out.Changes, Change{"placement", pr.Before, pl,
+			fmt.Sprintf("placement %s écrit dans model.toml (-ngl %d de llama-bench, sous lequel contexte et réglage final ont été mesurés)", pl.place(), lb.NGL)})
+	}
+	// Threads de llama-bench : la sonde a tourné avec eux ; écrits si le placement ne les a
+	// pas comparés et que le model.toml n'en fixe pas (CAL-32, CAL-44).
+	if lb := out.Bench; lb != nil && lb.Err == "" && len(lb.ThreadsTried) > 1 && o.Model.Threads == 0 &&
+		!slices.ContainsFunc(out.Changes, func(c Change) bool { return c.Key == "threads" }) {
+		out.Changes = append(out.Changes, Change{"threads", 0, lb.Threads,
+			fmt.Sprintf("threads machine → %d (llama-bench : meilleure génération parmi -t %s)", lb.Threads, joinInts(lb.ThreadsTried))})
+	}
 	for _, c := range out.Changes {
 		out.Verdict = append(out.Verdict, c.Text)
 	}
+	if pr.Elected != nil {
+		out.Verdict = append(out.Verdict, "sonde de placement : "+pr.Mechanism+".")
+	} else {
+		out.Verdict = append(out.Verdict, "sonde de placement : aucun placement validé ("+pr.Mechanism+") : flags actuels conservés.")
+	}
+	out.Verdict = append(out.Verdict, fin.Text()+".")
 	if len(out.Changes) == 0 {
-		missing := []string{"placement non comparé (sonde de placement non portée)"}
+		// « Déjà au top » exige des preuves complètes ; sinon le verdict dit ce qui manque.
+		var missing []string
 		if !res.Valid {
 			missing = append(missing, "contexte non validé en vitesse")
 		}
-		if out.Cache == nil || out.Cache.Reused == nil || !*out.Cache.Reused {
-			missing = append(missing, "cache non réutilisé ou illisible")
+		if !pr.Compared {
+			missing = append(missing, "placement non comparé")
 		}
-		out.Verdict = append(out.Verdict, "rien à changer d'après les mesures disponibles (manque : "+strings.Join(missing, ", ")+").")
+		switch {
+		case out.Cache == nil || out.Cache.Reused == nil:
+			missing = append(missing, "cache non vérifié")
+		case !*out.Cache.Reused:
+			missing = append(missing, "cache NON réutilisé")
+		}
+		if fin.Coherent != nil && !*fin.Coherent {
+			missing = append(missing, "génération du réglage final incohérente avec la mesure de placement")
+		}
+		if fin.Prefill != nil && !fin.Prefill.Respected {
+			missing = append(missing, "contrainte prefill non respectée par le réglage final")
+		}
+		if len(missing) == 0 {
+			out.Verdict = append(out.Verdict, fmt.Sprintf("déjà au top : contexte actuel %d = mesuré %d (%s). Rien à changer.", old, res.Context, res.Mechanism))
+		} else {
+			out.Verdict = append(out.Verdict, "rien à changer d'après les mesures disponibles (manque : "+strings.Join(missing, ", ")+").")
+		}
 	}
 	if n := len(res.Speeds); n > 0 {
 		out.Verdict = append(out.Verdict, UsageVerdict(res.Speeds[0].TG, res.Speeds[0].PP)...)
@@ -273,9 +366,165 @@ func Run(o Options) Outcome {
 	return finish("calibration", "")
 }
 
-// Apply écrit dans le model.toml le contexte calibré (toujours) et l'isolation si elle
-// change, chaque groupe sous un seul commentaire, puis note l'application dans
-// l'archive ; effet au prochain chargement du modèle (CAL-44, CAL-50).
+// PrefillCheck : la contrainte explicite de prefill vérifiée sur le réglage final.
+type PrefillCheck struct {
+	NewTokens     int      `json:"new_tokens"`
+	MaxS          float64  `json:"max_seconds"`
+	Seconds       *float64 `json:"secondes"` // nil : prefill illisible
+	Respected     bool     `json:"respectee"`
+	Insatisfiable bool     `json:"insatisfiable,omitempty"` // aucun candidat ne la tenait
+}
+
+func (p PrefillCheck) text() string {
+	if p.Seconds == nil {
+		return fmt.Sprintf("%d tokens, prefill illisible (limite %g s)", p.NewTokens, p.MaxS)
+	}
+	sign := ">"
+	if p.Respected {
+		sign = "<="
+	}
+	return fmt.Sprintf("%d tokens en %.1f s %s %g s", p.NewTokens, *p.Seconds, sign, p.MaxS)
+}
+
+// Final : le réglage complet validé au contexte calibré (CAL-41).
+type Final struct {
+	Ctx   int `json:"ctx"`
+	Depth int `json:"depth"`
+	Agg
+	RefTG    float64       `json:"reference_tg,omitempty"`
+	GapPct   *float64      `json:"ecart_pct,omitempty"`
+	Coherent *bool         `json:"coherent"` // nil : pas de référence
+	Prefill  *PrefillCheck `json:"prefill_contrainte,omitempty"`
+	Blocking string        `json:"bloquant,omitempty"`
+}
+
+// validateFinal : 2 mesures au contexte calibré, à la profondeur de la finale. Cohérent si
+// l'écart à la génération qui a fait élire le placement est >= -max(5 %, dispersion) ;
+// contrainte de prefill violée alors qu'un candidat la tenait : bloquant ; échec d'une
+// mesure : Err, rien ne doit être écrit.
+func validateFinal(measure func(ctx, depth int) (Point, error), ctx, depth int, refTG float64, c Constraint, insatisfiable bool) Final {
+	f := Final{Ctx: ctx, Depth: depth}
+	var samples []Point
+	for range placementReps {
+		pt, err := measure(ctx, depth)
+		if err != nil {
+			f.Err = err.Error()
+			return f
+		}
+		samples = append(samples, pt)
+	}
+	f.Agg = aggregate(samples)
+	if f.Err != "" {
+		return f
+	}
+	if refTG > 0 {
+		gap := math.Round((f.TG/refTG-1)*1000) / 10
+		ok := gap >= -max(marginPct, f.DispPct)
+		f.RefTG, f.GapPct, f.Coherent = refTG, &gap, &ok
+	}
+	if c.NewTokens > 0 && c.MaxS > 0 {
+		p := &PrefillCheck{NewTokens: c.NewTokens, MaxS: c.MaxS}
+		if f.PP > 0 {
+			s := float64(c.NewTokens) / f.PP
+			p.Seconds, p.Respected = &s, s <= c.MaxS
+		}
+		p.Insatisfiable = !p.Respected && insatisfiable
+		f.Prefill = p
+		if !p.Respected && !insatisfiable {
+			f.Blocking = "contrainte prefill non respectée : " + p.text()
+		}
+	}
+	return f
+}
+
+// Text : la mesure du réglage final et ses contrôles, chacun pour ce qu'il est.
+func (f Final) Text() string {
+	s := fmt.Sprintf("réglage final (ctx %d, profondeur %d) : génération %s t/s, prefill %s t/s", f.Ctx, f.Depth, num(f.TG), num(f.PP))
+	switch {
+	case f.Coherent != nil && *f.Coherent:
+		s += fmt.Sprintf(" ; cohérent avec la mesure de placement (%+.1f %%)", *f.GapPct)
+	case f.Coherent != nil:
+		s += fmt.Sprintf(" ; ne reproduit pas la mesure de placement (%+.1f %% contre %s t/s) : à appliquer avec prudence", *f.GapPct, num(f.RefTG))
+	}
+	if p := f.Prefill; p != nil {
+		switch {
+		case p.Respected:
+			s += " ; contrainte prefill respectée (" + p.text() + ")"
+		case p.Insatisfiable:
+			s += " ; contrainte prefill NON respectée (" + p.text() + "), insatisfiable sur cette machine : aucun candidat ne la tenait"
+		default:
+			s += " ; contrainte prefill NON respectée (" + p.text() + ")"
+		}
+	}
+	return s
+}
+
+// prefillSatisfiable : un candidat mesuré tenait-il la contrainte ? nil sans contrainte
+// ou sans prefill mesuré.
+func prefillSatisfiable(mes map[string]Agg, c Constraint) *bool {
+	if c.NewTokens <= 0 || c.MaxS <= 0 {
+		return nil
+	}
+	var out *bool
+	for _, a := range mes {
+		if a.PP > 0 {
+			ok := float64(c.NewTokens)/a.PP <= c.MaxS
+			if out == nil || ok {
+				out = &ok
+			}
+		}
+	}
+	return out
+}
+
+// placementChanges : placement, batchs et threads élus qui diffèrent du model.toml
+// (CAL-50) ; rien si aucun placement n'a été validé.
+func placementChanges(m config.Local, pr PlacementResult) []Change {
+	e := pr.Elected
+	if e == nil {
+		return nil
+	}
+	var out []Change
+	if pl := (Placement{Label: e.Label, NGL: e.NGL, NCPUMoE: e.NCPUMoE}); !pl.pinned(m) {
+		text := fmt.Sprintf("placement %s → %s", pr.Before, pl.place())
+		if pr.Before == pl.place() {
+			text = fmt.Sprintf("placement %s écrit dans model.toml (jusqu'ici résolu par l'exécutant)", pl.place())
+		}
+		if pr.GainPct != nil {
+			text += fmt.Sprintf(" (%+.0f %% de génération)", *pr.GainPct)
+		}
+		out = append(out, Change{"placement", pr.Before, pl, text})
+	}
+	if e.UBatch != m.UBatch || e.Batch != m.Batch {
+		old := "défaut"
+		if m.UBatch != 0 || m.Batch != 0 {
+			old = fmt.Sprintf("%d/%d", m.UBatch, m.Batch)
+		}
+		out = append(out, Change{"batchs", [2]int{m.UBatch, m.Batch}, [2]int{e.UBatch, e.Batch}, fmt.Sprintf("ubatch/batch %s → %d/%d", old, e.UBatch, e.Batch)})
+	}
+	if th := pr.Threads[e.place()]; e.Threads != 0 && th.Compared && e.Threads != m.Threads {
+		old := "machine"
+		if m.Threads != 0 {
+			old = fmt.Sprint(m.Threads)
+		}
+		out = append(out, Change{"threads", m.Threads, e.Threads, fmt.Sprintf("threads %s → %d (%s)", old, e.Threads, th.Mechanism)})
+	}
+	return out
+}
+
+// stampMarkers : débuts exacts des commentaires de groupe écrits par go-loom, par Loom
+// et par l'installation ; seuls ceux-là sont remplacés, jamais un commentaire humain.
+var stampMarkers = map[string][]string{
+	"context":         {"context calibré par go-loom (pente mesurée)", "context calibré par loom-setup (pente mesurée)"},
+	"cache_isolation": {"cache_isolation sondé par le bench (A -> pollution -> A)", "Mémoire récurrente (en-tête GGUF) : appels annexes", "sur le slot 1, la conversation garde le slot 0."},
+	"placement":       {"placement élu par la sonde", "placement NON mesuré : experts en RAM par défaut (sûr)", "— /rebench compare avec tout-GPU et écrit l'élu."},
+	"batchs":          {"ubatch/batch élus par la sonde"},
+	"threads":         {"threads élus par la sonde"},
+}
+
+// Apply écrit dans le model.toml le contexte calibré (toujours), puis isolation,
+// placement, batchs et threads s'ils changent, chaque groupe sous un seul commentaire,
+// et note l'application dans l'archive ; effet au prochain chargement (CAL-44, CAL-50).
 func Apply(o Options, out Outcome) error {
 	if out.Err != "" {
 		return fmt.Errorf("calibration en échec : rien à appliquer")
@@ -286,11 +535,24 @@ func Apply(o Options, out Outcome) error {
 		return err
 	}
 	applied := map[string]any{"context": out.Calib.Context}
-	d.SetGroup("context calibré par go-loom (pente mesurée) — "+out.Calib.Mechanism, "context calibré", config.Field{Key: "context", Value: out.Calib.Context})
+	d.SetGroup("context calibré par go-loom (pente mesurée) — "+out.Calib.Mechanism, stampMarkers["context"], config.Field{Key: "context", Value: out.Calib.Context})
 	for _, c := range out.Changes {
-		if c.Key == "cache_isolation" {
-			d.SetGroup("cache_isolation sondé par le bench (A -> pollution -> A) — "+out.IsolationText, "cache_isolation sondé", config.Field{Key: "cache_isolation", Value: c.New})
+		switch c.Key {
+		case "cache_isolation":
+			d.SetGroup("cache_isolation sondé par le bench (A -> pollution -> A) — "+out.IsolationText, stampMarkers["cache_isolation"], config.Field{Key: "cache_isolation", Value: c.New})
 			applied["cache_isolation"] = c.New
+		case "placement":
+			p := c.New.(Placement)
+			d.SetGroup("placement élu par la sonde (go-loom) : "+p.Describe(), stampMarkers["placement"], p.fields()...)
+			applied["placement"] = p.place()
+		case "batchs":
+			v := c.New.([2]int)
+			d.SetGroup(fmt.Sprintf("ubatch/batch élus par la sonde (go-loom) : %d/%d", v[0], v[1]), stampMarkers["batchs"],
+				config.Field{Key: "ubatch", Value: v[0]}, config.Field{Key: "batch", Value: v[1]})
+			applied["ubatch"], applied["batch"] = v[0], v[1]
+		case "threads":
+			d.SetGroup(fmt.Sprintf("threads élus par la sonde (go-loom) : %d", c.New), stampMarkers["threads"], config.Field{Key: "threads", Value: c.New})
+			applied["threads"] = c.New
 		}
 	}
 	if err := d.WriteFile(path); err != nil {

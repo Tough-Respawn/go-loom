@@ -3,10 +3,13 @@ package llm
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/calltrace"
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 )
 
@@ -213,6 +216,60 @@ func TestMessageCharsCountsToolNamesAndArguments(t *testing.T) {
 	parts := map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "abc"}, map[string]any{"type": "image_url"}}}
 	if n := MessageChars(parts); n != 3 {
 		t.Fatalf("multimodal : %d", n)
+	}
+}
+
+// CTX-30 : chaque appel, streamé ou non, laisse call.request et call.end dans le journal
+// du contexte ; les timings llama-server du fragment final alimentent call.end.
+func TestCallTrace(t *testing.T) {
+	timings := map[string]any{"cache_n": 12.0, "prompt_n": 40.0, "prompt_ms": 80.0, "predicted_n": 2.0, "predicted_ms": 10.0}
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"ok"}, Timings: timings}, fakellm.Reply{Text: []string{"R"}, Timings: timings},
+		fakellm.Reply{Status: 400, Body: "refus"})
+	defer fake.Close()
+	var lines []string
+	ctx := calltrace.WithLog(context.Background(), func(level, event string, kv ...any) {
+		parts := []string{level, event}
+		for _, v := range kv {
+			parts = append(parts, fmt.Sprint(v))
+		}
+		lines = append(lines, strings.Join(parts, " "))
+	})
+	c := &Client{BaseURL: fake.URL}
+	if _, err := c.Stream(ctx, Request{Model: "m", Messages: sys("S"), Extra: map[string]any{"id_slot": 0}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Complete(calltrace.WithPurpose(ctx, "summary"), Request{Model: "m", Messages: sys("S")}, 0.2); err != nil {
+		t.Fatal(err)
+	}
+	c.Stream(ctx, Request{Model: "m", Messages: sys("S")}, nil)
+	got := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"DEBUG call.request purpose turn model m slot 0 msgs 2 prefixe premier",
+		"DEBUG call.end purpose turn model m slot 0 issue ok", "cache_tok 12 prefill_s 0.1 prefill_tok 40",
+		"DEBUG call.request purpose summary model m slot auto msgs 2 prefixe premier",
+		"DEBUG call.end purpose summary model m slot auto issue ok",
+		"WARN call.end purpose turn model m slot auto issue erreur", "erreur HTTP 400",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%q absent de :\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "prefill_tok 40") != 2 {
+		t.Fatalf("timings de la réponse non streamée absents :\n%s", got)
+	}
+}
+
+// CTX-31 : la copie des requêtes est branchée sur le client.
+func TestDumpRequestsWired(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer fake.Close()
+	dir := t.TempDir()
+	t.Setenv("LOOM_DUMP_REQUESTS", dir)
+	if _, err := (&Client{BaseURL: fake.URL}).Stream(context.Background(), Request{Model: "m", Messages: sys("S")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := filepath.Glob(filepath.Join(dir, "*_turn.json")); len(files) != 1 {
+		t.Fatalf("copies : %v", files)
 	}
 }
 

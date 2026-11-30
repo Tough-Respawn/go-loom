@@ -62,7 +62,7 @@ func needBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("navigateur : lent")
 	}
-	if findBrowser() == "" {
+	if FindBrowser() == "" {
 		t.Skip("ni Chrome ni Edge sur la machine")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -56,6 +57,10 @@ type Server struct {
 	UpdateCheck              bool   // veille llama.cpp (MOD-28)
 	TrackPRs                 []int  // PR ggml-org/llama.cpp suivies
 	RebuildHint              string // commande de recompilation affichée
+	// [placement] (CAL-36) : « prefill_new_tokens en moins de prefill_max_s » et
+	// plancher de confort relatif au meilleur prefill ; 0 = aucune contrainte.
+	PrefillNewTokens               int
+	PrefillMaxS, PrefillFloorRatio float64
 }
 
 // Config est la configuration effective.
@@ -79,6 +84,10 @@ type Config struct {
 	Remotes             []Remote // triés par id
 	Media               []Media  // modèles image et vidéo, triés par id (MOD-39)
 	Transcription       Transcription
+
+	// Fenêtre d'application liée (WEB-02) ; Browser brut, variables non développées.
+	AppWindow bool
+	Browser   string
 
 	contextInLocal bool // [server] context posé dans local.toml (CFG-06)
 	WebSearch      WebSearch
@@ -190,6 +199,8 @@ func Load(root string) (*Config, error) {
 	}
 	c.KeepRecentMessages = integer(chat["keep_recent_messages"])
 	c.DeferredTools, _ = chat["deferred_tools"].(bool)
+	c.AppWindow, _ = chat["app_window"].(bool)
+	c.Browser = text(chat["browser"])
 	if c.MCPServers, err = parseMCP(merged["mcp_servers"]); err != nil {
 		return nil, err
 	}
@@ -203,6 +214,8 @@ func Load(root string) (*Config, error) {
 		Mode: text(perm["mode"]), AllowCommands: strs(perm["allow_commands"]), AllowPaths: strs(perm["allow_paths"]),
 		DenyCommands: strs(perm["deny_commands"]), DenyPaths: strs(perm["deny_paths"]),
 	}
+	pl := table(merged, "placement")
+	c.Server.PrefillNewTokens, c.Server.PrefillMaxS, c.Server.PrefillFloorRatio = integer(pl["prefill_new_tokens"]), number(pl["prefill_max_s"]), number(pl["prefill_floor_ratio"])
 	if v, ok := over["n_gpu_layers"]; ok {
 		n := integer(v)
 		c.Server.OverrideNGL = &n
@@ -214,7 +227,20 @@ func Load(root string) (*Config, error) {
 		c.ModelsRoots = append(c.ModelsRoots, filepath.Clean(r))
 	}
 	c.Locals, c.Ignored = discoverLocals(c.ModelsRoots)
-	c.Remotes = discoverRemotes(c.ModelsRoots, table(merged, "remote"))
+	base := remoteBase(table(merged, "remote"))
+	c.Remotes = discoverRemotes(c.ModelsRoots, base)
+	// Entrées héritées encore dans leur source (non migrées) : montées en mémoire pour ce
+	// démarrage, sans écraser un dossier (MOD-31).
+	for _, e := range legacyEntries(root, merged, c.HistoryPath) {
+		id := text(e["id"])
+		if id == "" || slices.ContainsFunc(c.Remotes, func(r Remote) bool { return r.ID == id }) {
+			continue
+		}
+		if rm, ok := parseRemote(id, base, e); ok {
+			c.Remotes = append(c.Remotes, rm)
+		}
+	}
+	sort.Slice(c.Remotes, func(i, j int) bool { return c.Remotes[i].ID < c.Remotes[j].ID })
 	var mediaIgnored []string
 	c.Media, mediaIgnored = DiscoverMedia(c.ModelsRoots)
 	c.Ignored = append(c.Ignored, mediaIgnored...)
@@ -293,6 +319,53 @@ func merge(base, over map[string]any) {
 	}
 }
 
+// remoteBaseKeys : clés de [remote] retenues comme base commune ; toute autre est
+// ignorée, api_key_env compris (CFG-04).
+var remoteBaseKeys = []string{"base_url", "model", "api_key", "context", "max_tokens", "vision", "strong",
+	"enable_thinking_param", "price_in", "price_out", "price_cached", "description"}
+
+// remoteBase garde de [remote] les clés retenues (CFG-04).
+func remoteBase(remote map[string]any) map[string]any {
+	base := map[string]any{}
+	for _, k := range remoteBaseKeys {
+		if v, ok := remote[k]; ok {
+			base[k] = v
+		}
+	}
+	return base
+}
+
+// parseRemote applique m sur la base commune ; faux sans base_url ou model (MOD-30).
+func parseRemote(id string, base, m map[string]any) (Remote, bool) {
+	fields := map[string]any{}
+	merge(fields, base)
+	merge(fields, m)
+	rm := Remote{
+		ID:        id,
+		BaseURL:   strings.TrimRight(text(fields["base_url"]), "/"),
+		Model:     text(fields["model"]),
+		APIKey:    text(fields["api_key"]),
+		MaxTokens: integer(fields["max_tokens"]),
+		Strong:    true,
+		Context:   integer(fields["context"]),
+		Vision:    fields["vision"] == true,
+		// Extensions natives acceptées par l'endpoint (MOD-33).
+		ThinkingParam: fields["enable_thinking_param"] == true,
+		PriceIn:       number(fields["price_in"]),
+		PriceOut:      number(fields["price_out"]),
+		PriceCached:   number(fields["price_cached"]),
+	}
+	if s, ok := fields["strong"].(bool); ok {
+		rm.Strong = s
+	}
+	if rm.APIKey == "" {
+		if env := text(fields["api_key_env"]); env != "" {
+			rm.APIKey = os.Getenv(env)
+		}
+	}
+	return rm, rm.BaseURL != "" && rm.Model != ""
+}
+
 // discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en
 // cas d'id en double (MOD-01, MOD-30).
 func discoverRemotes(roots []string, base map[string]any) []Remote {
@@ -309,40 +382,12 @@ func discoverRemotes(roots []string, base map[string]any) []Remote {
 			if _, err := toml.DecodeFile(filepath.Join(r, "remote", id, "model.toml"), &m); err != nil {
 				continue
 			}
-			fields := map[string]any{}
-			merge(fields, base)
-			merge(fields, m)
-			rm := Remote{
-				ID:        id,
-				BaseURL:   strings.TrimRight(text(fields["base_url"]), "/"),
-				Model:     text(fields["model"]),
-				APIKey:    text(fields["api_key"]),
-				MaxTokens: integer(fields["max_tokens"]),
-				Strong:    true,
-				Context:   integer(fields["context"]),
-				Vision:    fields["vision"] == true,
-				// Extensions natives acceptées par l'endpoint (MOD-33).
-				ThinkingParam: fields["enable_thinking_param"] == true,
-				PriceIn:       number(fields["price_in"]),
-				PriceOut:      number(fields["price_out"]),
-				PriceCached:   number(fields["price_cached"]),
+			if rm, ok := parseRemote(id, base, m); ok {
+				seen[id] = true
+				out = append(out, rm)
 			}
-			if s, ok := fields["strong"].(bool); ok {
-				rm.Strong = s
-			}
-			if rm.APIKey == "" {
-				if env := text(fields["api_key_env"]); env != "" {
-					rm.APIKey = os.Getenv(env)
-				}
-			}
-			if rm.BaseURL == "" || rm.Model == "" {
-				continue
-			}
-			seen[id] = true
-			out = append(out, rm)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 

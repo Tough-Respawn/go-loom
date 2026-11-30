@@ -39,7 +39,7 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 			if bin == "" {
 				bin = c.Server.Bin
 			}
-			o := calib.Options{Root: root, Model: m, Server: c.Server, HW: runtime.Detect(bin), LoadMode: runtime.LoadMode(bin),
+			o := calib.Options{Root: root, Model: m, Server: c.Server, HW: runtime.ForCalibration(runtime.Detect(bin), bin), LoadMode: runtime.LoadMode(bin),
 				RAMTotalMB: runtime.RAMTotalMB(), Source: "/rebench", Say: say}
 			out := calib.Run(o)
 			if out.Err != "" {
@@ -60,7 +60,8 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 					if hw.Discrete {
 						vram = hw.TotalMB
 					}
-					return install.Machine{VRAMMB: vram, RAMMB: runtime.RAMTotalMB(), Margin: 6144, Context: max(16384, c.Server.Context), Slots: c.Server.NParallel, GPU: hw.GPU}
+					return install.Machine{VRAMMB: vram, RAMMB: runtime.RAMTotalMB(), Margin: 6144, Context: max(16384, c.Server.Context), Slots: c.Server.NParallel, GPU: hw.GPU,
+						Evaluations: filepath.Join(root, "var", "model-evaluations"), Env: install.EnvironmentKey(c.Server.Bin), MaxTokens: c.MaxTokens}
 				}})
 		},
 	}

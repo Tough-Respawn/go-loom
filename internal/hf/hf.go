@@ -5,8 +5,10 @@ package hf
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +127,70 @@ func (c *Client) Search(ctx context.Context, query string) ([]Repo, error) {
 	return hits, nil
 }
 
+// FamilyHit est un résultat de SearchFamily : paramètres et architecture lus par Hugging
+// Face dans un GGUF du dépôt (parfois un auxiliaire : clip, dflash), modèle de base.
+type FamilyHit struct {
+	ID        string
+	Downloads int
+	Params    int64
+	Arch      string
+	Base      string
+}
+
+// SearchFamily rend les 40 dépôts GGUF les plus téléchargés pour query, en un seul
+// appel, pour proposer des alternatives (CAL-21).
+func (c *Client) SearchFamily(ctx context.Context, query string) ([]FamilyHit, error) {
+	q := url.Values{"search": {query}, "filter": {"gguf"}, "sort": {"downloads"}, "limit": {"40"}, "expand": {"gguf", "downloads", "tags"}}
+	var raw []struct {
+		ID        string `json:"id"`
+		Downloads int    `json:"downloads"`
+		GGUF      struct {
+			Total int64  `json:"total"`
+			Arch  string `json:"architecture"`
+		} `json:"gguf"`
+		Tags []string `json:"tags"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models?"+q.Encode(), &raw); err != nil {
+		return nil, showable("recherche Hugging Face", err)
+	}
+	out := make([]FamilyHit, len(raw))
+	for i, m := range raw {
+		out[i] = FamilyHit{ID: m.ID, Downloads: m.Downloads, Params: m.GGUF.Total, Arch: m.GGUF.Arch}
+		for _, t := range m.Tags {
+			if strings.HasPrefix(t, "base_model:") {
+				out[i].Base = t[strings.LastIndexByte(t, ':')+1:]
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// BaseModel rend le parent déclaré par les balises `base_model` d'un dépôt et sa
+// relation (quantized, finetune, merge, adapter, "" sans relation), une relation
+// explicite d'abord ; ok faux si aucun parent n'est déclaré.
+func (c *Client) BaseModel(ctx context.Context, repo string) (relation, parent string, ok bool, err error) {
+	var info struct {
+		Tags []string `json:"tags"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models/"+path(repo)+"?expand=tags", &info); err != nil {
+		return "", "", false, showable(fmt.Sprintf("filiation de « %s »", repo), err)
+	}
+	for _, t := range info.Tags {
+		p := strings.Split(t, ":")
+		if p[0] != "base_model" || (len(p) != 2 && len(p) != 3) {
+			continue
+		}
+		if !ok || (relation == "" && len(p) == 3) {
+			parent, relation, ok = p[len(p)-1], "", true
+			if len(p) == 3 {
+				relation = p[1]
+			}
+		}
+	}
+	return relation, parent, ok, nil
+}
+
 var paramsRe = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*[bB]\b`)
 
 // EstimateMinMB : plus grand nombre suivi de `B` dans le nom x 450 Mo (sur un MoE
@@ -228,6 +294,25 @@ func (c *Client) Files(ctx context.Context, repo string) ([]File, error) {
 	return out, nil
 }
 
+// FileMB rend la taille d'un fichier du dépôt en Mo (minimum 1), sans le télécharger.
+func (c *Client) FileMB(ctx context.Context, repo, name string) (int, error) {
+	var info struct {
+		Siblings []struct {
+			RFilename string `json:"rfilename"`
+			Size      int64  `json:"size"`
+		} `json:"siblings"`
+	}
+	if err := c.getJSON(ctx, c.base()+"/api/models/"+path(repo)+"?blobs=true", &info); err != nil {
+		return 0, showable(fmt.Sprintf("inventaire du repo « %s »", repo), err)
+	}
+	for _, s := range info.Siblings {
+		if s.RFilename == name {
+			return max(1, int(s.Size>>20)), nil
+		}
+	}
+	return 0, fmt.Errorf("« %s » absent du repo Hugging Face %s", name, repo)
+}
+
 // Parts rend toutes les parties d'un GGUF découpé d'après le nom de sa première
 // (`-00001-of-0000N.gguf`) ; un fichier en une partie se rend seul. Le model.toml ne
 // mémorise que la première : une coupure après elle reste ainsi détectable.
@@ -249,24 +334,49 @@ func partial(dir, name string) string {
 	return filepath.Join(dir, ".cache", "huggingface", "download", filepath.FromSlash(name)+".incomplete")
 }
 
+// lfsSHA256 : empreinte LFS annoncée par Hugging Face (`X-Linked-Etag` de la réponse ou
+// de la redirection vers le CDN) ; "" hors LFS.
+func lfsSHA256(resp *http.Response) string {
+	for r := resp; r != nil; {
+		if v := strings.ToLower(strings.Trim(r.Header.Get("X-Linked-Etag"), `"`)); len(v) == 64 {
+			if _, err := hex.DecodeString(v); err == nil {
+				return v
+			}
+		}
+		if r.Request == nil {
+			break
+		}
+		r = r.Request.Response
+	}
+	return ""
+}
+
 // Fetch télécharge <dossier>/<name> s'il manque, en reprenant un fichier partiel par
-// une requête `Range`. Fichier présent : aucun accès réseau.
-//
-// ponytail: pas de contrôle sha256 après téléchargement (« À trancher » de 04).
+// une requête `Range` gardée par `If-Range` (validateur de la version commencée, à côté
+// du partiel) ; haché au fil de l'eau et comparé au SHA-256 LFS, écart : partiel
+// supprimé, erreur. Partiel déjà complet (416) : vérifié puis renommé. Fichier présent :
+// aucun accès réseau.
 func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 	target := filepath.Join(dir, filepath.FromSlash(name))
 	if _, err := os.Stat(target); err == nil {
 		return nil
 	}
 	part := partial(dir, name)
+	tag := part + ".etag"
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		return err
 	}
-	fh, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o644)
+	fh, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer fh.Close()
+	discard := func(why string) error {
+		fh.Close()
+		os.Remove(part)
+		os.Remove(tag)
+		return fmt.Errorf("%s : fichier partiel supprimé, relance le téléchargement", why)
+	}
 	have, err := fh.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -278,34 +388,58 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 	req.Header.Set("User-Agent", "loom")
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+		if v, err := os.ReadFile(tag); err == nil && len(v) > 0 {
+			req.Header.Set("If-Range", string(v))
+		}
 	}
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	want, sum := lfsSHA256(resp), sha256.New()
 	switch resp.StatusCode {
-	case http.StatusPartialContent:
-	case http.StatusOK: // reprise refusée : on repart de zéro
+	case http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && want == "" && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", have) {
+			return discard(fmt.Sprintf("fichier partiel de %s incohérent avec le serveur (HTTP 416)", name))
+		}
+		if _, err := io.Copy(sum, io.NewSectionReader(fh, 0, have)); err != nil {
+			return err
+		}
+	case http.StatusOK: // reprise refusée ou version changée (If-Range) : on repart de zéro
 		if err := fh.Truncate(0); err != nil {
 			return err
 		}
-		if have, err = fh.Seek(0, io.SeekStart); err != nil {
+		if _, err := fh.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("HTTP %d sur %s", resp.StatusCode, req.URL)
 	}
-	n, err := io.CopyBuffer(fh, resp.Body, make([]byte, 1<<20))
-	if err != nil {
-		return err
+	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		// Validateur fort de la version servie : ETag, sinon Last-Modified.
+		v := resp.Header.Get("ETag")
+		if v == "" || strings.HasPrefix(v, "W/") {
+			v = resp.Header.Get("Last-Modified")
+		}
+		if v != "" {
+			os.WriteFile(tag, []byte(v), 0o644)
+		}
+		n, err := io.CopyBuffer(io.MultiWriter(fh, sum), resp.Body, make([]byte, 1<<20))
+		if err != nil {
+			return err
+		}
+		if resp.ContentLength >= 0 && n != resp.ContentLength {
+			return io.ErrUnexpectedEOF
+		}
 	}
-	if resp.ContentLength >= 0 && n != resp.ContentLength {
-		return io.ErrUnexpectedEOF
+	if got := hex.EncodeToString(sum.Sum(nil)); want != "" && got != want {
+		return discard(fmt.Sprintf("empreinte SHA-256 de %s incorrecte (attendue %s, obtenue %s)", name, want, got))
 	}
 	if err := fh.Close(); err != nil {
 		return err
 	}
+	os.Remove(tag)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}

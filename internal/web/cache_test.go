@@ -165,6 +165,7 @@ func TestMaintenanceReprimes(t *testing.T) {
 	order(t, log, "maint.start", "maint.step etape=verrou", "resultat=obtenu", "slot.action action=save", "resultat=refuse_desactive",
 		"maint.step etape=sauvegarde", "maint.step etape=reflect", "maint.step etape=restauration", "resultat=pas_de_sauvegarde",
 		"maint.step etape=reamorcage", "maint.end")
+	order(t, log, "call.request purpose=turn", "call.request purpose=reflect", "call.request purpose=prime model=fake-local slot=0") // CTX-30
 	if !regexpLine.MatchString(log) {
 		t.Fatalf("format des lignes : %q", log)
 	}
@@ -522,4 +523,24 @@ func TestProviderWindow(t *testing.T) {
 	if hits != 1 || auth != "Bearer cle" {
 		t.Fatalf("/models : %d requêtes, %q", hits, auth)
 	}
+}
+
+// CTX-30 : deux tours sans outil sur une session locale ; la call.request du 2e tour
+// porte prefixe=ajout, et call.end reprend les timings llama-server.
+func TestCallTracePrefix(t *testing.T) {
+	timings := map[string]any{"cache_n": 0.0, "prompt_n": 40.0, "prompt_ms": 80.0, "predicted_n": 2.0, "predicted_ms": 10.0}
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"un"}, Timings: timings})
+	defer fake.Close()
+	o := testOptions(t, fake)
+	h := New(o)
+	t.Cleanup(func() { waitBackground(h) })
+	id := newSession(t, h, url.Values{"title": {"t"}})["id"].(string)
+	for _, m := range []string{"a", "b"} {
+		events(t, serve(h, chatReq(url.Values{"message": {m}, "session_id": {id}})))
+	}
+	waitBackground(h)
+	log := debugLog(t, o, id)
+	order(t, log, "[DEBUG] call.request purpose=turn model=fake-local slot=0 msgs=2 prefixe=premier",
+		"[DEBUG] call.end purpose=turn model=fake-local slot=0 issue=ok", "prefill_tok=40 prefill_tps=500.0",
+		"[DEBUG] call.request purpose=turn model=fake-local slot=0 msgs=4 prefixe=ajout")
 }

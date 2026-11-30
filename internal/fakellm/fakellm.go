@@ -33,9 +33,10 @@ type Reply struct {
 	NoUsage   bool   // flux sans usage
 	Status    int    // statut HTTP d'erreur (corps = Body), 0 = flux normal
 	Body      string
-	CutAfter  int           // coupe la connexion après ce nombre de fragments (0 = jamais)
-	ErrorMsg  string        // émet un fragment {"error":{"message":...}} puis termine
-	Delay     time.Duration // attente avant d'envoyer les en-têtes
+	CutAfter  int            // coupe la connexion après ce nombre de fragments (0 = jamais)
+	ErrorMsg  string         // émet un fragment {"error":{"message":...}} puis termine
+	Delay     time.Duration  // attente avant d'envoyer les en-têtes
+	Timings   map[string]any // extension `timings` de llama-server, sur le fragment final
 }
 
 // Request est une requête reçue.
@@ -125,10 +126,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if body["stream"] != true { // requête non streamée (résumé) : texte en un bloc
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"object": "chat.completion", "choices": []any{map[string]any{
+		out := map[string]any{"object": "chat.completion", "choices": []any{map[string]any{
 			"index": 0, "finish_reason": "stop",
 			"message": map[string]any{"role": "assistant", "content": strings.Join(rep.Text, "")},
-		}}})
+		}}}
+		if rep.Timings != nil {
+			out["timings"] = rep.Timings
+		}
+		json.NewEncoder(w).Encode(out)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -191,6 +196,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	final := delta(map[string]any{})
 	final["choices"].([]any)[0].(map[string]any)["finish_reason"] = finish
+	if rep.Timings != nil {
+		final["timings"] = rep.Timings
+	}
 	if !send(final) {
 		return
 	}

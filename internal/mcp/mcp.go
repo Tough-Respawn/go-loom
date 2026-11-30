@@ -23,14 +23,20 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
-// Server est un serveur MCP stdio déclaré (`[[mcp_servers]]`).
+// Server est un serveur MCP déclaré (`[[mcp_servers]]`) ; seul stdio est exécuté.
 type Server struct {
 	Name, Command string
 	Args          []string
 	Env           map[string]string // par-dessus l'environnement du processus
 	Timeout       time.Duration     // timeout_s
 	Trusted       bool              // danger_override = false : l'ask dû au statut tiers est levé
+	Transport     string            // "http" : signalé indisponible (EXT-28) ; sinon stdio
+	URL           string            // transport http, gardé pour la tranche qui le portera
+	Headers       map[string]string
 }
+
+// httpPending : raison d'indisponibilité d'un serveur http (CFG-11, `loom/tools/mcp.py:297`).
+const httpPending = "transport HTTP disponible dans une tranche ultérieure"
 
 const (
 	attempts  = 2
@@ -61,7 +67,10 @@ func digest(s string) string {
 
 // PublicName : `mcp_<serveur>_<outil>`, borné à 64 caractères (EXT-23).
 func PublicName(server, tool string) string {
-	raw := "mcp_" + clean(server) + "_" + clean(tool)
+	return bounded("mcp_" + clean(server) + "_" + clean(tool))
+}
+
+func bounded(raw string) string {
 	if len(raw) <= maxPublic {
 		return raw
 	}
@@ -317,6 +326,22 @@ func (h *Hub) Build() ([]tools.Spec, map[string]string) {
 	gone := map[string]string{}
 	seen := map[string]bool{}
 	for _, srv := range h.Servers {
+		if srv.Transport == "http" {
+			// Ni connexion ni outils connus : une entrée au catalogue de tool_search porte la
+			// raison, jamais un simple avertissement de journal (EXT-28).
+			reason := fmt.Sprintf("serveur MCP '%s' indisponible : %s", srv.Name, httpPending)
+			if h.Log != nil {
+				fmt.Fprintf(h.Log, "WARN mcp.unavailable msg=%q\n", reason)
+			}
+			public := bounded("mcp_" + clean(srv.Name))
+			seen[public], h.trusted[public] = true, true // aucun appel ne part : rien à confirmer
+			specs = append(specs, tools.Spec{
+				Name: public, Deferred: true, Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
+				Description: fmt.Sprintf("Serveur MCP '%s' indisponible : %s. Aucun outil exposé.", srv.Name, httpPending),
+				Run:         func(map[string]any) (string, error) { return "", tools.Errorf("%s", reason) },
+			})
+			continue
+		}
 		list, errMsg := h.connect(srv)
 		if errMsg != "" && h.Log != nil {
 			fmt.Fprintf(h.Log, "WARN mcp.unavailable msg=%q\n", fmt.Sprintf("serveur MCP '%s' injoignable : %s", srv.Name, errMsg))

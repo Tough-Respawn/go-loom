@@ -1,6 +1,6 @@
 # go-loom
 
-> *go-loom*, à prononcer « Gollum ». Mon précieux.
+> Un binaire pour les gouverner tous… mon précieux.
 
 Réécriture en Go de [Loom](https://github.com/Tough-Respawn/loom) : un agent IA qui agit
 sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles locaux
@@ -8,75 +8,44 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 
 ## État
 
-Quatrième vague : toutes les capacités de la spec sont portées (cœur, interface, extensions,
-installation, console de configuration). Une partie n'est encore vérifiée que par les tests
-(liste plus bas) ; tant que ces essais réels ne sont pas faits, Loom reste la référence pour
-un usage quotidien.
+Toutes les capacités de la spec sont portées, sauf deux blocs laissés pour la suite : les
+évals (spec 10, banc de parité avec Loom) et le déploiement en conteneur (spec 11 : Docker,
+puis Kiri). Le détail, capacité par capacité, est dans [docs/spec/](docs/spec/README.md).
 
-Vérifié le 2026-11-29 en exécution réelle (modèle local Ministral 3B démarré par go-loom,
-modèle distant glm-5.2, navigateur) :
+Vérifié en exécution réelle le 2026-11-29 (Windows 11, RTX 2060 6 Go ; modèle local
+Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, navigateur) :
 
-- **modèles** : locaux découverts dans `<racine>/local/text/<id>/model.toml`, serveur
-  llama.cpp démarré à la demande depuis le chat, bascule, arrêt sans processus orphelin ;
-  distants OpenAI-compatibles (`remote/<id>/model.toml`, mêmes fichiers que Loom) ;
-- **boucle** : gardes de Loom (non-progrès, répétition, réponse vide, audits, erreurs du
-  serveur), compaction multi-étages, exécution parallèle sur les distants, notes en vol,
-  STOP, permissions et confirmation (`allow`, `ask`, `allowlist`, `deny_all`) ;
-- **outils** : `find_files`, `search_text`, `list_dir`, `read_file` (texte, PDF, Excel,
-  Word), `write_file`, `append_file`, `edit_file`, `format_code`, `run_shell` (Git Bash ou
-  PowerShell, arbre tué au délai), `calculate`, `current_date`, `web_search`, `fetch_url`,
-  `watch_video` (sous-titres), `manage_todos`, `write_note`, `read_note`, `recall`,
-  `remember`, `code_outline` et `code_diagnostics` (différés) ;
-- **sessions** sur disque (`var/sessions`), prompt système complet de Loom, titre inféré,
-  session privée, export et import, commandes `/goal` et `/init` ;
+- **modèles** : locaux (`<racine>/local/text/<id>/model.toml`) et distants
+  OpenAI-compatibles (`remote/<id>/model.toml`, mêmes fichiers que Loom) ; serveur
+  llama.cpp démarré à la demande, bascule, arrêt sans processus orphelin ; amorçage du
+  préfixe (9 346 tokens en 9,9 s) puis premier tour servi depuis le cache ; trace des
+  appels avec divergence de préfixe ;
+- **boucle et outils** : gardes de Loom, compaction, notes en vol, STOP, permissions et
+  confirmation ; fichiers, shell, documents, web, calcul, mémoire ; plan et notes gardés
+  d'un tour à l'autre et après redémarrage ;
+- **interface** (Preact + htm sans étape de build, hors ligne) : fil Markdown avec code,
+  tableaux et formules, cartes d'outils et de sous-agents, bloc terminal du chargement,
+  onglets, console de configuration (réglages et permissions appliqués à chaud), CSP sans
+  erreur ; fenêtre d'application liée (`--app`) ;
+- **extensions** : skills, plugins (marketplace git, installation), serveur MCP stdio
+  (appel confirmé puis exécuté), sous-agents, workflows Starlark, `check_page` ;
+- **Âme** : export chiffré (format vérifié par un déchiffrement indépendant), import dans
+  une installation vierge, réimport sans doublon ;
+- **installation** : `go-loom setup` dans un dossier vide (llama.cpp CUDA, whisper.cpp et
+  son modèle, relance sans rien refaire), `/add-model` (téléchargement depuis Hugging Face,
+  test de chargement), calibration avec `llama-bench` et `/rebench` (placement élu puis
+  écrit dans le `model.toml`) ;
+- **multimédia** : image par ComfyUI (Z-Image Turbo, 3 min), transcription par
+  `whisper-server` (audio en fichier local) ;
 - **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
-  garde CSRF, deny-list, anti-SSRF, frontière de confiance.
+  garde CSRF, deny-list, anti-SSRF, frontière de confiance, session privée.
 
-Vague 3, vérifié en exécution réelle le 2026-11-29 (modèle local Ministral 3B lancé par
-go-loom sur GPU, distant glm-5.2, navigateur) :
-
-- **interface** complète (`internal/web/static/`, Preact + htm sans étape de build,
-  bibliothèques vendorées, hors ligne) : fil Markdown assaini avec code, tableaux et
-  formules, cartes d'outils et de sous-agents, bloc terminal du chargement, notes en vol,
-  Stop, palette « / », onglets et vue partagée, sessions, jauge de contexte. Banc manuel :
-  `go run ./e2e/uibench -bin <binaire>` ;
-- **extensions** : `use_skill`, `dispatch_agent` (sous-agents), `check_page`.
-
-Vague 3, vérifié par les tests et par le binaire contre le faux modèle, pas encore en
-exécution réelle :
-
-- **navigateur** : `serve_and_check`, `monitor` (ses événements entrent dans le fil),
-  `read_image` selon la vision du modèle ;
-- **extensions** : skills appris, plugins (store, installation), serveurs MCP, workflows
-  Starlark (`run_workflow`) ;
-- **Âme** (export et import chiffrés `.soul`), cache KV du slot 0, reprise à chaud,
-  maintien au chaud ;
-- **installation** : `go-loom setup`, `/add-model`, `/rebench`, calibration mesurée,
-  téléchargement des poids manquants, veille des versions de llama.cpp ;
-- **multimédia** : génération d'image et de vidéo par ComfyUI, transcription sans
-  sous-titres par `whisper-server` (whisper.cpp ; ffmpeg requis pour l'audio YouTube).
-
-Vague 4, vérifié par les tests et par le binaire contre le faux modèle : le plan
-(`manage_todos`) et les notes (`write_note`, `read_note`) vivent dans `session.json`,
-repris d'un tour à l'autre et après redémarrage, effacés par `/reset` (MEM-06).
-
-Console de configuration (WEB-56), vérifiée le 2026-11-29 sur le binaire (curl et
-navigateur, sans modèle) : `GET /config`, `POST /config/set` et `/config/reset` écrivent
-`config/local.toml` en gardant ses commentaires, et les réglages listés par
-`/config/effective` s'appliquent sans redémarrage. Pas encore vérifié en exécution réelle :
-l'effet à chaud sur un tour de modèle (plafond de sortie et réflexion couverts par les
-tests ; permissions et maintien au chaud, lus dans `main.go`, par relecture seulement).
-
-En-tête CSP (WEB-06), vérifié dans le navigateur : interface entière, image externe écrite
-par le modèle bloquée. Fenêtre des distants (MOD-35) : fenêtre publiée par le fournisseur,
-sinon `context` déclaré, sinon `[server] context`, pour la jauge comme pour la compaction.
-`POST /pick-folder` (WEB-58) : boîte de dialogue native, PowerShell sous Windows, zenity ou
-kdialog sous Linux ; délai de 120 s vérifié, choix d'un dossier à l'écran pas encore
-vérifié.
+Couvert par les tests seulement : `serve_and_check` et `monitor`, reprise à chaud du cache
+KV (coupée par défaut, comme dans Loom), un modèle MoE, une machine sans GPU, la boîte de
+choix de dossier à l'écran, la variante CUDA de whisper, une URL YouTube sans sous-titres.
 
 `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué par son
-anti-robot. La spec de comportement, qui définit la parité avec Loom, est dans
-[docs/spec/](docs/spec/README.md).
+anti-robot.
 
 ## Démarrer
 
@@ -89,13 +58,30 @@ go build -o go-loom.exe ./cmd/go-loom
 Installation guidée : `go-loom.exe setup` (ou `setup --yes`) installe le binaire llama.cpp
 officiel adapté à la machine (CUDA, Vulkan ou CPU) dans `var/runtime/llama/`, propose un
 premier modèle selon la mémoire disponible, le télécharge (reprise après coupure) et le
-calibre ; relancé, il ne refait que ce qui manque (journal `var/logs/setup.log`). Sans
-binaire ni modèle local et sans distant, go-loom le propose au premier lancement dans un
-terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent et recalibrent un modèle.
+calibre ; si un conteneur SearXNG géré existe, il propose sa mise à jour quand Docker Hub
+publie une autre image. Pour la transcription de `watch_video`, il installe aussi
+`whisper-server` (release officielle de whisper.cpp, variante CPU par défaut, CUDA sur
+question avec un GPU NVIDIA) dans `var/runtime/whisper/` et le modèle
+`models/whisper/ggml-small-q8_0.bin` (252 Mo, Hugging Face `ggerganov/whisper.cpp`), puis
+écrit `[transcription] bin` et `model` dans `config/local.toml` ; ffmpeg n'est pas
+installé, il est signalé avec sa commande (`winget install Gyan.FFmpeg`,
+`sudo apt install ffmpeg`). Relancé, il ne refait que ce qui manque (journal
+`var/logs/setup.log`). Sans binaire ni modèle local et sans distant, go-loom le propose au
+premier lancement dans un terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent
+et recalibrent un modèle. Quand aucun quant d'un dépôt ne convient à la machine,
+l'installeur et `/add-model` proposent jusqu'à trois dépôts de la même famille (réponse
+`a`, `b` ou `c`), en signalant une variante publiée par un tiers. La calibration compare
+les placements des poids et écrit l'élu dans le `model.toml` ; contraintes facultatives
+dans `config/local.toml` : `[placement] prefill_new_tokens`, `prefill_max_s`,
+`prefill_floor_ratio`.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
-Sinon, déclare au moins un modèle distant dans `models/remote/<id>/model.toml` :
+Au démarrage, les distants des anciens emplacements de Loom (`[[remote_models]]` de
+`config/local.toml`, `remote_models.json` à côté de `history_path`) sont migrés en dossiers
+`remote/<id>/` sur la première racine, puis retirés de leur source (un dossier existant
+mais invalide les laisse en place). Sinon, déclare au moins un modèle distant dans
+`models/remote/<id>/model.toml` :
 
 ```toml
 base_url = "http://127.0.0.1:8080/v1"  # tout serveur OpenAI-compatible
@@ -130,15 +116,26 @@ workspace_dir = "C:/chemin/du/projet"
 Puis lance `go-loom.exe` et ouvre l'adresse affichée (`http://127.0.0.1:8000/` par
 défaut).
 
+Fenêtre d'application liée : `go-loom.exe --app` (ou `[chat] app_window = true`) ouvre
+l'interface dans une fenêtre Brave, Edge ou Chrome (premier trouvé, dans cet ordre) à
+profil dédié (`var/browser-profile`). La fermer arrête go-loom et le serveur modèle ;
+fermer la console ferme la fenêtre. Autre navigateur Chromium :
+`[chat] browser = "C:/chemin/navigateur.exe"` (variables `%VAR%` et `$VAR` développées).
+
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
 serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
 Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé.
 Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA` (binaire),
 `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par défaut), puis
-`go test -run TestRealLlamaServer -v ./internal/runtime/`.
+`go test -run TestRealLlamaServer -v ./internal/runtime/`. Transcription réelle, facultative :
+après `go-loom setup` dans une racine, poser `GOLOOM_REAL_WHISPER_ROOT` (cette racine),
+`GOLOOM_REAL_VIDEO` (URL sans sous-titres ou fichier audio) et au besoin
+`GOLOOM_REAL_PORT` (8221 par défaut), puis `go test -run TestRealWatchVideoTranscribes -v ./e2e/`.
 
 Linux : vérifié le 2026-11-29 (WSL, noyau 6.6) avec les tests unitaires, le test `e2e`
 et un vrai modèle distant. Compilation : `GOOS=linux GOARCH=amd64 go build ./cmd/go-loom`.
+macOS : compile seulement (`GOOS=darwin go build ./...`), rien n'y est vérifié ; un
+processus enfant y survit à un plantage de go-loom.
 
 ## Cap
 

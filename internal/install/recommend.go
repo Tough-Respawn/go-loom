@@ -54,6 +54,10 @@ type Machine struct {
 	Context int  // max(16384, [server] context)
 	Slots   int  // [server] n_parallel
 	GPU     bool // profil GPU : KV en q8_0
+	// Évaluations publiées (CAL-20) : dossier var/model-evaluations, empreinte de
+	// l'environnement, plafond de sortie ; dossier ou empreinte vides : estimation seule.
+	Evaluations, Env string
+	MaxTokens        int
 }
 
 // Quant est un fichier du dépôt annoté.
@@ -66,7 +70,9 @@ type Quant struct {
 	Status      string // ok, unsupported, degraded, mismatch
 	RAMShare    *float64
 	BPW         *float64
-	TPS         *float64 // estimation, jamais une mesure
+	TPS         *float64    // estimation, jamais une mesure
+	Quality     *Evaluation // évaluation publiée valable, nil sinon (CAL-20)
+	Evaluated   bool        // recommandé par l'évaluation, pas par l'estimation
 }
 
 var labelRe = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])((?:UD-)?(?:I?Q\d+(?:_[A-Z0-9]+)*|P?T?Q\d+_\d+|MXFP4(?:_MOE)?|NVFP4|BF16|F16|F32))(?:[^A-Z0-9]|$)`)
@@ -251,11 +257,9 @@ func namedParams(repo string) float64 {
 }
 
 // Recommend annote les quants d'un dépôt et en recommande un seul : ce qui tient entier
-// en VRAM gagne, sinon la vitesse estimée tranche (CAL-18, CAL-19). sup nil = pas de
-// filtre de format ; a nil = sans en-tête, taille seule.
-//
-// ponytail: l'évaluation locale publiée (CAL-20) n'est pas portée ; l'estimation
-// décide toujours.
+// en VRAM gagne, sinon la vitesse estimée tranche (CAL-18, CAL-19) ; une évaluation
+// publiée sur cette machine prime (CAL-20). sup nil = pas de filtre de format ; a nil =
+// sans en-tête, taille seule.
 func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m Machine) []Quant {
 	aux := 0
 	var models []hf.File
@@ -375,6 +379,7 @@ func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m
 			out[i].Recommended, out[i].Status = false, "mismatch"
 		}
 	}
+	applyEvidence(repo, out, m, slots)
 	return out
 }
 
@@ -417,7 +422,13 @@ func Inventory(qs []Quant) string {
 		}
 		if q.Recommended {
 			b.WriteString("  <- recommandé")
+			if q.Evaluated {
+				b.WriteString(", évalué dans go-loom")
+			}
 			any = true
+		}
+		if e := q.Quality; e != nil {
+			fmt.Fprintf(&b, " · tâches %d/%d, médiane %.1f s", e.Passed, e.Total, e.MedianSeconds)
 		}
 		b.WriteByte('\n')
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/hf"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
+	"github.com/Tough-Respawn/go-loom/internal/searxng"
 )
 
 // Entry est une graine de recherche du catalogue de démarrage, pas un classement de
@@ -94,6 +95,7 @@ type Setup struct {
 	RAMAvail        func() int
 	RAMTotal        func() int
 	LookPath        func(string) (string, error)
+	SearXNG         *searxng.Manager // nil = conteneur géré de Root
 	SkipCalibration bool
 
 	in     *bufio.Reader
@@ -195,6 +197,13 @@ func (s *Setup) setLocal(table, key string, v any) error {
 // Run déroule les étapes et rend le code de sortie : 1 si une étape a échoué.
 func (s *Setup) Run() int {
 	s.defaults()
+	// Config illisible : arrêt avant toute écriture ; les étapes liraient sinon une config
+	// vide (bin de l'utilisateur réécrit, chemins vides jugés « en place »).
+	if _, err := config.Load(s.Root); err != nil {
+		s.say("[échec] config illisible (%s) : %v", config.LocalPath(s.Root), err)
+		s.say("Corrige ce fichier (ou retire-le), puis relance : rien n'a été écrit.")
+		return 1
+	}
 	os.MkdirAll(filepath.Join(s.Root, "var", "logs"), 0o755)
 	if f, err := os.Create(filepath.Join(s.Root, "var", "logs", "setup.log")); err == nil {
 		s.log = f
@@ -204,8 +213,10 @@ func (s *Setup) Run() int {
 	hw := s.stepDetection()
 	s.stepBinary(hw)
 	s.stepTooling()
+	s.stepSearxng()
 	hw = s.Detect(s.cfg().Server.Bin) // re-détection par le binaire installé
 	s.stepModel(hw)
+	s.stepTranscription(hw)
 	if !s.SkipCalibration {
 		s.stepCalibration(hw)
 	}
@@ -223,7 +234,7 @@ func (s *Setup) Run() int {
 }
 
 func (s *Setup) stepDetection() runtime.Hardware {
-	s.say("[1/5] Détection du système")
+	s.say("[1/6] Détection du système")
 	hw := s.Detect(s.cfg().Server.Bin)
 	gpu := "aucun GPU exploitable vu (détection complète après l'étape binaire)"
 	if hw.GPU {
@@ -241,7 +252,7 @@ func (s *Setup) runtimeDir() string { return filepath.Join(s.Root, "var", "runti
 
 func (s *Setup) stepBinary(hw runtime.Hardware) {
 	s.say("")
-	s.say("[2/5] Binaire llama-server")
+	s.say("[2/6] Binaire llama-server")
 	cfg := s.cfg()
 	bin := cfg.Server.Bin
 	if binFound(bin, s.LookPath) {
@@ -379,7 +390,7 @@ func (s *Setup) proposeUpdate(hw runtime.Hardware, bin string, cfg *config.Confi
 // du moteur de rendu de go-loom est encore « À trancher ».
 func (s *Setup) stepTooling() {
 	s.say("")
-	s.say("[3/5] Outillage")
+	s.say("[3/6] Outillage")
 	tools := []struct{ bin, label, hint string }{
 		{"rg", "rg (ripgrep)", "winget install BurntSushi.ripgrep.MSVC"},
 		{"npx", "npx (formatage web)", "installe Node.js (https://nodejs.org)"},
@@ -397,6 +408,27 @@ func (s *Setup) stepTooling() {
 		return
 	}
 	s.add("outillage", "ok", "rg, npx, docker présents")
+}
+
+// stepSearxng propose la mise à jour du SearXNG géré (CAL-13) ; sans Docker ni
+// conteneur géré, étape silencieuse.
+func (s *Setup) stepSearxng() {
+	if _, err := s.LookPath("docker"); err != nil {
+		return
+	}
+	m := s.SearXNG
+	if m == nil {
+		m = &searxng.Manager{Root: s.Root}
+	}
+	if m.Out == nil {
+		m.Out = s.Out
+		if s.log != nil {
+			m.Out = io.MultiWriter(s.Out, s.log)
+		}
+	}
+	if st, detail, ok := m.Step(func(q string) bool { return s.confirm(q, true) }); ok {
+		s.add("searxng", st, detail)
+	}
 }
 
 // interrupted : modèle dont un fichier de poids manque (toutes les parties vérifiées).
@@ -417,7 +449,7 @@ func interrupted(cfg *config.Config) (config.Local, []string, bool) {
 
 func (s *Setup) stepModel(hw runtime.Hardware) {
 	s.say("")
-	s.say("[4/5] Modèle local")
+	s.say("[4/6] Modèle local")
 	cfg := s.cfg()
 	if l, missing, ok := interrupted(cfg); ok {
 		if s.confirm(fmt.Sprintf("« %s » est interrompu (%s manquant) : reprendre le téléchargement ?", l.ID, strings.Join(missing, ", ")), true) {
@@ -493,23 +525,38 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 	if hw.Discrete {
 		vram = hw.TotalMB
 	}
-	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU}
-	qs := Recommend(repo, files, Analyze(ctx, s.HF, repo, files, sup), sup, m)
+	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU,
+		Evaluations: filepath.Join(s.Root, "var", "model-evaluations"), Env: EnvironmentKey(cfg.Server.Bin), MaxTokens: cfg.MaxTokens}
+	a := Analyze(ctx, s.HF, repo, files, sup)
+	qs := Recommend(repo, files, a, sup, m)
 	if len(qs) == 0 {
 		s.add("modèle", "manuel", "aucun GGUF dans "+repo)
 		return
 	}
-	s.say("  Quants de %s :", repo)
-	for _, l := range strings.Split(strings.TrimSpace(Inventory(qs)), "\n") {
-		s.say("    %s", l)
-	}
-	def := "1"
+	def, text := "", Inventory(qs)
 	for i, q := range qs {
 		if q.Recommended {
 			def = strconv.Itoa(i + 1)
 		}
 	}
-	n, err := strconv.Atoi(s.ask("Quant ?", def))
+	var alts []Alternative
+	if def == "" { // rien ne convient : même famille (CAL-21)
+		def = "1"
+		alts = Alternatives(ctx, s.HF, repo, a, func(r string, f []hf.File) []Quant {
+			return Recommend(r, f, Analyze(ctx, s.HF, r, f, sup), sup, m)
+		})
+		text += AlternativesText(alts)
+	}
+	s.say("  Quants de %s :", repo)
+	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
+		s.say("    %s", l)
+	}
+	answer := s.ask("Quant ?", def)
+	if i := letterIndex(answer); i >= 0 && i < len(alts) {
+		s.installRepo(alts[i].Repo, hw, cfg)
+		return
+	}
+	n, err := strconv.Atoi(answer)
 	if err != nil || n < 1 || n > len(qs) {
 		n, _ = strconv.Atoi(def)
 	}
@@ -572,7 +619,7 @@ func (s *Setup) runJob(j *Job) bool {
 // [bench] (CAL-01, CAL-44).
 func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	s.say("")
-	s.say("[5/5] Calibration")
+	s.say("[6/6] Calibration")
 	if d, err := config.ReadDoc(s.localTOML()); err == nil && d.HasTable("bench") {
 		s.say("  [bench] présent dans config/local.toml : rien à faire (supprime la table pour re-mesurer).")
 		s.add("calibration", "ok", "déjà mesurée")
@@ -598,8 +645,13 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	if bin == "" {
 		bin = cfg.Server.Bin
 	}
-	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: hw, LoadMode: runtime.LoadMode(bin),
-		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }}
+	// llama-bench du binaire du modèle : absent, la calibration continue sans lui (CAL-32).
+	lb := calib.FindLlamaBench(bin)
+	if lb == "" {
+		s.say("  [attention] llama-bench introuvable à côté de %s : threads et offload de départ non mesurés.", bin)
+	}
+	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: runtime.ForCalibration(hw, bin), LoadMode: runtime.LoadMode(bin),
+		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }, LlamaBench: lb}
 	out := calib.Run(o)
 	if out.Err != "" {
 		s.add("calibration", "echec", firstLine(out.Err))

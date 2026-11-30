@@ -28,6 +28,7 @@ type Model struct {
 	Strong    bool
 	MaxTokens int // plafond déclaré d'un distant ; 0 = aucun
 	Context   int // fenêtre déclarée ; 0 = Runner.Context
+	Vision    bool
 }
 
 // Budgets bornent un ouvrier (EXT-36, `loom/tools/agent.py:112-129`).
@@ -56,8 +57,9 @@ type Runner struct {
 	Context    int      // fenêtre de repli ([server] context)
 	Permission func(name string, args map[string]any) agent.Decision
 	// Tools fabrique le registre de l'ouvrier, à chaque délégation ; cancel arme le
-	// run_shell de l'ouvrier, extra porte submit_result.
-	Tools   func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry
+	// run_shell de l'ouvrier, vision dit si toute la chaîne voit (read_image, EXT-30),
+	// extra porte submit_result.
+	Tools   func(cancel <-chan struct{}, vision bool, extra ...tools.Spec) *tools.Registry
 	Budgets *Budgets // nil = DefaultBudgets
 	Cancels *Cancels // nil = Default
 }
@@ -224,7 +226,12 @@ func (r *Runner) Run(ctx context.Context, req Request, emit tools.Emit) (Result,
 		extra = append(extra, SubmitResult(req.Schema, sink))
 		task += submitInstruction
 	}
-	reg := r.Tools(cancel, extra...)
+	vision := len(tiers) > 0 // read_image si toute la chaîne voit (EXT-30)
+	for _, id := range tiers {
+		m, _ := r.model(id)
+		vision = vision && m.Vision
+	}
+	reg := r.Tools(cancel, vision, extra...)
 
 	label := strings.TrimSpace(req.Label)
 	if label == "" {

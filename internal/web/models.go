@@ -594,6 +594,9 @@ func (s *server) removable(w http.ResponseWriter, r *http.Request) {
 	for _, rm := range cfg.Remotes {
 		out = append(out, map[string]any{"id": rm.ID, "kind": "remote", "label": "distant, " + rm.Model, "busy": s.busyModel(rm.ID), "is_default": rm.ID == cfg.DefaultModel})
 	}
+	for _, m := range cfg.Media { // définition seule : les poids ComfyUI sont partagés
+		out = append(out, map[string]any{"id": m.ID, "kind": m.Kind, "label": m.Kind + " (ComfyUI), définition seule", "busy": s.busyModel(m.ID)})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"models": out})
 }
 

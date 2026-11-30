@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
+	"github.com/Tough-Respawn/go-loom/internal/searxng"
 )
 
 func TestCatalogEntries(t *testing.T) { // CAL-14
@@ -79,6 +81,70 @@ func TestSetupOfflineReportsFailure(t *testing.T) { // CAL-02
 	if !strings.Contains(out.String(), "[manuel]") || !strings.Contains(out.String(), "rg (ripgrep) absent") {
 		t.Fatalf("outillage :\n%s", out)
 	}
+	if !strings.Contains(out.String(), "[échec] transcription : ") { // DEP-07
+		t.Fatalf("transcription :\n%s", out)
+	}
+}
+
+// CAL-02 : local.toml illisible : arrêt avant toute écriture, erreur et chemin affichés ;
+// jamais d'étape sur une config vide (bin de l'utilisateur réécrit, « modèle en place »).
+func TestSetupStopsOnUnreadableConfig(t *testing.T) {
+	root := t.TempDir()
+	local := filepath.Join(root, "config", "local.toml")
+	broken := "[transcription]\nbin = \"C:/outils/whisper-server.exe\"\n[[[\n"
+	os.MkdirAll(filepath.Dir(local), 0o755)
+	os.WriteFile(local, []byte(broken), 0o644)
+	s, out := setupFor(t, root, true, "")
+	if code := s.Run(); code != 1 || !strings.Contains(out.String(), "config illisible") || !strings.Contains(out.String(), local) {
+		t.Fatalf("code %d, sortie :\n%s", code, out)
+	}
+	if strings.Contains(out.String(), "en place") || strings.Contains(out.String(), "[2/6]") {
+		t.Fatalf("étapes déroulées sur une config vide :\n%s", out)
+	}
+	if b, _ := os.ReadFile(local); string(b) != broken {
+		t.Fatalf("local.toml réécrit :\n%s", b)
+	}
+	if _, err := os.Stat(filepath.Join(root, "var")); err == nil {
+		t.Fatal("écriture sous var/ malgré la config illisible")
+	}
+	if st, detail := s.whisperModel(""); st == "ok" || strings.Contains(detail, "en place") {
+		t.Fatalf("modèle vide : %s %s", st, detail)
+	}
+}
+
+// CAL-13 : l'étape SearXNG compare l'image du conteneur géré au tag publié.
+func TestSetupSearxngStep(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"digest":"sha256:a","last_updated":"2026-11-20T08:00:00Z"}`))
+	}))
+	defer hub.Close()
+	s, out := setupFor(t, t.TempDir(), true, "")
+	s.LookPath = func(n string) (string, error) {
+		if n == "docker" {
+			return n, nil
+		}
+		return "", os.ErrNotExist
+	}
+	s.SearXNG = &searxng.Manager{HubURL: hub.URL, Docker: func(_ time.Duration, args ...string) (string, string, error) {
+		switch {
+		case args[0] == "image":
+			return `["searxng/searxng@sha256:a"]|2026-07-01T00:00:00Z`, "", nil
+		case args[0] == "inspect" && args[2] == "{{.Image}}":
+			return "sha256:id", "", nil
+		case args[0] == "inspect":
+			return "running", "", nil
+		}
+		return "", "", nil
+	}}
+	s.Run()
+	if !strings.Contains(out.String(), "SearXNG (image du 2026-07-01) : à jour, rien à faire.") || !strings.Contains(out.String(), "[ok] searxng : à jour") {
+		t.Fatalf("sortie :\n%s", out)
+	}
+	s, out = setupFor(t, t.TempDir(), true, "") // docker absent : étape silencieuse
+	s.Run()
+	if strings.Contains(out.String(), "image du") || strings.Contains(out.String(), "] searxng") {
+		t.Fatalf("sans docker :\n%s", out)
+	}
 }
 
 func TestSetupReusesExtractedBinary(t *testing.T) { // CAL-07, CAL-01
@@ -94,7 +160,12 @@ func TestSetupReusesExtractedBinary(t *testing.T) { // CAL-07, CAL-01
 	os.WriteFile(filepath.Join(build, name), exe, 0o755)
 	t.Setenv("GOLOOM_FAKE_VERSION", "version: 5 (abc)")
 	var hits atomic.Int64
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) }))
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/llama.cpp/") { // whisper.cpp : étape transcription (DEP-07)
+			hits.Add(1)
+		}
+		http.NotFound(w, r)
+	}))
 	defer gh.Close()
 	s, out := setupFor(t, root, false, "\xef\xbb\xbfo\n0\n") // BOM d'un pipe PowerShell
 	s.GitHub = &llamacpp.GitHub{API: gh.URL}

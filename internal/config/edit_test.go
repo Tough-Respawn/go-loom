@@ -31,14 +31,27 @@ func TestDocEditsPreserveComments(t *testing.T) {
 func TestDocGroupStampReplacedOnce(t *testing.T) { // CAL-44
 	d := ParseDoc("repo = \"r\"\nn_cpu_moe = 4\ncpu_moe = true\n")
 	for _, detail := range []string{"experts_cpu : mesuré", "gpu_total : mesuré"} {
-		d.SetGroup("placement élu par la sonde — "+detail, "placement élu par la sonde",
+		d.SetGroup("placement élu par la sonde — "+detail, []string{"placement élu par la sonde"},
 			Field{"cpu_moe", false}, Field{"n_cpu_moe", nil}, Field{"n_gpu_layers", 999})
 	}
-	d.SetGroup("context calibré par loom-setup (pente mesurée) — vitesse", "context calibré", Field{"context", 32768})
-	d.SetGroup("context calibré par loom-setup (pente mesurée) — capacité", "context calibré", Field{"context", 16384})
+	d.SetGroup("context calibré par loom-setup (pente mesurée) — vitesse", []string{"context calibré par loom-setup"}, Field{"context", 32768})
+	d.SetGroup("context calibré par loom-setup (pente mesurée) — capacité", []string{"context calibré par loom-setup"}, Field{"context", 16384})
 	got := d.String()
 	want := "repo = \"r\"\n# placement élu par la sonde — gpu_total : mesuré\ncpu_moe = false\nn_gpu_layers = 999\n\n# context calibré par loom-setup (pente mesurée) — capacité\ncontext = 16384\n"
 	if got != want {
+		t.Fatalf("document :\n%s\nattendu :\n%s", got, want)
+	}
+}
+
+// CAL-44 : seuls les commentaires écrits par l'outil (marqueur exact) sont remplacés ; un
+// commentaire humain et le commentaire de fin de ligne d'une clé réécrite restent.
+func TestDocGroupKeepsHumanComments(t *testing.T) {
+	d := ParseDoc("# placement à revoir après l'achat de RAM\nn_gpu_layers = 20  # ne pas toucher\n# placement NON mesuré : experts en RAM par défaut (sûr)\n# — /rebench compare avec tout-GPU et écrit l'élu.\ncpu_moe = true\nname = \"a#b\" # nom\n")
+	d.SetGroup("placement élu par la sonde (go-loom) : tout sur GPU", []string{"placement élu par la sonde", "placement NON mesuré : experts en RAM par défaut (sûr)", "— /rebench compare avec tout-GPU et écrit l'élu."},
+		Field{"n_gpu_layers", 999}, Field{"cpu_moe", nil})
+	d.Set("name", "c")
+	want := "# placement à revoir après l'achat de RAM\n# placement élu par la sonde (go-loom) : tout sur GPU\nn_gpu_layers = 999  # ne pas toucher\nname = \"c\" # nom\n"
+	if got := d.String(); got != want {
 		t.Fatalf("document :\n%s\nattendu :\n%s", got, want)
 	}
 }

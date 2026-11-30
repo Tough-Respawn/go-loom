@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Tough-Respawn/go-loom/internal/calltrace"
 )
 
 // Request est une requête chat completions. Messages commence par le prompt système.
@@ -87,16 +89,19 @@ func (c *Client) httpClient() *http.Client {
 		if connect == 0 {
 			connect = 120 * time.Second
 		}
-		c.hc = &http.Client{Transport: &http.Transport{
+		c.hc = &http.Client{Transport: calltrace.FromEnv(&http.Transport{ // copie LOOM_DUMP_REQUESTS (CTX-31)
 			Proxy:       http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{Timeout: connect}).DialContext,
-		}}
+		})}
 	})
 	return c.hc
 }
 
-// Stream envoie la requête en flux et appelle onEvent pour chaque fragment.
-func (c *Client) Stream(ctx context.Context, req Request, onEvent func(Event)) (Result, error) {
+// Stream envoie la requête en flux et appelle onEvent pour chaque fragment. Un journal
+// porté par ctx reçoit la trace de l'appel, nouvelles tentatives comprises (CTX-30).
+func (c *Client) Stream(ctx context.Context, req Request, onEvent func(Event)) (res Result, err error) {
+	call := calltrace.Begin(ctx, c.BaseURL, req.Model, req.Extra["id_slot"], req.Tools, req.Messages)
+	defer func() { call.End(ctx, err, res.Usage.Prompt, res.Usage.Completion) }()
 	if onEvent == nil {
 		onEvent = func(Event) {}
 	}
@@ -105,7 +110,7 @@ func (c *Client) Stream(ctx context.Context, req Request, onEvent func(Event)) (
 		return Result{}, err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := c.once(ctx, body, req, onEvent)
+		res, err := c.once(ctx, body, req, onEvent, call)
 		if err == nil || attempt >= c.MaxRetries || !retryable(err) || ctx.Err() != nil {
 			return res, err
 		}
@@ -189,7 +194,10 @@ func (c *Client) post(ctx context.Context, body []byte) (*http.Response, error) 
 
 // Complete envoie une requête non streamée et rend le texte de la réponse (résumé,
 // CTX-07). ponytail: une seule tentative, l'appelant est tolérant à l'échec.
-func (c *Client) Complete(ctx context.Context, req Request, temperature float64) (string, error) {
+func (c *Client) Complete(ctx context.Context, req Request, temperature float64) (_ string, err error) {
+	call := calltrace.Begin(ctx, c.BaseURL, req.Model, req.Extra["id_slot"], req.Tools, req.Messages)
+	var usage Usage
+	defer func() { call.End(ctx, err, usage.Prompt, usage.Completion) }()
 	b := map[string]any{}
 	for k, v := range req.Extra {
 		b[k] = v
@@ -215,9 +223,15 @@ func (c *Client) Complete(ctx context.Context, req Request, temperature float64)
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage   *rawUsage       `json:"usage"`
+		Timings json.RawMessage `json:"timings"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return "", err
+	}
+	call.Chunk(out.Timings)
+	if out.Usage != nil {
+		usage = out.Usage.normalize()
 	}
 	if len(out.Choices) == 0 {
 		return "", errors.New("réponse sans choix")
@@ -225,7 +239,7 @@ func (c *Client) Complete(ctx context.Context, req Request, temperature float64)
 	return out.Choices[0].Message.Content, nil
 }
 
-func (c *Client) once(parent context.Context, body []byte, req Request, onEvent func(Event)) (Result, error) {
+func (c *Client) once(parent context.Context, body []byte, req Request, onEvent func(Event), call *calltrace.Call) (Result, error) {
 	read := c.readTimeout()
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
@@ -271,6 +285,7 @@ func (c *Client) once(parent context.Context, body []byte, req Request, onEvent 
 		if json.Unmarshal([]byte(data), &ch) != nil {
 			continue
 		}
+		call.Chunk(ch.Timings)
 		if ch.Error != nil {
 			return res, errStarted{&ProviderError{Message: ch.Error.Message}}
 		}
@@ -389,8 +404,9 @@ type chunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *rawUsage `json:"usage"`
-	Error *struct {
+	Usage   *rawUsage       `json:"usage"`
+	Timings json.RawMessage `json:"timings"` // llama-server, fragment final (CTX-30)
+	Error   *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }

@@ -70,12 +70,35 @@ func runner(t *testing.T, fake *fakellm.Server, specs ...tools.Spec) (*Runner, s
 		System:    "SOUS-AGENT",
 		MaxTokens: 1000,
 		Context:   32768,
-		Tools: func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+		Tools: func(cancel <-chan struct{}, vision bool, extra ...tools.Spec) *tools.Registry {
 			all := append([]tools.Spec{tools.ListDir(root)}, specs...)
 			return tools.NewRegistry(append(all, extra...)...)
 		},
 	}
 	return r, root
+}
+
+// EXT-30 : read_image seulement pour un modèle qui voit ; le registre sert à toute la
+// chaîne de repli, donc tous ses modèles doivent voir.
+func TestWorkerVisionFollowsModels(t *testing.T) {
+	fake := fakellm.Start(text("a"), text("b"), text("c"))
+	defer fake.Close()
+	r, _ := runner(t, fake)
+	var got []bool
+	r.Tools = func(cancel <-chan struct{}, vision bool, extra ...tools.Spec) *tools.Registry {
+		got = append(got, vision)
+		return tools.NewRegistry(extra...)
+	}
+	run := func() { r.Run(context.Background(), Request{Task: "x"}, func(string, map[string]any) {}) }
+	run()
+	r.Models[0].Vision = true
+	run()
+	r.Models = append(r.Models, remote("aveugle", false, fake))
+	r.Chain = []string{"aveugle"}
+	run()
+	if len(got) != 3 || got[0] || !got[1] || got[2] {
+		t.Fatalf("vision passée aux outils de l'ouvrier : %v (attendu false, true, false)", got)
+	}
 }
 
 func remote(id string, strong bool, fake *fakellm.Server) Model {
@@ -424,7 +447,7 @@ func TestCancelKillsWorkerShell(t *testing.T) {
 	defer fake.Close()
 	r, root := runner(t, fake)
 	r.SessionID, r.Cancels = "S", &Cancels{}
-	r.Tools = func(cancel <-chan struct{}, extra ...tools.Spec) *tools.Registry {
+	r.Tools = func(cancel <-chan struct{}, _ bool, extra ...tools.Spec) *tools.Registry {
 		return tools.NewRegistry(tools.RunShell(root, 2*time.Minute, tools.ShellOptions{Cancel: cancel}))
 	}
 	var out string

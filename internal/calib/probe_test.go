@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -161,6 +162,45 @@ func TestProbeRunProtocol(t *testing.T) { // CAL-38, CAL-43
 	t.Setenv("FAKE_EXIT", "1")
 	if _, err := p.Run(8192, 0); err == nil || !strings.Contains(err.Error(), "chargement KO à ctx=8192") || !strings.Contains(err.Error(), "out of memory") {
 		t.Fatalf("serveur mort : %v", err)
+	}
+}
+
+// CAL-38 : un serveur qui répond déjà sur le port (llama-server orphelin) ferait passer la
+// sonde pour prête et fausserait les mesures : refus avant tout lancement.
+func TestProbeRefusesBusyPort(t *testing.T) {
+	p, dir := newProbe(t)
+	orphan := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"status":"ok"}`) }))
+	defer orphan.Close()
+	p.Port = orphan.Listener.Addr().(*net.TCPAddr).Port
+	argv := filepath.Join(dir, "argv.jsonl")
+	t.Setenv("FAKE_ARGV", argv)
+	_, err := p.Run(8192, 0)
+	if err == nil || !strings.Contains(err.Error(), "déjà occupé") || !strings.Contains(err.Error(), strconv.Itoa(p.Port)) {
+		t.Fatalf("port occupé : %v", err)
+	}
+	if _, err := os.Stat(argv); err == nil {
+		t.Fatal("llama-server lancé malgré le port occupé")
+	}
+}
+
+// CAL-38 : l'arrêt du serveur est différé ; une panique pendant la mesure ne laisse aucun
+// llama-server en vie.
+func TestProbeStopsServerOnPanic(t *testing.T) {
+	p, _ := newProbe(t)
+	pid := 0
+	p.Mem = func(n int) (int, error) { pid = n; panic("mesure") }
+	t.Cleanup(func() { // filet si l'arrêt n'est pas différé : arrêt par PID
+		if pr, err := os.FindProcess(pid); pid != 0 && err == nil {
+			pr.Kill()
+		}
+	})
+	func() {
+		defer func() { recover() }()
+		p.Run(8192, 0)
+	}()
+	if c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(p.Port), time.Second); err == nil {
+		c.Close()
+		t.Fatal("le serveur sondé tourne encore après la panique")
 	}
 }
 
