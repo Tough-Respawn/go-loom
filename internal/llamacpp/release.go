@@ -9,6 +9,8 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,11 +47,13 @@ func (g *GitHub) client() *http.Client {
 	return g.HTTP
 }
 
-// Asset est un fichier d'une release.
+// Asset est un fichier d'une release ; Digest = « sha256:<hex> » publié par GitHub (vide
+// sur les assets anciens).
 type Asset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-	Size int64  `json:"size"`
+	Name   string `json:"name"`
+	URL    string `json:"browser_download_url"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"`
 }
 
 // Release est une release GitHub ; StableTag = tag de la stable dont le pointeur a été
@@ -294,13 +298,14 @@ func download(ctx context.Context, c *http.Client, a Asset, target string, progr
 	}
 	defer fh.Close()
 	total := int(max(resp.ContentLength, 0) >> 20)
-	buf, done := make([]byte, 1<<20), int64(0)
+	buf, done, sum := make([]byte, 1<<20), int64(0), sha256.New()
 	for {
 		n, rerr := io.ReadFull(resp.Body, buf)
 		if n > 0 {
 			if _, err := fh.Write(buf[:n]); err != nil {
 				return err
 			}
+			sum.Write(buf[:n])
 			done += int64(n)
 			if progress != nil {
 				progress(a.Name, int(done>>20), total)
@@ -316,6 +321,13 @@ func download(ctx context.Context, c *http.Client, a Asset, target string, progr
 	if resp.ContentLength > 0 && done != resp.ContentLength {
 		return fmt.Errorf("téléchargement de %s : coupé à %d/%d octets", a.Name, done, resp.ContentLength)
 	}
+	if want, ok := strings.CutPrefix(a.Digest, "sha256:"); ok {
+		if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, want) {
+			fh.Close()
+			os.Remove(target)
+			return fmt.Errorf("téléchargement de %s : empreinte SHA-256 incorrecte (attendue %s, obtenue %s) : archive supprimée, relance l'installation", a.Name, want, got)
+		}
+	}
 	return fh.Close()
 }
 
@@ -328,10 +340,35 @@ func inside(dest, name string) (string, error) {
 	return p, nil
 }
 
+// within refuse p si le vrai chemin de son plus proche ancêtre existant sort de root (un
+// lien déjà posé mène ailleurs) ; les dossiers manquants seront créés sous cet ancêtre.
+func within(root, p string) error {
+	for dir := filepath.Dir(p); ; dir = filepath.Dir(dir) {
+		real, err := filepath.EvalSymlinks(dir)
+		if errors.Is(err, fs.ErrNotExist) && filepath.Dir(dir) != dir {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if rel, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("chemin hors du dossier par un lien : %s", p)
+		}
+		return nil
+	}
+}
+
+// linkOK : cible relative sans aucun « .. » : un lien ne mène que dans le sous-arbre de
+// son propre dossier, chaînes de liens comprises (`libllama.so -> libllama.so.0` passe).
+func linkOK(target string) bool {
+	return filepath.IsLocal(target) && !strings.Contains("/"+filepath.ToSlash(target)+"/", "/../")
+}
+
 func writeFile(path string, r io.Reader, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	os.Remove(path) // un lien déjà là n'est jamais suivi
 	fh, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o600)
 	if err != nil {
 		return err
@@ -344,8 +381,20 @@ func writeFile(path string, r io.Reader, mode fs.FileMode) error {
 }
 
 // extract dépaquette un .zip ou un .tar.gz ; tout chemin qui sortirait du dossier est
-// refusé, liens symboliques compris.
+// refusé : nom lexical, vrai chemin du parent avant chaque écriture (liens déjà posés),
+// cible de lien qui remonte (chaîne `a -> .`, `a/b -> ..`).
 func extract(archive, dest string) error {
+	root, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		return err
+	}
+	target := func(name string) (string, error) {
+		p, err := inside(dest, name)
+		if err == nil {
+			err = within(root, p)
+		}
+		return p, err
+	}
 	if strings.HasSuffix(archive, ".tar.gz") {
 		fh, err := os.Open(archive)
 		if err != nil {
@@ -365,7 +414,7 @@ func extract(archive, dest string) error {
 			if err != nil {
 				return err
 			}
-			p, err := inside(dest, h.Name)
+			p, err := target(h.Name)
 			if err != nil {
 				return err
 			}
@@ -375,12 +424,11 @@ func extract(archive, dest string) error {
 			case tar.TypeReg:
 				err = writeFile(p, tr, fs.FileMode(h.Mode).Perm())
 			case tar.TypeSymlink:
-				if _, err = inside(dest, filepath.Join(filepath.Dir(h.Name), h.Linkname)); err == nil && !filepath.IsAbs(h.Linkname) {
-					os.MkdirAll(filepath.Dir(p), 0o755)
-					err = os.Symlink(h.Linkname, p)
-				} else if err == nil {
-					err = fmt.Errorf("lien absolu refusé : %s", h.Name)
+				if !linkOK(h.Linkname) {
+					return fmt.Errorf("lien refusé (cible absolue ou qui remonte) : %s -> %s", h.Name, h.Linkname)
 				}
+				os.MkdirAll(filepath.Dir(p), 0o755)
+				err = os.Symlink(h.Linkname, p)
 			}
 			if err != nil {
 				return err
@@ -393,7 +441,7 @@ func extract(archive, dest string) error {
 	}
 	defer z.Close()
 	for _, f := range z.File {
-		p, err := inside(dest, f.Name)
+		p, err := target(f.Name)
 		if err != nil {
 			return err
 		}

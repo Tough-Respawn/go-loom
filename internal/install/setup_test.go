@@ -86,6 +86,32 @@ func TestSetupOfflineReportsFailure(t *testing.T) { // CAL-02
 	}
 }
 
+// CAL-02 : local.toml illisible : arrêt avant toute écriture, erreur et chemin affichés ;
+// jamais d'étape sur une config vide (bin de l'utilisateur réécrit, « modèle en place »).
+func TestSetupStopsOnUnreadableConfig(t *testing.T) {
+	root := t.TempDir()
+	local := filepath.Join(root, "config", "local.toml")
+	broken := "[transcription]\nbin = \"C:/outils/whisper-server.exe\"\n[[[\n"
+	os.MkdirAll(filepath.Dir(local), 0o755)
+	os.WriteFile(local, []byte(broken), 0o644)
+	s, out := setupFor(t, root, true, "")
+	if code := s.Run(); code != 1 || !strings.Contains(out.String(), "config illisible") || !strings.Contains(out.String(), local) {
+		t.Fatalf("code %d, sortie :\n%s", code, out)
+	}
+	if strings.Contains(out.String(), "en place") || strings.Contains(out.String(), "[2/6]") {
+		t.Fatalf("étapes déroulées sur une config vide :\n%s", out)
+	}
+	if b, _ := os.ReadFile(local); string(b) != broken {
+		t.Fatalf("local.toml réécrit :\n%s", b)
+	}
+	if _, err := os.Stat(filepath.Join(root, "var")); err == nil {
+		t.Fatal("écriture sous var/ malgré la config illisible")
+	}
+	if st, detail := s.whisperModel(""); st == "ok" || strings.Contains(detail, "en place") {
+		t.Fatalf("modèle vide : %s %s", st, detail)
+	}
+}
+
 // CAL-13 : l'étape SearXNG compare l'image du conteneur géré au tag publié.
 func TestSetupSearxngStep(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

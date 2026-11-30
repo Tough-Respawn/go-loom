@@ -175,9 +175,6 @@ func (o Options) sonde(m config.Local) Sonde {
 // réglage final, cache ; archive le compte rendu, réussi ou non. Rien n'est écrit dans
 // la configuration :
 // Apply le fait après confirmation (CAL-50).
-//
-// ponytail: repli (aucun placement validé) après un -ngl choisi par llama-bench : la
-// sonde a tourné sur ce -ngl, mais il n'est pas écrit dans le model.toml.
 func Run(o Options) Outcome {
 	say := o.Say
 	if say == nil {
@@ -311,6 +308,14 @@ func Run(o Options) Outcome {
 		out.Changes = append(out.Changes, Change{"cache_isolation", o.Model.CacheIsolation, *out.Isolation, fmt.Sprintf("cache_isolation %v → %v (%s)", o.Model.CacheIsolation, *out.Isolation, out.IsolationText)})
 	}
 	out.Changes = append(out.Changes, placementChanges(o.Model, pr)...)
+	// Repli sous le -ngl de llama-bench (le model.toml ne pose aucun placement) : contexte
+	// et réglage final ont été mesurés sous ce -ngl, il est écrit avec eux (CAL-37, CAL-41).
+	if lb := out.Bench; pr.Elected == nil && lb != nil && lb.Err == "" && lb.Decided &&
+		o.Model.NGPULayers == nil && !o.Model.CPUMoE && o.Model.NCPUMoE == nil {
+		pl := fromFlags(lb.NGL, false, -1, cmp.Or(meta.Layers, o.Model.NLayers))
+		out.Changes = append(out.Changes, Change{"placement", pr.Before, pl,
+			fmt.Sprintf("placement %s écrit dans model.toml (-ngl %d de llama-bench, sous lequel contexte et réglage final ont été mesurés)", pl.place(), lb.NGL)})
+	}
 	// Threads de llama-bench : la sonde a tourné avec eux ; écrits si le placement ne les a
 	// pas comparés et que le model.toml n'en fixe pas (CAL-32, CAL-44).
 	if lb := out.Bench; lb != nil && lb.Err == "" && len(lb.ThreadsTried) > 1 && o.Model.Threads == 0 &&

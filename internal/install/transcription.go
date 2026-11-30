@@ -122,6 +122,10 @@ func (s *Setup) setWhisper(bin, detail string) (string, string) {
 // whisperModel télécharge le modèle configuré (nom de fichier du dépôt ggerganov/whisper.cpp)
 // s'il manque, reprise d'un fichier partiel comprise, puis pose [transcription] model.
 func (s *Setup) whisperModel(model string) (string, string) {
+	if model == "" {
+		s.say("  [attention] [transcription] model vide : renseigne un modèle ggml de %s.", whisperRepo)
+		return "manuel", "[transcription] model vide"
+	}
 	path := model
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(s.Root, path)

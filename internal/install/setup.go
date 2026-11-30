@@ -197,6 +197,13 @@ func (s *Setup) setLocal(table, key string, v any) error {
 // Run déroule les étapes et rend le code de sortie : 1 si une étape a échoué.
 func (s *Setup) Run() int {
 	s.defaults()
+	// Config illisible : arrêt avant toute écriture ; les étapes liraient sinon une config
+	// vide (bin de l'utilisateur réécrit, chemins vides jugés « en place »).
+	if _, err := config.Load(s.Root); err != nil {
+		s.say("[échec] config illisible (%s) : %v", config.LocalPath(s.Root), err)
+		s.say("Corrige ce fichier (ou retire-le), puis relance : rien n'a été écrit.")
+		return 1
+	}
 	os.MkdirAll(filepath.Join(s.Root, "var", "logs"), 0o755)
 	if f, err := os.Create(filepath.Join(s.Root, "var", "logs", "setup.log")); err == nil {
 		s.log = f

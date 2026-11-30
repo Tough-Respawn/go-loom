@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -198,6 +200,40 @@ func TestInstallExtractsAndVerifies(t *testing.T) { // CAL-06
 	}
 	if _, err := os.Stat(filepath.Join(dest, "evil.txt")); err == nil {
 		t.Fatal("fichier écrit hors du dossier de la build")
+	}
+}
+
+// CAL-06 : le `digest` des assets GitHub (`sha256:…`) est vérifié ; un écart supprime
+// l'archive et n'extrait rien.
+func TestInstallChecksDigest(t *testing.T) {
+	g, gh, base := newGitHub(t)
+	self, _ := os.Executable()
+	exe, _ := os.ReadFile(self)
+	archive := zipWith(t, exeName(), exe)
+	g.files["/z.zip"] = archive
+	t.Setenv("GOLOOM_FAKE_VERSION", "version: 9100 (abc)\n")
+	release := func(digest string) {
+		g.releases["/repos/ggml-org/llama.cpp/releases/latest"] = map[string]any{"tag_name": "b9100", "assets": []any{
+			map[string]any{"name": "llama-b9100-bin-win-vulkan-x64.zip", "browser_download_url": base + "/z.zip", "size": len(archive), "digest": digest}}}
+	}
+	dest := t.TempDir()
+	release("sha256:" + strings.Repeat("0", 64))
+	r, err := gh.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = gh.Install(context.Background(), Select(r, "windows", "x64", false), dest, nil)
+	if err == nil || !strings.Contains(err.Error(), "empreinte SHA-256") {
+		t.Fatalf("empreinte fausse acceptée : %v", err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dest, "b9100")); len(left) != 0 {
+		t.Fatalf("archive ou contenu restés : %v", left)
+	}
+	sum := sha256.Sum256(archive)
+	release("sha256:" + hex.EncodeToString(sum[:]))
+	r, _ = gh.Latest(context.Background())
+	if _, _, err := gh.Install(context.Background(), Select(r, "windows", "x64", false), dest, nil); err != nil {
+		t.Fatalf("bonne empreinte : %v", err)
 	}
 }
 

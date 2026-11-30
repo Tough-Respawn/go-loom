@@ -1,6 +1,7 @@
 package calib
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,5 +118,62 @@ func TestRunLlamaBenchFeedsProbe(t *testing.T) { // CAL-32 : point de départ de
 	}
 	if arch, _ := os.ReadFile(out.Archive); !strings.Contains(string(arch), `"ngl_decide": true`) {
 		t.Fatalf("archive : %s", arch)
+	}
+}
+
+// failPlaced : toute mesure d'un placement candidat (model.toml qui pose un -ngl) lève ;
+// la sonde sur les flags de l'exécutant tourne.
+type failPlaced struct {
+	fakeSonde
+	m config.Local
+}
+
+func (f *failPlaced) Run(ctx, depth int) (Point, error) {
+	if f.m.NGPULayers != nil && depth > 0 {
+		return Point{}, errors.New("health timeout")
+	}
+	return f.fakeSonde.Run(ctx, depth)
+}
+
+// CAL-37, CAL-41 : repli après un -ngl décidé par llama-bench ; le contexte a été mesuré et
+// validé sous ce -ngl, il est écrit avec lui (sinon l'exécutant repasserait en automatique).
+func TestRunFallbackWritesBenchNGL(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "models", "local", "text", "m")
+	os.MkdirAll(dir, 0o755)
+	tinyGGUF(t, filepath.Join(dir, "m.gguf"), 26)
+	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("filename = \"m.gguf\"\ncontext = 16384\n"), 0o644)
+	m := config.Local{ID: "m", Dir: dir, Filename: "m.gguf", NLayers: 26, Context: 16384}
+	var seen []config.Local
+	o := Options{Root: root, Model: m, Server: config.Server{NParallel: 1, HeadroomMB: 640}, WeightsMB: 8192,
+		HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 6144, FreeMB: 6000, Threads: 12}, RAMTotalMB: 32768, Source: "go-loom setup",
+		LlamaBench: "llama-bench", Sonde: func(m config.Local) Sonde {
+			seen = append(seen, m)
+			return &failPlaced{fakeSonde{fakeProbe{tg: golden()}, 721, 6}, m}
+		},
+		BenchRunner: func(bin string, args []string, total int, say func(string)) ([]benchRow, error) {
+			var rows []benchRow
+			for _, gs := range strings.Split(args[slices.Index(args, "-ngl")+1], ",") {
+				g, _ := strconv.Atoi(gs)
+				rows = append(rows, benchRow{6, g, "pp", 500}, benchRow{6, g, "tg", 5 + float64(g)})
+			}
+			return rows, nil
+		}}
+	out := Run(o)
+	if out.Err != "" || out.Bench == nil || out.Bench.NGL != 17 || !out.Bench.Decided || out.Placement.Elected != nil {
+		t.Fatalf("repli : %+v %+v", out.Bench, out)
+	}
+	if last := seen[len(seen)-1]; last.NGPULayers != nil {
+		t.Fatalf("la calibration du repli tourne sur les flags de l'exécutant : %+v", last)
+	}
+	if err := Apply(o, out); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "model.toml"))
+	if s := string(b); !strings.Contains(s, fmt.Sprintf("context = %d", out.Calib.Context)) || !strings.Contains(s, "n_gpu_layers = 17") {
+		t.Fatalf("contexte mesuré sous -ngl 17, model.toml :\n%s\nverdict :\n%s", s, strings.Join(out.Verdict, "\n"))
+	}
+	if text := strings.Join(out.Verdict, "\n"); !strings.Contains(text, "llama-bench") || !strings.Contains(text, "-ngl 17") {
+		t.Fatalf("verdict :\n%s", text)
 	}
 }

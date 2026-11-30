@@ -5,8 +5,10 @@ package hf
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -332,24 +334,49 @@ func partial(dir, name string) string {
 	return filepath.Join(dir, ".cache", "huggingface", "download", filepath.FromSlash(name)+".incomplete")
 }
 
+// lfsSHA256 : empreinte LFS annoncée par Hugging Face (`X-Linked-Etag` de la réponse ou
+// de la redirection vers le CDN) ; "" hors LFS.
+func lfsSHA256(resp *http.Response) string {
+	for r := resp; r != nil; {
+		if v := strings.ToLower(strings.Trim(r.Header.Get("X-Linked-Etag"), `"`)); len(v) == 64 {
+			if _, err := hex.DecodeString(v); err == nil {
+				return v
+			}
+		}
+		if r.Request == nil {
+			break
+		}
+		r = r.Request.Response
+	}
+	return ""
+}
+
 // Fetch télécharge <dossier>/<name> s'il manque, en reprenant un fichier partiel par
-// une requête `Range`. Fichier présent : aucun accès réseau.
-//
-// ponytail: pas de contrôle sha256 après téléchargement (« À trancher » de 04).
+// une requête `Range` gardée par `If-Range` (validateur de la version commencée, à côté
+// du partiel) ; haché au fil de l'eau et comparé au SHA-256 LFS, écart : partiel
+// supprimé, erreur. Partiel déjà complet (416) : vérifié puis renommé. Fichier présent :
+// aucun accès réseau.
 func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 	target := filepath.Join(dir, filepath.FromSlash(name))
 	if _, err := os.Stat(target); err == nil {
 		return nil
 	}
 	part := partial(dir, name)
+	tag := part + ".etag"
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		return err
 	}
-	fh, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o644)
+	fh, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer fh.Close()
+	discard := func(why string) error {
+		fh.Close()
+		os.Remove(part)
+		os.Remove(tag)
+		return fmt.Errorf("%s : fichier partiel supprimé, relance le téléchargement", why)
+	}
 	have, err := fh.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -361,34 +388,58 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 	req.Header.Set("User-Agent", "loom")
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+		if v, err := os.ReadFile(tag); err == nil && len(v) > 0 {
+			req.Header.Set("If-Range", string(v))
+		}
 	}
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	want, sum := lfsSHA256(resp), sha256.New()
 	switch resp.StatusCode {
-	case http.StatusPartialContent:
-	case http.StatusOK: // reprise refusée : on repart de zéro
+	case http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && want == "" && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", have) {
+			return discard(fmt.Sprintf("fichier partiel de %s incohérent avec le serveur (HTTP 416)", name))
+		}
+		if _, err := io.Copy(sum, io.NewSectionReader(fh, 0, have)); err != nil {
+			return err
+		}
+	case http.StatusOK: // reprise refusée ou version changée (If-Range) : on repart de zéro
 		if err := fh.Truncate(0); err != nil {
 			return err
 		}
-		if have, err = fh.Seek(0, io.SeekStart); err != nil {
+		if _, err := fh.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("HTTP %d sur %s", resp.StatusCode, req.URL)
 	}
-	n, err := io.CopyBuffer(fh, resp.Body, make([]byte, 1<<20))
-	if err != nil {
-		return err
+	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		// Validateur fort de la version servie : ETag, sinon Last-Modified.
+		v := resp.Header.Get("ETag")
+		if v == "" || strings.HasPrefix(v, "W/") {
+			v = resp.Header.Get("Last-Modified")
+		}
+		if v != "" {
+			os.WriteFile(tag, []byte(v), 0o644)
+		}
+		n, err := io.CopyBuffer(io.MultiWriter(fh, sum), resp.Body, make([]byte, 1<<20))
+		if err != nil {
+			return err
+		}
+		if resp.ContentLength >= 0 && n != resp.ContentLength {
+			return io.ErrUnexpectedEOF
+		}
 	}
-	if resp.ContentLength >= 0 && n != resp.ContentLength {
-		return io.ErrUnexpectedEOF
+	if got := hex.EncodeToString(sum.Sum(nil)); want != "" && got != want {
+		return discard(fmt.Sprintf("empreinte SHA-256 de %s incorrecte (attendue %s, obtenue %s)", name, want, got))
 	}
 	if err := fh.Close(); err != nil {
 		return err
 	}
+	os.Remove(tag)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}

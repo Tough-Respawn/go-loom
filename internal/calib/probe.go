@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -85,6 +86,13 @@ type server struct {
 }
 
 func (p *ServerProbe) start(m config.Local, ctx int) (*server, error) {
+	// Port déjà pris (llama-server orphelin) : son /health ferait passer la sonde pour
+	// prête, et sa VRAM fausserait la mémoire mesurée ; refus plutôt qu'un autre port.
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p.port()), time.Second); err == nil {
+		c.Close()
+		return nil, fmt.Errorf("chargement refusé à ctx=%d : port %d déjà occupé avant le lancement de la sonde (llama-server orphelin ?) ; "+
+			"arrête ce processus puis relance la calibration", ctx, p.port())
+	}
 	args := p.args(m, ctx)
 	if p.MemoryMode() == "ram_delta" {
 		p.ramBefore = runtime.RAMAvailableMB()
@@ -245,35 +253,31 @@ const phrase = "La pente mesurée vaut mieux que la formule du header. "
 
 // Run : serveur neuf au contexte ctx, mémoire lue après /health ; depth > 0 : warmup
 // jetable puis mesure des débits à cette profondeur (2 requêtes /completion en tout).
-func (p *ServerProbe) Run(ctx, depth int) (Point, error) {
+func (p *ServerProbe) Run(ctx, depth int) (pt Point, err error) {
 	s, err := p.start(p.Model, ctx)
 	if err != nil {
 		return Point{}, err
 	}
-	pt := Point{Ctx: ctx}
-	err = func() error {
-		if pt.MemMB, err = p.memory(s); err != nil {
-			return err
-		}
-		if depth <= 0 {
-			return nil
-		}
-		if _, err := p.completion(strings.Repeat(phrase, 40), 16, false, -1); err != nil {
-			return err
-		}
-		perRep := p.tokens(phrase)
-		d := min(depth, ctx-96-256)
-		t, err := p.completion(strings.Repeat(phrase, max(4, d/max(1, perRep))), 96, false, -1)
-		if err != nil {
-			return err
-		}
-		pt.TG, pt.PP = math.Round(t.TG*10)/10, math.Round(t.PP*10)/10
-		pt.PromptN, pt.PredictedN = t.PromptN, t.PredictedN
-		return nil
+	pt = Point{Ctx: ctx}
+	defer func() { // arrêt différé : une panique ne laisse aucun serveur en vie
+		cp := ParseCheckpoints(p.stop(s))
+		pt.Check = &cp
 	}()
-	cp := ParseCheckpoints(p.stop(s))
-	pt.Check = &cp
-	return pt, err
+	if pt.MemMB, err = p.memory(s); err != nil || depth <= 0 {
+		return pt, err
+	}
+	if _, err := p.completion(strings.Repeat(phrase, 40), 16, false, -1); err != nil {
+		return pt, err
+	}
+	perRep := p.tokens(phrase)
+	d := min(depth, ctx-96-256)
+	t, err := p.completion(strings.Repeat(phrase, max(4, d/max(1, perRep))), 96, false, -1)
+	if err != nil {
+		return pt, err
+	}
+	pt.TG, pt.PP = math.Round(t.TG*10)/10, math.Round(t.PP*10)/10
+	pt.PromptN, pt.PredictedN = t.PromptN, t.PredictedN
+	return pt, nil
 }
 
 // Isolation : un slot, contexte 4096 ; A, puis B sans préfixe commun, puis A + suffixe ;
