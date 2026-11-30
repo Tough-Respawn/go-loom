@@ -9,10 +9,11 @@ function Spark({ values }) {
   return html`<svg class="spark" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><polyline points=${pts} /></svg>`;
 }
 
-function Bar({ used, total }) {
+// Bar : used et total dans l'unité de /sysmon, per = nombre de ces unités par Go (WEB-52).
+function Bar({ used, total, per }) {
   if (used == null || !total) return html`<span class="muted">n/d</span>`;
   const pct = Math.min(100, (used / total) * 100);
-  return html`<span class="mbar"><span style=${{ width: pct + '%' }} /></span><span class="mono">${used.toFixed(1)}/${total.toFixed(0)}G</span>`;
+  return html`<span class="mbar"><span style=${{ width: pct + '%' }} /></span><span class="mono">${(used / per).toFixed(1)}/${(total / per).toFixed(1)} Go</span>`;
 }
 
 const gpuName = (n) => (n || '').replace(/^(NVIDIA GeForce|AMD Radeon|Intel\(R\))\s*/i, '');
@@ -47,8 +48,8 @@ export function Monitor({ visible }) {
     <div class="mon-head">${g.name ? gpuName(g.name) : 'GPU indisponible'}${g.temp != null ? ` · ${g.temp}°C` : ''}${g.power != null ? ` · ${g.power} W` : ''}</div>
     <div class="mon-row"><span>CPU</span><${Spark} values=${hist.cpu} /><span>${d.cpu != null ? Math.round(d.cpu) + '%' : 'n/d'}</span></div>
     ${g.util != null ? html`<div class="mon-row"><span>GPU</span><${Spark} values=${hist.gpu} /><span>${Math.round(g.util)}%</span></div>` : null}
-    <div class="mon-row"><span>RAM</span><${Bar} used=${d.ram?.used} total=${d.ram?.total} /></div>
-    ${g.mem_total ? html`<div class="mon-row"><span>VRAM</span><${Bar} used=${g.mem_used} total=${g.mem_total} /></div>` : null}
+    <div class="mon-row"><span>RAM</span><${Bar} used=${d.ram?.used} total=${d.ram?.total} per=${2 ** 30} /></div>
+    ${g.mem_total ? html`<div class="mon-row"><span>VRAM</span><${Bar} used=${g.mem_used} total=${g.mem_total} per=${1024} /></div>` : null}
     ${dl.length ? html`<div class="mon-row"><span>DDL</span><span class="mbar"><span style=${{ width: (dl[0].pct || 0) + '%' }} /></span>
       <span>${dl[0].pct != null ? Math.round(dl[0].pct) + '%' : `${Math.round(dl[0].done_mb)} Mo`}</span></div>
       <div class="muted small">téléchargement · ${dl[0].id}${dl.length > 1 ? ` (+${dl.length - 1})` : ''}</div>` : null}

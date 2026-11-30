@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
 	"github.com/Tough-Respawn/go-loom/internal/mcp/mcptest"
+	"github.com/Tough-Respawn/go-loom/internal/session"
 )
 
 // toolResults rend les messages tool de toutes les requêtes reçues : titre et réflexion
@@ -83,11 +85,20 @@ func TestBinaryDispatchAgent(t *testing.T) {
 		t.Fatalf("résultats : parent %q, note %q", tool["p1"], tool["s2"])
 	}
 	sid := sessionIDFromSSE(t, base)
-	raw, _ := os.ReadFile(filepath.Join(root, "var", "sessions", sid, "session.json"))
+	// session.json est remplacé en fond (fin de tour) : sous Windows une lecture peut tomber
+	// sur le fichier verrouillé ; relire jusqu'à 5 s.
+	var raw []byte
 	var sess struct {
 		Conversation struct{ Notes []string } `json:"conversation"`
 	}
-	if json.Unmarshal(raw, &sess); len(sess.Conversation.Notes) != 1 || sess.Conversation.Notes[0] != "vu a.py" {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		raw, _ = session.ReadRetry(filepath.Join(root, "var", "sessions", sid, "session.json"))
+		sess.Conversation.Notes = nil
+		if json.Unmarshal(raw, &sess); len(sess.Conversation.Notes) == 1 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if len(sess.Conversation.Notes) != 1 || sess.Conversation.Notes[0] != "vu a.py" {
 		t.Fatalf("notes de la session : %s", raw)
 	}
 	tl, err := http.Get(base + "session/" + sid + "/timeline")

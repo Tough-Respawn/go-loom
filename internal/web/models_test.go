@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -184,8 +185,9 @@ func TestAdminMachineAndMonitor(t *testing.T) { // WEB-51, WEB-52
 
 func toStrings(v any) []string {
 	var out []string
-	for _, x := range v.([]any) {
-		out = append(out, x.(string))
+	l, _ := v.([]any) // absent : liste vide, l'échec reste lisible
+	for _, x := range l {
+		out = append(out, fmt.Sprint(x))
 	}
 	return out
 }
@@ -235,12 +237,17 @@ func TestAdminRemotesHotMount(t *testing.T) { // WEB-49, WEB-48, MOD-37
 }
 
 // MOD-07 : les modèles image et vidéo sont listés supprimables ; seule leur définition part.
+// WEB-48 : `label` décrit le modèle sans répéter l'id, libellé humain du model.toml en tête.
 func TestRemovableListsImageAndVideo(t *testing.T) {
 	h, root := adminServer(t, nil, nil)
 	for kind, id := range map[string]string{"image": "sdxl", "video": "wan"} {
 		dir := filepath.Join(root, "models", "local", kind, id)
 		os.MkdirAll(dir, 0o755)
-		os.WriteFile(filepath.Join(dir, "model.toml"), []byte("label = \"L\"\n"), 0o644)
+		toml := "label = \"SDXL Base (image)\"\n"
+		if kind == "video" {
+			toml = "" // sans label : l'id tient lieu de libellé, pas répété
+		}
+		os.WriteFile(filepath.Join(dir, "model.toml"), []byte(toml), 0o644)
 		os.WriteFile(filepath.Join(dir, "workflow.json"), []byte("{}"), 0o644)
 	}
 	if err := h.(*server).reload(); err != nil {
@@ -253,7 +260,7 @@ func TestRemovableListsImageAndVideo(t *testing.T) {
 		got[m["id"].(string)] = m
 	}
 	img, vid := got["sdxl"], got["wan"]
-	if img["kind"] != "image" || img["label"] != "image (ComfyUI), définition seule" || img["busy"] != false {
+	if img["kind"] != "image" || img["label"] != "SDXL Base (image), ComfyUI, définition seule" || img["busy"] != false {
 		t.Fatalf("image : %v", body.Models)
 	}
 	if vid["kind"] != "video" || vid["label"] != "video (ComfyUI), définition seule" {

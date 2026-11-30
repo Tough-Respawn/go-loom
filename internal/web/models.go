@@ -595,7 +595,11 @@ func (s *server) removable(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"id": rm.ID, "kind": "remote", "label": "distant, " + rm.Model, "busy": s.busyModel(rm.ID), "is_default": rm.ID == cfg.DefaultModel})
 	}
 	for _, m := range cfg.Media { // définition seule : les poids ComfyUI sont partagés
-		out = append(out, map[string]any{"id": m.ID, "kind": m.Kind, "label": m.Kind + " (ComfyUI), définition seule", "busy": s.busyModel(m.ID)})
+		label := m.Kind + " (ComfyUI), définition seule"
+		if m.Label != "" && m.Label != m.ID { // libellé humain du model.toml (l'id le remplace à défaut)
+			label = m.Label + ", ComfyUI, définition seule"
+		}
+		out = append(out, map[string]any{"id": m.ID, "kind": m.Kind, "label": label, "busy": s.busyModel(m.ID)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"models": out})
 }

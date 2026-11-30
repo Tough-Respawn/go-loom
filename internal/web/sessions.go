@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
@@ -80,15 +81,18 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 	if l := s.focused(false); l != nil {
 		l.mu.Lock()
 		conv = l.s.Conv
-		conv.Messages = slices.Clone(conv.Messages)
+		conv.Messages, conv.ActiveTools = slices.Clone(conv.Messages), slices.Clone(conv.ActiveTools)
+		conv.DisabledSkills, conv.SkillOverrides = slices.Clone(conv.DisabledSkills), maps.Clone(conv.SkillOverrides)
 		init = map[string]any{"active_session": l.id, "title": l.s.Title, "workspace": l.s.Workspace}
 		l.mu.Unlock()
 	} else {
-		conv.Model = s.defaultModel()
+		conv.Model, conv.ActiveTools = s.defaultModel(), append([]string{}, s.o.Enabled...) // comme une session neuve
 	}
 	init["messages"], init["thinking"], init["local_only"] = conv.Messages, conv.Thinking, conv.LocalOnly
 	init["usage_totals"], init["model"] = s.totals(&conv), conv.Model
 	init["sessions"], init["sessions_root"] = s.rows(), s.o.SessionsDir
+	init["tools"], init["active_tools"] = s.availableTools(), conv.ActiveTools
+	init["skills"] = s.skillRows(conv.DisabledSkills, conv.SkillOverrides)
 	b, _ := json.Marshal(init) // échappe < en < : le bloc ne peut pas fermer sa balise
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -113,7 +117,7 @@ func (s *server) sessionState(w http.ResponseWriter, r *http.Request) {
 	c := &l.s.Conv
 	st := map[string]any{"id": l.id, "title": l.s.Title, "workspace": l.s.Workspace, "messages": slices.Clone(c.Messages),
 		"thinking": c.Thinking, "local_only": c.LocalOnly, "model": c.Model, "active_tools": slices.Clone(c.ActiveTools),
-		"usage_totals": s.totals(c)}
+		"disabled_skills": slices.Clone(c.DisabledSkills), "usage_totals": s.totals(c)}
 	l.mu.Unlock()
 	st["has_timeline"] = s.store.HasTimeline(l.id)
 	writeJSON(w, http.StatusOK, st)
@@ -442,11 +446,16 @@ func (s *server) setTools(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, s.toolsFragment(names))
 }
 
-func (s *server) toolsFragment(active []string) string {
-	avail := s.o.Available
-	if len(avail) == 0 {
-		avail = s.o.Enabled
+// availableTools : outils proposés au panneau Outils ([tools] enabled à défaut).
+func (s *server) availableTools() []string {
+	if len(s.o.Available) == 0 {
+		return append([]string{}, s.o.Enabled...)
 	}
+	return s.o.Available
+}
+
+func (s *server) toolsFragment(active []string) string {
+	avail := s.availableTools()
 	var b strings.Builder
 	b.WriteString(`<div id="tools-panel">`)
 	for _, n := range avail {

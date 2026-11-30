@@ -54,6 +54,9 @@ function restoreLayout() {
     if (first && !S.order.includes(first)) S.order.push(first);
   }
   for (const sid of S.order) tabFor(sid);
+  // Outils et skills de la session focus connus dès le premier rendu, avant /session_state.
+  const focusTab = S.tabs.get(active);
+  if (focusTab) Object.assign(focusTab, { activeTools: INIT.active_tools || [], disabledSkills: (INIT.skills || []).filter((s) => !s.enabled).map((s) => s.name) });
   if (S.focus && S.focus !== INIT.active_session) activate(S.focus);
 }
 

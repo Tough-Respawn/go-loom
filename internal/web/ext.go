@@ -33,6 +33,21 @@ func (s *server) subagentCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"state": state})
 }
 
+// skillRows : liste du panneau Skills embarquée dans la page (WEB-30), plugins compris ;
+// `enabled` et `has_override` selon la session.
+func (s *server) skillRows(disabled []string, overrides map[string]string) []map[string]any {
+	out := []map[string]any{}
+	if s.o.SkillStore == nil {
+		return out
+	}
+	for _, sk := range s.o.SkillStore.All() {
+		_, over := overrides[sk.Name]
+		out = append(out, map[string]any{"name": sk.Name, "description": sk.Description, "origin": sk.Origin,
+			"enabled": !slices.Contains(disabled, sk.Name), "has_override": over})
+	}
+	return out
+}
+
 // findSkill rend le skill de nom exact, ou répond 404.
 func (s *server) findSkill(w http.ResponseWriter, name string) (skills.Skill, bool) {
 	if s.o.SkillStore != nil {

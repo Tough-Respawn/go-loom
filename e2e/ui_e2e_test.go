@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -26,7 +28,12 @@ func openUI(t *testing.T, fake *fakellm.Server) (context.Context, string) {
 	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
 		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
 	base := start(t, buildBinary(t), root)
+	return browse(t, base), base
+}
 
+// browse ouvre base dans Chrome et attend le composeur (test sauté sans Chrome).
+func browse(t *testing.T, base string) context.Context {
+	t.Helper()
 	actx, acancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.DisableGPU)...)
 	t.Cleanup(acancel)
 	ctx, cancel := chromedp.NewContext(actx)
@@ -39,7 +46,31 @@ func openUI(t *testing.T, fake *fakellm.Server) (context.Context, string) {
 		}
 		t.Fatal(err)
 	}
-	return ctx, base
+	return ctx
+}
+
+// reload recharge la page et attend le composeur.
+func reload(t *testing.T, ctx context.Context, base string) {
+	t.Helper()
+	if err := chromedp.Do(ctx, chromedp.Navigate(base), chromedp.WaitVisible(chromedp.CSS("textarea"))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// postForm envoie un formulaire hors du navigateur et rend la réponse JSON.
+func postForm(t *testing.T, u string, form url.Values) map[string]any {
+	t.Helper()
+	resp, err := http.PostForm(u, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out := map[string]any{}
+	json.NewDecoder(resp.Body).Decode(&out) // réponse HTML (POST /tools) : carte vide
+	if resp.StatusCode >= 300 {
+		t.Fatalf("POST %s : %d", u, resp.StatusCode)
+	}
+	return out
 }
 
 // send tape msg dans le composeur et appuie sur Entrée dans la même image.
@@ -166,4 +197,93 @@ func TestCSPBlocksExfiltrationImage(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("le navigateur a contacté le serveur témoin %d fois (exfiltration)", n)
 	}
+}
+
+// unfold déplie les sections repliées de la barre latérale (Skills, Outils).
+const unfold = `(() => { document.querySelectorAll('.fold-btn[aria-expanded=false]').forEach((b) => b.click()); return true; })()`
+
+// WEB-30, UI-66, UI-70 : dès le chargement, le panneau liste tous les outils proposés
+// (cochés selon la session focus) et les skills ; un onglet ouvert ensuite coche les siens.
+func TestSidebarListsToolsAndSkillsAtLoad(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	ctx, base := openUI(t, fake)
+	postForm(t, base+"session/new", url.Values{"title": {"A"}})
+	postForm(t, base+"tools", url.Values{"tool": {"list_dir"}}) // session focus : A
+	postForm(t, base+"skills", url.Values{"skill": {"debugging"}})
+	b := postForm(t, base+"session/new", url.Values{"title": {"B"}})["id"].(string)
+	resp, err := http.Get(base + "session_state?id=" + b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		ActiveTools []string `json:"active_tools"`
+	}
+	json.NewDecoder(resp.Body).Decode(&st)
+	resp.Body.Close()
+	reload(t, ctx, base)
+	waitJS(t, ctx, unfold, "sections dépliées")
+	waitJS(t, ctx, fmt.Sprintf(`(() => { const rows = [...document.querySelectorAll('.tool-row')];
+		const on = rows.filter((r) => r.querySelector('input').checked).length;
+		const skills = [...document.querySelectorAll('.skill-row input:checked')].map((i) => i.getAttribute('aria-label'));
+		return on === %d && rows.some((r) => r.textContent.includes('install_plugin'))
+			&& skills.join() === 'code-review,debugging,trust-boundary'; })()`, len(st.ActiveTools)),
+		"outils proposés (cochés selon B) et skills listés au chargement")
+	waitJS(t, ctx, `(() => { const o = [...document.querySelectorAll('.session-open')].find((x) => x.querySelector('.session-title').textContent === 'A');
+		if (!o) return false; o.click(); return true; })()`, "ouverture de A")
+	waitJS(t, ctx, `(() => { const on = [...document.querySelectorAll('.tool-row input:checked')].map((i) => i.parentElement.textContent.trim());
+		const skills = [...document.querySelectorAll('.skill-row input:checked')].map((i) => i.getAttribute('aria-label'));
+		return on.join() === 'list_dir' && skills.join() === 'debugging'; })()`, "outils et skills actifs de A")
+}
+
+// WEB-48, UI-58 : « Gérer les modèles » montre l'id de chaque modèle, puis sa description.
+func TestManageShowsModelIDs(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	ctx, _ := openUI(t, fake)
+	clickText(t, ctx, "gérer")
+	waitJS(t, ctx, `[...document.querySelectorAll('.list-row')].some((r) => r.querySelector('b')?.textContent === 'fake'
+		&& r.textContent.includes('distant, fake-model'))`, "id du distant en gras, suivi de sa description")
+}
+
+// UI-57, WEB-52 : le moniteur affiche la RAM (octets) et la VRAM (Mo) en Go, une décimale.
+func TestMonitorShowsGigabytes(t *testing.T) {
+	root, bin := t.TempDir(), buildBinary(t)
+	// [server] bin : un fichier existant, sinon la machine est « à installer » ; port libre :
+	// aucun serveur modèle n'y répond, rien n'est amorcé.
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf("[chat]\nweb_port = %d\n[server]\nport = %d\nbin = %q\n",
+		freePort(t), freePort(t), filepath.ToSlash(bin)))
+	writeFile(t, filepath.Join(root, "models", "local", "text", "ok", "model.toml"),
+		"repo = \"org/ok\"\nfilename = \"ok.gguf\"\nn_layers = 4\nsize_mb = 1\ncontext = 8192\n") // calibré : aucun avertissement avant l'URL
+	base := start(t, bin, root)
+	postForm(t, base+"session/new", nil) // modèle local : moniteur affiché
+	ctx := browse(t, base)
+	waitJS(t, ctx, `(() => { const rows = [...document.querySelectorAll('.mon-row')].filter((r) => ['RAM', 'VRAM'].includes(r.firstElementChild.textContent));
+		return rows.length > 0 && rows.every((r) => /^\d+\.\d\/\d+\.\d Go$/.test(r.lastElementChild.textContent)); })()`, "RAM et VRAM en Go")
+}
+
+// UI-26 : une réponse transférée s'affiche en Markdown rendu, CRLF compris ; un message
+// tapé reste du texte brut.
+func TestHandoffBubbleRendersMarkdown(t *testing.T) {
+	var replies []fakellm.Reply
+	for range 8 { // tours, titres : tout répond le même Markdown
+		replies = append(replies, fakellm.Reply{Text: []string{"## Titre\r\n\r\n**gras** et `code`"}})
+	}
+	fake := fakellm.Start(replies...)
+	defer fake.Close()
+	ctx, base := openUI(t, fake)
+	a := postForm(t, base+"session/new", url.Values{"title": {"A"}})["id"].(string)
+	b := postForm(t, base+"session/new", url.Values{"title": {"B"}})["id"].(string)
+	tabs, _ := json.Marshal([]string{a, b})
+	waitJS(t, ctx, fmt.Sprintf(`localStorage.setItem('loomTabs', %q) || true`, tabs), "deux onglets mémorisés")
+	reload(t, ctx, base) // B (focus) affiché, A ouvert en onglet
+	send(t, ctx, "**tapé**")
+	waitJS(t, ctx, `(() => { const u = document.querySelector('.user-msg'); return !!u && !u.querySelector('.md')
+		&& u.querySelector('.user-text')?.textContent === '**tapé**'; })()`, "message tapé en texte brut")
+	clickText(t, ctx, "→ envoyer")
+	clickText(t, ctx, "Ouvrir")
+	waitJS(t, ctx, `(() => { const u = [...document.querySelectorAll('.user-msg')].find((x) => x.textContent.includes('transféré depuis'));
+		const md = u?.querySelector('.md');
+		return !!md && md.querySelector('h2')?.textContent === 'Titre' && md.querySelector('strong')?.textContent === 'gras'
+			&& !md.textContent.includes('##') && !md.innerHTML.includes('\r'); })()`, "bulle transférée en Markdown rendu")
 }
