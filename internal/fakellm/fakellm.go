@@ -1,4 +1,4 @@
-// Package fakellm est le faux serveur modèle du banc de test (docs/spec/README.md) :
+// Package fakellm est le faux serveur modèle du banc de test (spec, README) :
 // un serveur OpenAI-compatible local dont les réponses sont scriptées et qui
 // enregistre chaque requête reçue.
 package fakellm

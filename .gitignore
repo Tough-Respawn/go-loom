@@ -12,6 +12,8 @@ var/
 # Données locales d'un lancement depuis la racine du dépôt.
 /config/
 /models/
+# Spec privée : dépôt go-loom-docs (GitLab privé), cloné ici à part.
+/docs/
 # Traces de playwright-mcp.
 .playwright-mcp/
 # Secrets du compose.yaml (SEARXNG_SECRET).
