@@ -40,9 +40,28 @@ Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, nav
 - **sécurité** : écoute sur `127.0.0.1` seulement, refus des autres hôtes (DNS rebinding),
   garde CSRF, deny-list, anti-SSRF, frontière de confiance, session privée.
 
-Couvert par les tests seulement : `serve_and_check` et `monitor`, reprise à chaud du cache
-KV (coupée par défaut, comme dans Loom), un modèle MoE, une machine sans GPU, la boîte de
-choix de dossier à l'écran, la variante CUDA de whisper, une URL YouTube sans sous-titres.
+Vérifié en exécution réelle le 2026-11-30 (même machine) :
+
+- **`serve_and_check`** (glm-4.7-flash) : le modèle écrit un `server.js` Node, le lance et
+  vérifie la page (titre, 3 éléments, 0 erreur console) en 3,4 s ; le serveur reste actif
+  après le tour, puis meurt à l'arrêt de go-loom, même un serveur qui ignore Ctrl+C
+  (contrôlé par PID) ;
+- **`monitor`** : sur un script qui écrit une ligne toutes les 2 s, les lignes arrivées
+  entre deux tours entrent dans le fil au tour suivant (paires `monitor_event_*` dans
+  `session.json`) ; pendant un tour, elles le relancent (AGT-31) ; le processus surveillé
+  meurt à l'arrêt de go-loom ;
+- **modèle MoE local** : Ornith 1.5 35B-A3B Q8 (36 Go, `cpu_moe`, mmproj) lancé par
+  go-loom : prêt en 3 min 26 s (poids en RAM 54 s, préchauffage de llama.cpp 2 min 20 s),
+  5 352 Mo de VRAM au pic (toute la carte), 41 585 Mo privés pour `llama-server`, prefill
+  82 t/s sur 9 614 tokens, génération 6,7 t/s (CPU partagé, à 100 % pendant la mesure) ;
+  tour suivant servi depuis le cache (9 610 tokens) ;
+- **`read_image`** avec ce modèle local (vision par mmproj) : formes et couleurs justes.
+
+Couvert par les tests seulement : reprise à chaud du cache KV (coupée par défaut, comme
+dans Loom), `read_image` avec un modèle distant (aucun distant à vision configuré), une
+machine sans GPU, la boîte de choix de dossier à l'écran, la variante CUDA de whisper, une
+URL YouTube sans sous-titres. Non vérifié : le sort des processus lancés par les outils
+quand go-loom est tué de force (`taskkill /F`).
 
 `web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué par son
 anti-robot.
