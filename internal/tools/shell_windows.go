@@ -15,6 +15,7 @@ var (
 	createJob    = kernel32.NewProc("CreateJobObjectW")
 	assignJob    = kernel32.NewProc("AssignProcessToJobObject")
 	terminateJob = kernel32.NewProc("TerminateJobObject")
+	queryJob     = kernel32.NewProc("QueryInformationJobObject")
 
 	jobsMu sync.Mutex
 	jobs   = map[int]syscall.Handle{} // pid -> Job Object de l'arbre
@@ -50,11 +51,28 @@ func startTree(cmd *exec.Cmd) error {
 	return nil
 }
 
-// waitTree attend la fin du processus et libère son job.
+// activeProcesses compte les processus encore vivants du job (0 si la requête échoue).
+func activeProcesses(job syscall.Handle) uint32 {
+	var info struct { // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+		times                                    [4]int64
+		pageFaults, total, active, terminatedCnt uint32
+	}
+	ok, _, _ := queryJob.Call(uintptr(job), 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0)
+	if ok == 0 {
+		return 0
+	}
+	return info.active
+}
+
+// waitTree attend la fin du processus et libère son job s'il est vide. Une descendance
+// encore vivante (shell tué par Ctrl+C, lanceur qui a rendu la main) garde le job :
+// killTree l'atteint encore, comme le groupe de processus POSIX.
+// ponytail: job gardé tant que ces orphelins vivent si personne n'appelle killTree
+// (run_shell qui laisse un processus en fond) ; une poignée par cas.
 func waitTree(cmd *exec.Cmd) error {
 	err := cmd.Wait()
 	jobsMu.Lock()
-	if job, ok := jobs[cmd.Process.Pid]; ok {
+	if job, ok := jobs[cmd.Process.Pid]; ok && activeProcesses(job) == 0 {
 		syscall.CloseHandle(job)
 		delete(jobs, cmd.Process.Pid)
 	}
@@ -69,6 +87,8 @@ func killTree(cmd *exec.Cmd) {
 	job, ok := jobs[cmd.Process.Pid]
 	if ok {
 		terminateJob.Call(uintptr(job), 1)
+		syscall.CloseHandle(job)
+		delete(jobs, cmd.Process.Pid)
 	}
 	jobsMu.Unlock()
 	if ok {
