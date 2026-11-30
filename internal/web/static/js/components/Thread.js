@@ -94,13 +94,16 @@ function Reasoning({ b, live }) {
   <//>`;
 }
 
+// User : un message tapé reste du texte brut ; une réponse transférée (provenance,
+// UI-26) est du Markdown de modèle, rendu et assaini comme une réponse.
 function User({ tab, b, uidx }) {
   const from = b.provenance?.length ? b.provenance[b.provenance.length - 1] : null;
   const route = b.route || (b.provenance || []).map((p) => p.model || p.title).join(' → ');
+  const body = useMemo(() => (from ? markdown(String(b.text || '').replace(/\r\n?/g, '\n')) : ''), [b.text, from, S.mathVersion]);
   return html`<div class=${'user-msg' + (b.queued ? ' queued' : '')} id=${`u-${tab.sid}-${uidx}`}>
     ${b.queued ? html`<span class="badge warn" title="En file : sera pris au prochain point d'arrêt">en file</span>` : null}
     ${from ? html`<span class="badge" title=${'Parcours : ' + route}>transféré depuis ${from.model || from.title || 'une session'}</span>` : null}
-    <div class="user-text">${b.text}</div>
+    ${from ? html`<div class="md" dangerouslySetInnerHTML=${{ __html: body }} />` : html`<div class="user-text">${b.text}</div>`}
     ${b.images?.length ? html`<div class="user-images">${b.images.map((u) => html`<img src=${u} alt="" />`)}</div>` : null}
     ${tab.streaming ? null : html`<button type="button" class="btn-mini fork" title="Repartir de ce message" onClick=${() => fork(tab, b)}>↩ repartir</button>`}
   </div>`;

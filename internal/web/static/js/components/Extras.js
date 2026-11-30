@@ -17,9 +17,11 @@ function Section({ title, extra, children }) {
 }
 
 // La liste des skills vient de INIT.skills ({name, description, origin, enabled,
-// has_override}) quand le serveur l'expose ; aucune route JSON ne la décrit encore.
+// has_override}, WEB-30) ; les cases suivent les skills désactivés de l'onglet focus.
 export function Skills() {
   const skills = INIT.skills;
+  const off = focusedTab()?.disabledSkills;
+  const on = (s) => (off ? !off.includes(s.name) : s.enabled !== false);
   const newSkill = () => { S.drawer = { create: true, name: '', description: '', body: '' }; emit(); };
   const del = async (name) => {
     S.confirm = null;
@@ -33,11 +35,11 @@ export function Skills() {
     if (!tab) return;
     await call('/session/activate', { method: 'POST', fields: { id: tab.sid } });
     const r = await call('/skills', { method: 'POST', fields: { skill: names } });
-    if (!r.ok) toast(errorOf(r));
-    for (const s of skills) s.enabled = names.includes(s.name);
-    emit();
+    if (!r.ok) return toast(errorOf(r));
+    tab.disabledSkills = skills.map((s) => s.name).filter((n) => !names.includes(n));
+    return emit();
   };
-  const enabled = (skills || []).filter((s) => s.enabled !== false).map((s) => s.name);
+  const enabled = (skills || []).filter(on).map((s) => s.name);
   return html`<${Section} title="Skills" extra=${html`<button type="button" class="btn-mini" onClick=${newSkill}>+ new</button>`}>
     ${!skills ? html`<p class="muted small">Liste des skills indisponible : le serveur ne l'expose pas encore.</p>`
       : !skills.length ? html`<p class="muted small">Aucun skill. Installe un plugin (install_plugin), crée-en un (+ new) ou ajoute ${'loom/skills/<nom>/SKILL.md'}</p>`
@@ -45,7 +47,7 @@ export function Skills() {
             ref=${(el) => { if (el) el.indeterminate = enabled.length > 0 && enabled.length < skills.length; }}
             onChange=${(e) => toggle(e.target.checked ? skills.map((s) => s.name) : [])} /> <span class="muted">tous</span></label>
           ${skills.map((s) => html`<div class="skill-row" title=${s.description || ''}>
-            <input type="checkbox" checked=${s.enabled !== false} aria-label=${s.name}
+            <input type="checkbox" checked=${on(s)} aria-label=${s.name}
               onChange=${(e) => toggle(e.target.checked ? [...enabled, s.name] : enabled.filter((n) => n !== s.name))} />
             <button type="button" class="skill-name" onClick=${() => { S.drawer = { name: s.name }; emit(); }}>${s.name}</button>
             ${s.has_override ? html`<span class="warn-dot" title="Surcharge de session active">•</span>` : null}
