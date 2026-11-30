@@ -245,3 +245,19 @@ func TestManageShowsModelIDs(t *testing.T) {
 	waitJS(t, ctx, `[...document.querySelectorAll('.list-row')].some((r) => r.querySelector('b')?.textContent === 'fake'
 		&& r.textContent.includes('distant, fake-model'))`, "id du distant en gras, suivi de sa description")
 }
+
+// UI-57, WEB-52 : le moniteur affiche la RAM (octets) et la VRAM (Mo) en Go, une décimale.
+func TestMonitorShowsGigabytes(t *testing.T) {
+	root, bin := t.TempDir(), buildBinary(t)
+	// [server] bin : un fichier existant, sinon la machine est « à installer » ; port libre :
+	// aucun serveur modèle n'y répond, rien n'est amorcé.
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf("[chat]\nweb_port = %d\n[server]\nport = %d\nbin = %q\n",
+		freePort(t), freePort(t), filepath.ToSlash(bin)))
+	writeFile(t, filepath.Join(root, "models", "local", "text", "ok", "model.toml"),
+		"repo = \"org/ok\"\nfilename = \"ok.gguf\"\nn_layers = 4\nsize_mb = 1\ncontext = 8192\n") // calibré : aucun avertissement avant l'URL
+	base := start(t, bin, root)
+	postForm(t, base+"session/new", nil) // modèle local : moniteur affiché
+	ctx := browse(t, base)
+	waitJS(t, ctx, `(() => { const rows = [...document.querySelectorAll('.mon-row')].filter((r) => ['RAM', 'VRAM'].includes(r.firstElementChild.textContent));
+		return rows.length > 0 && rows.every((r) => /^\d+\.\d\/\d+\.\d Go$/.test(r.lastElementChild.textContent)); })()`, "RAM et VRAM en Go")
+}
