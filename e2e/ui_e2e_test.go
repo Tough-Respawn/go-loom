@@ -261,3 +261,29 @@ func TestMonitorShowsGigabytes(t *testing.T) {
 	waitJS(t, ctx, `(() => { const rows = [...document.querySelectorAll('.mon-row')].filter((r) => ['RAM', 'VRAM'].includes(r.firstElementChild.textContent));
 		return rows.length > 0 && rows.every((r) => /^\d+\.\d\/\d+\.\d Go$/.test(r.lastElementChild.textContent)); })()`, "RAM et VRAM en Go")
 }
+
+// UI-26 : une réponse transférée s'affiche en Markdown rendu, CRLF compris ; un message
+// tapé reste du texte brut.
+func TestHandoffBubbleRendersMarkdown(t *testing.T) {
+	var replies []fakellm.Reply
+	for range 8 { // tours, titres : tout répond le même Markdown
+		replies = append(replies, fakellm.Reply{Text: []string{"## Titre\r\n\r\n**gras** et `code`"}})
+	}
+	fake := fakellm.Start(replies...)
+	defer fake.Close()
+	ctx, base := openUI(t, fake)
+	a := postForm(t, base+"session/new", url.Values{"title": {"A"}})["id"].(string)
+	b := postForm(t, base+"session/new", url.Values{"title": {"B"}})["id"].(string)
+	tabs, _ := json.Marshal([]string{a, b})
+	waitJS(t, ctx, fmt.Sprintf(`localStorage.setItem('loomTabs', %q) || true`, tabs), "deux onglets mémorisés")
+	reload(t, ctx, base) // B (focus) affiché, A ouvert en onglet
+	send(t, ctx, "**tapé**")
+	waitJS(t, ctx, `(() => { const u = document.querySelector('.user-msg'); return !!u && !u.querySelector('.md')
+		&& u.querySelector('.user-text')?.textContent === '**tapé**'; })()`, "message tapé en texte brut")
+	clickText(t, ctx, "→ envoyer")
+	clickText(t, ctx, "Ouvrir")
+	waitJS(t, ctx, `(() => { const u = [...document.querySelectorAll('.user-msg')].find((x) => x.textContent.includes('transféré depuis'));
+		const md = u?.querySelector('.md');
+		return !!md && md.querySelector('h2')?.textContent === 'Titre' && md.querySelector('strong')?.textContent === 'gras'
+			&& !md.textContent.includes('##') && !md.innerHTML.includes('\r'); })()`, "bulle transférée en Markdown rendu")
+}
