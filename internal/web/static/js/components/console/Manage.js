@@ -118,7 +118,7 @@ export function Manage() {
       <button type="button" class="btn ghost" onClick=${() => open('rebench')}>Recalibrer un modèle local…</button></div>`}
     <h3>Modèles installés</h3>
     <${Gate} state=${state} route="GET /models/removable">${(d) => (d.models?.length ? d.models.map((m) => html`<div class="list-row">
-      <b>${m.label || m.id}</b><span class="badge">${m.kind}</span><span class="grow" />
+      <b>${m.id}</b>${m.label ? html`<span class="muted small">${m.label}</span>` : null}<span class="badge">${m.kind}</span><span class="grow" />
       ${confirm === m.id ? html`<span class="muted small">${impact(m)}</span>
           <button type="button" class="btn danger" onClick=${() => del(m)}>Confirmer la suppression</button>
           <button type="button" class="btn ghost" onClick=${() => setConfirm('')}>Annuler</button>`

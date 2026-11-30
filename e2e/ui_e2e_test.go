@@ -235,3 +235,13 @@ func TestSidebarListsToolsAndSkillsAtLoad(t *testing.T) {
 		const skills = [...document.querySelectorAll('.skill-row input:checked')].map((i) => i.getAttribute('aria-label'));
 		return on.join() === 'list_dir' && skills.join() === 'debugging'; })()`, "outils et skills actifs de A")
 }
+
+// WEB-48, UI-58 : « Gérer les modèles » montre l'id de chaque modèle, puis sa description.
+func TestManageShowsModelIDs(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	ctx, _ := openUI(t, fake)
+	clickText(t, ctx, "gérer")
+	waitJS(t, ctx, `[...document.querySelectorAll('.list-row')].some((r) => r.querySelector('b')?.textContent === 'fake'
+		&& r.textContent.includes('distant, fake-model'))`, "id du distant en gras, suivi de sa description")
+}
