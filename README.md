@@ -9,9 +9,9 @@ sur ta machine avec un modèle et des outils. Pensé d'abord pour les modèles l
 ## État
 
 Toutes les capacités de la spec sont portées, sauf les évals (spec 10, banc de parité
-avec Loom) et Kiri (spec 11, `DEP-06`, pas encore essayé). L'image Docker et son Compose
-sont livrés (voir [Conteneur](#conteneur-docker)). Le détail, capacité par capacité, est
-dans [docs/spec/](docs/spec/README.md).
+avec Loom). L'image Docker et son Compose sont livrés, lancés avec Docker et avec Kiri
+(voir [Conteneur](#conteneur-docker-ou-kiri)). Le détail, capacité par capacité, est dans
+[docs/spec/](docs/spec/README.md).
 
 Vérifié en exécution réelle le 2026-11-29 (Windows 11, RTX 2060 6 Go ; modèle local
 Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, navigateur) :
@@ -142,7 +142,7 @@ Binaire reproductible, sans cgo (celui de l'image) :
 `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" ./cmd/go-loom` ; le commit compilé se
 lit avec `go version -m <binaire>`.
 
-## Conteneur (Docker)
+## Conteneur (Docker ou Kiri)
 
 `Dockerfile` et `compose.yaml` à la racine lancent go-loom et SearXNG
 ([DEP-03 à DEP-05](docs/spec/11-deploiement.md)). Racine de données `/data` :
@@ -178,8 +178,16 @@ go-loom:local .` avant `docker compose up -d`.
 
 Vérifié le 2026-11-30 sous Docker Desktop (Windows 11) : interface en `200` sur
 `127.0.0.1`, refusée sur l'IP LAN, tour avec `glm-4.7-flash` et `web_search` servi par
-le SearXNG du Compose, session intacte après `down` puis `up`. Non vérifié : l'étape de
-compilation du Dockerfile, un hôte Linux, un `llama-server` de l'hôte, Kiri.
+le SearXNG du Compose, session intacte après `down` puis `up`.
+
+Avec [Kiri](https://github.com/libracoder/kiri) (0.3.0, installeur Windows par
+utilisateur, WSL 2) : même Compose, sans modification, avec
+`docker --context kiri compose up -d` (le Dockerfile complet y compile en 61 s). Mêmes
+essais vérifiés le 2026-11-30. Le disque de Kiri va dans `%LOCALAPPDATA%\Kiri` ; pour
+l'installer ailleurs sans passer par sa fenêtre, voir
+[DEP-06](docs/spec/11-deploiement.md). Pas de GPU dans ses conteneurs.
+
+Non vérifié : un hôte Linux, une conversation avec un `llama-server` de l'hôte.
 
 ## Cap
 
