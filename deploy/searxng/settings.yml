@@ -1,0 +1,9 @@
+# SearXNG du compose.yaml : sortie JSON pour web_search (MOD-45), limiteur coupé (seul
+# go-loom l'interroge, port non publié). Clé secrète : variable SEARXNG_SECRET.
+use_default_settings: true
+server:
+  limiter: false
+search:
+  formats:
+    - html
+    - json

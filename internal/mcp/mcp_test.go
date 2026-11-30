@@ -137,9 +137,16 @@ func TestServerDeathKeepsToolsKnown(t *testing.T) {
 	reg := tools.NewRegistry(specs...)
 	reg.Run("tool_search", map[string]any{"names": []any{"mcp_fake_die"}})
 	reg.Run("mcp_fake_die", map[string]any{})
-	time.Sleep(200 * time.Millisecond)
 	h.Servers[0].Command = "commande-introuvable-xyz"
-	specs, gone := h.Build()
+	// La mort du serveur se constate en asynchrone : attendre qu'elle le soit (machine
+	// chargée : 200 ms fixes ne suffisaient pas toujours).
+	var gone map[string]string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		specs, gone = h.Build()
+		if _, ok := gone["mcp_fake_echo-tool"]; ok || time.Now().After(deadline) {
+			break
+		}
+	}
 	reg = tools.NewRegistry(specs...)
 	for name, reason := range gone {
 		reg.MarkUnavailable(name, reason)
