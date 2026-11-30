@@ -73,7 +73,7 @@ func TestSessionListAndState(t *testing.T) {
 		t.Fatalf("liste : %v", list)
 	}
 	st := decodeJSON(t, get(h, "/session_state?id="+a))
-	for _, k := range []string{"id", "title", "workspace", "messages", "thinking", "local_only", "model", "active_tools", "usage_totals", "has_timeline"} {
+	for _, k := range []string{"id", "title", "workspace", "messages", "thinking", "local_only", "model", "active_tools", "disabled_skills", "usage_totals", "has_timeline"} {
 		if _, ok := st[k]; !ok {
 			t.Errorf("session_state sans %s", k)
 		}
@@ -90,6 +90,21 @@ func TestSessionListAndState(t *testing.T) {
 	}
 	wantText(t, get(h, "/session_state?id=../x"), 404, "session inconnue")
 
+	init := pageInit(t, h)
+	for _, k := range []string{"messages", "thinking", "local_only", "usage_totals", "active_session", "title", "model", "workspace",
+		"sessions", "sessions_root", "tools", "active_tools", "skills"} {
+		if _, ok := init[k]; !ok {
+			t.Errorf("bloc JSON sans %s", k)
+		}
+	}
+	if init["active_session"] != a || !filepath.IsAbs(init["sessions_root"].(string)) {
+		t.Fatalf("bloc JSON : %v", init)
+	}
+}
+
+// pageInit rend l'état initial embarqué dans GET / (WEB-30).
+func pageInit(t *testing.T, h http.Handler) map[string]any {
+	t.Helper()
 	page := get(h, "/").Body.String()
 	i := strings.Index(page, `<script id="loom-init" type="application/json">`)
 	if i < 0 {
@@ -101,14 +116,7 @@ func TestSessionListAndState(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &init); err != nil {
 		t.Fatalf("bloc JSON : %v (%q)", err, raw)
 	}
-	for _, k := range []string{"messages", "thinking", "local_only", "usage_totals", "active_session", "title", "model", "workspace", "sessions", "sessions_root"} {
-		if _, ok := init[k]; !ok {
-			t.Errorf("bloc JSON sans %s", k)
-		}
-	}
-	if init["active_session"] != a || !filepath.IsAbs(init["sessions_root"].(string)) {
-		t.Fatalf("bloc JSON : %v", init)
-	}
+	return init
 }
 
 // WEB-28 : focus global, routes focus et routes ciblées.

@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -26,7 +28,12 @@ func openUI(t *testing.T, fake *fakellm.Server) (context.Context, string) {
 	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
 		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
 	base := start(t, buildBinary(t), root)
+	return browse(t, base), base
+}
 
+// browse ouvre base dans Chrome et attend le composeur (test sauté sans Chrome).
+func browse(t *testing.T, base string) context.Context {
+	t.Helper()
 	actx, acancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.DisableGPU)...)
 	t.Cleanup(acancel)
 	ctx, cancel := chromedp.NewContext(actx)
@@ -39,7 +46,31 @@ func openUI(t *testing.T, fake *fakellm.Server) (context.Context, string) {
 		}
 		t.Fatal(err)
 	}
-	return ctx, base
+	return ctx
+}
+
+// reload recharge la page et attend le composeur.
+func reload(t *testing.T, ctx context.Context, base string) {
+	t.Helper()
+	if err := chromedp.Do(ctx, chromedp.Navigate(base), chromedp.WaitVisible(chromedp.CSS("textarea"))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// postForm envoie un formulaire hors du navigateur et rend la réponse JSON.
+func postForm(t *testing.T, u string, form url.Values) map[string]any {
+	t.Helper()
+	resp, err := http.PostForm(u, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out := map[string]any{}
+	json.NewDecoder(resp.Body).Decode(&out) // réponse HTML (POST /tools) : carte vide
+	if resp.StatusCode >= 300 {
+		t.Fatalf("POST %s : %d", u, resp.StatusCode)
+	}
+	return out
 }
 
 // send tape msg dans le composeur et appuie sur Entrée dans la même image.
@@ -166,4 +197,41 @@ func TestCSPBlocksExfiltrationImage(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("le navigateur a contacté le serveur témoin %d fois (exfiltration)", n)
 	}
+}
+
+// unfold déplie les sections repliées de la barre latérale (Skills, Outils).
+const unfold = `(() => { document.querySelectorAll('.fold-btn[aria-expanded=false]').forEach((b) => b.click()); return true; })()`
+
+// WEB-30, UI-66, UI-70 : dès le chargement, le panneau liste tous les outils proposés
+// (cochés selon la session focus) et les skills ; un onglet ouvert ensuite coche les siens.
+func TestSidebarListsToolsAndSkillsAtLoad(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	ctx, base := openUI(t, fake)
+	postForm(t, base+"session/new", url.Values{"title": {"A"}})
+	postForm(t, base+"tools", url.Values{"tool": {"list_dir"}}) // session focus : A
+	postForm(t, base+"skills", url.Values{"skill": {"debugging"}})
+	b := postForm(t, base+"session/new", url.Values{"title": {"B"}})["id"].(string)
+	resp, err := http.Get(base + "session_state?id=" + b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		ActiveTools []string `json:"active_tools"`
+	}
+	json.NewDecoder(resp.Body).Decode(&st)
+	resp.Body.Close()
+	reload(t, ctx, base)
+	waitJS(t, ctx, unfold, "sections dépliées")
+	waitJS(t, ctx, fmt.Sprintf(`(() => { const rows = [...document.querySelectorAll('.tool-row')];
+		const on = rows.filter((r) => r.querySelector('input').checked).length;
+		const skills = [...document.querySelectorAll('.skill-row input:checked')].map((i) => i.getAttribute('aria-label'));
+		return on === %d && rows.some((r) => r.textContent.includes('install_plugin'))
+			&& skills.join() === 'code-review,debugging,trust-boundary'; })()`, len(st.ActiveTools)),
+		"outils proposés (cochés selon B) et skills listés au chargement")
+	waitJS(t, ctx, `(() => { const o = [...document.querySelectorAll('.session-open')].find((x) => x.querySelector('.session-title').textContent === 'A');
+		if (!o) return false; o.click(); return true; })()`, "ouverture de A")
+	waitJS(t, ctx, `(() => { const on = [...document.querySelectorAll('.tool-row input:checked')].map((i) => i.parentElement.textContent.trim());
+		const skills = [...document.querySelectorAll('.skill-row input:checked')].map((i) => i.getAttribute('aria-label'));
+		return on.join() === 'list_dir' && skills.join() === 'debugging'; })()`, "outils et skills actifs de A")
 }

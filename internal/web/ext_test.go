@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +27,53 @@ func skillOptions(t *testing.T, fake *fakellm.Server) (Options, *skills.Store) {
 		return tools.NewRegistry(tools.ListDir(env.Workspace), skills.UseSkill(active, []string{"list_dir", "use_skill"}))
 	}
 	return o, st
+}
+
+// WEB-30 : la page embarque les outils proposés, les outils actifs et les skills de la
+// session focus (plugins compris, `enabled` selon ses skills désactivés, `has_override`).
+func TestIndexInitToolsAndSkills(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	o, st := skillOptions(t, fake)
+	o.Available = []string{"list_dir", "read_file", "install_plugin"}
+	md := filepath.Join(t.TempDir(), "s", "SKILL.md")
+	os.MkdirAll(filepath.Dir(md), 0o755)
+	os.WriteFile(md, []byte("---\ndescription: ps\n---\nb"), 0o644)
+	st.Plugins = func() []skills.PluginSkills { return []skills.PluginSkills{{Name: "p", Files: []string{md}}} }
+	h := New(o)
+	if init := pageInit(t, h); strings.Join(toStrings(init["tools"]), ",") != "list_dir,read_file,install_plugin" ||
+		strings.Join(toStrings(init["active_tools"]), ",") != "list_dir,read_file" {
+		t.Fatalf("sans session : tools %v, active_tools %v", init["tools"], init["active_tools"])
+	}
+	newSession(t, h, nil)
+	post(h, "/tools", url.Values{"tool": {"read_file"}})
+	post(h, "/skills", url.Values{"skill": {"code-review", "p:s"}})
+	post(h, "/skill/save", url.Values{"name": {"code-review"}, "body": {"x"}})
+	init := pageInit(t, h)
+	if strings.Join(toStrings(init["tools"]), ",") != "list_dir,read_file,install_plugin" || strings.Join(toStrings(init["active_tools"]), ",") != "read_file" {
+		t.Fatalf("tools %v, active_tools %v", init["tools"], init["active_tools"])
+	}
+	got := map[string]map[string]any{}
+	for _, s := range init["skills"].([]any) {
+		m := s.(map[string]any)
+		got[m["name"].(string)] = m
+	}
+	want := map[string]string{"debugging": "loom false false", "code-review": "loom true true", "trust-boundary": "loom false false", "p:s": "plugin true false"}
+	if len(got) != len(want) {
+		t.Fatalf("skills : %v", init["skills"])
+	}
+	for name, w := range want {
+		s := got[name]
+		if s == nil || fmt.Sprint(s["origin"], " ", s["enabled"], " ", s["has_override"]) != w {
+			t.Errorf("%s : %v, attendu %s", name, s, w)
+		}
+	}
+	if got["p:s"]["description"] != "ps" {
+		t.Fatalf("description : %v", got["p:s"])
+	}
+	if st := decodeJSON(t, get(h, "/session_state?id="+focusID(h))); strings.Join(toStrings(st["disabled_skills"]), ",") != "debugging,trust-boundary" {
+		t.Fatalf("disabled_skills : %v", st["disabled_skills"])
+	}
 }
 
 // WEB-57, EXT-07, EXT-09 : créer, lire, supprimer.

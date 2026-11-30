@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -184,8 +185,9 @@ func TestAdminMachineAndMonitor(t *testing.T) { // WEB-51, WEB-52
 
 func toStrings(v any) []string {
 	var out []string
-	for _, x := range v.([]any) {
-		out = append(out, x.(string))
+	l, _ := v.([]any) // absent : liste vide, l'échec reste lisible
+	for _, x := range l {
+		out = append(out, fmt.Sprint(x))
 	}
 	return out
 }

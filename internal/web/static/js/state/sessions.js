@@ -65,7 +65,7 @@ export async function hydrate(tab) {
   const d = st.data;
   Object.assign(tab, {
     title: d.title || tab.title, workspace: d.workspace || '', model: d.model || '', thinking: d.thinking !== false,
-    localOnly: !!d.local_only, activeTools: d.active_tools || [], totals: d.usage_totals || null,
+    localOnly: !!d.local_only, activeTools: d.active_tools || [], disabledSkills: d.disabled_skills, totals: d.usage_totals || null,
   });
   tab.kind = kindFor(tab.model, row(tab.sid)?.kind);
   if (!tab.streaming) {
