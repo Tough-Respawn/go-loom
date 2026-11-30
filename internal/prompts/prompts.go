@@ -1,5 +1,5 @@
-// Package prompts embarque les prompts système portés tels quels depuis Loom
-// (`loom/prompts/*.md`, validés par A/B, CTX-14).
+// Package prompts embarque les prompts système portés depuis Loom (`loom/prompts/*.md`,
+// validés par A/B, CTX-14), plus la règle « pas d'emoji » propre à go-loom (CTX-15).
 package prompts
 
 import (

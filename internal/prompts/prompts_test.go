@@ -38,3 +38,13 @@ func TestLocalAndStrongPrompts(t *testing.T) {
 		t.Error("le prompt fort doit contenir « # Ta mémoire » et pas GOLDEN RULES")
 	}
 }
+
+// CTX-15 : règle de style autonome, hors de la condition « sans SOUL ».
+func TestNoEmojiRule(t *testing.T) {
+	if !strings.Contains(Local(), "\n\nNO EMOJIS: never put an emoji") {
+		t.Error("prompt local : règle NO EMOJIS absente")
+	}
+	if !strings.Contains(Strong(), "\n\nJamais d'emoji dans tes réponses") {
+		t.Error("prompt fort : règle « Jamais d'emoji » absente")
+	}
+}

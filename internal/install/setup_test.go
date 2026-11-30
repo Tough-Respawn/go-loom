@@ -17,6 +17,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/searxng"
+	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
 func TestCatalogEntries(t *testing.T) { // CAL-14
@@ -156,10 +157,85 @@ func TestSetupSearxngStep(t *testing.T) {
 	if !strings.Contains(out.String(), "SearXNG (image du 2026-07-01) : à jour, rien à faire.") || !strings.Contains(out.String(), "[ok] searxng : à jour") {
 		t.Fatalf("sortie :\n%s", out)
 	}
-	s, out = setupFor(t, t.TempDir(), true, "") // docker absent : étape silencieuse
+	root := t.TempDir()
+	s, out = setupFor(t, root, true, "") // docker absent : étape silencieuse
 	s.Run()
 	if strings.Contains(out.String(), "image du") || strings.Contains(out.String(), "] searxng") {
 		t.Fatalf("sans docker :\n%s", out)
+	}
+	if cfg, _ := config.Load(root); cfg.WebSearch.SearxngURL != "" {
+		t.Fatalf("sans docker, searxng_url écrit : %q", cfg.WebSearch.SearxngURL)
+	}
+}
+
+// MOD-45 : conteneur géré présent et searxng_url absent : le setup écrit searxng_url
+// vers le port publié, comme l'installeur, et web_search passe par cette instance.
+func TestSetupWiresExistingSearxng(t *testing.T) {
+	inst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"results":[{"title":"T","url":"https://t.test/","content":"via searxng"}]}`))
+	}))
+	defer inst.Close()
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"digest":"sha256:a","last_updated":"2026-11-20T08:00:00Z"}`))
+	}))
+	defer hub.Close()
+	var calls []string
+	fakeDocker := func(_ time.Duration, args ...string) (string, string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch {
+		case args[0] == "image":
+			return `["searxng/searxng@sha256:a"]|2026-07-01T00:00:00Z`, "", nil
+		case args[0] == "inspect" && args[2] == "{{.Image}}":
+			return "sha256:id", "", nil
+		case args[0] == "inspect":
+			return "running", "", nil
+		case args[0] == "port":
+			return inst.Listener.Addr().String() + "\n", "", nil
+		}
+		return "", "", nil
+	}
+	run := func(local string) (*config.Config, string) {
+		root := t.TempDir()
+		if local != "" {
+			os.MkdirAll(filepath.Join(root, "config"), 0o755)
+			os.WriteFile(filepath.Join(root, "config", "local.toml"), []byte(local), 0o644)
+		}
+		s, out := setupFor(t, root, true, "")
+		s.LookPath = func(n string) (string, error) {
+			if n == "docker" {
+				return n, nil
+			}
+			return "", os.ErrNotExist
+		}
+		s.SearXNG = &searxng.Manager{HubURL: hub.URL, Docker: fakeDocker}
+		s.Run()
+		cfg, err := config.Load(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg, out.String()
+	}
+
+	cfg, out := run("")
+	if cfg.WebSearch.SearxngURL != inst.URL || !strings.Contains(out, "searxng_url = "+inst.URL+" écrit dans config/local.toml") {
+		t.Fatalf("searxng_url = %q\n%s", cfg.WebSearch.SearxngURL, out)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "run") || strings.HasPrefix(c, "pull") || strings.HasPrefix(c, "start") || strings.HasPrefix(c, "rm") {
+			t.Fatalf("conteneur touché : %v", calls)
+		}
+	}
+	web := tools.DefaultWebConfig()
+	web.Backend, web.SearxngURL = cfg.WebSearch.Backend, cfg.WebSearch.SearxngURL
+	web.DDGURL = hub.URL + "/ddg-coupe" // jamais DuckDuckGo réel
+	if got := tools.NewRegistry(tools.WebSearch(web)).Run("web_search", map[string]any{"query": "x"}); !strings.Contains(got, "via searxng") {
+		t.Fatalf("web_search : %q", got)
+	}
+
+	// URL déjà réglée : jamais réécrite.
+	cfg, out = run("[web_search]\nsearxng_url = \"http://ailleurs:1\"\n")
+	if cfg.WebSearch.SearxngURL != "http://ailleurs:1" || strings.Contains(out, "écrit dans config/local.toml") {
+		t.Fatalf("URL existante réécrite : %q\n%s", cfg.WebSearch.SearxngURL, out)
 	}
 }
 
