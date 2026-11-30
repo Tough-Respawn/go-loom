@@ -248,6 +248,41 @@ func TestRunShellTimeoutKillsWholeTree(t *testing.T) {
 	}
 }
 
+// TestKillTreeAfterShellExit : le shell meurt avant sa descendance (Ctrl+C reçu par
+// bash, lanceur qui rend la main) ; killTree doit encore tuer le reste de l'arbre.
+// Vécu le 2026-11-30 : serveur de serve_and_check (python qui ignore Ctrl+C) survivant
+// à l'arrêt de go-loom, son job libéré dès la mort du bash.
+func TestKillTreeAfterShellExit(t *testing.T) {
+	if _, err := exec.LookPath("python"); err != nil {
+		t.Skip("python absent")
+	}
+	root := t.TempDir()
+	write(t, filepath.Join(root, "launcher.py"), `import subprocess, sys
+subprocess.Popen([sys.executable, "-c", "import os,time; open('grandchild.pid','w').write(str(os.getpid())); time.sleep(60)"])
+`)
+	argv := DetectShell().Argv("python launcher.py")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = root
+	if err := startTree(cmd); err != nil {
+		t.Fatal(err)
+	}
+	waitTree(cmd) // le shell et le lanceur sont finis, le petit-enfant tourne
+	var pid int
+	for deadline := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		b, _ := os.ReadFile(filepath.Join(root, "grandchild.pid"))
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	if pid == 0 || !alive(pid) {
+		t.Fatalf("petit-enfant pas démarré (pid %d)", pid)
+	}
+	killTree(cmd)
+	time.Sleep(500 * time.Millisecond)
+	if alive(pid) {
+		exec.Command("taskkill", "/F", "/PID", strconv.Itoa(pid)).Run()
+		t.Errorf("petit-enfant (pid %d) a survécu à killTree après la fin du shell", pid)
+	}
+}
+
 func TestRunShellPowerShellHintAndCancel(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows seulement")
