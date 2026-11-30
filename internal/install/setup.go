@@ -411,20 +411,28 @@ func (s *Setup) stepTooling() {
 	s.add("outillage", "ok", "rg, npx, docker présents")
 }
 
-// stepSearxng propose la mise à jour du SearXNG géré (CAL-13) ; sans Docker ni
-// conteneur géré, étape silencieuse.
+// stepSearxng câble le SearXNG géré déjà présent si searxng_url manque (MOD-45), puis
+// propose sa mise à jour (CAL-13) ; sans Docker ni conteneur géré, étape silencieuse.
 func (s *Setup) stepSearxng() {
 	if _, err := s.LookPath("docker"); err != nil {
 		return
 	}
 	m := s.SearXNG
 	if m == nil {
-		m = &searxng.Manager{Root: s.Root}
+		m = &searxng.Manager{}
+	}
+	if m.Root == "" {
+		m.Root = s.Root
 	}
 	if m.Out == nil {
 		m.Out = s.Out
 		if s.log != nil {
 			m.Out = io.MultiWriter(s.Out, s.log)
+		}
+	}
+	if s.cfg().WebSearch.SearxngURL == "" {
+		if url := m.Wire(); url != "" {
+			s.add("searxng_url", "fait", url+" (conteneur "+searxng.Container+")")
 		}
 	}
 	if st, detail, ok := m.Step(func(q string) bool { return s.confirm(q, true) }); ok {

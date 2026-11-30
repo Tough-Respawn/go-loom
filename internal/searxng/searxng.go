@@ -202,15 +202,38 @@ func (m *Manager) Install(port int) string {
 
 var portRe = regexp.MustCompile(`:(\d+)\s*$`)
 
-// Update tire la dernière image puis recrée le conteneur sur le même port ;
-// settings.yml est conservé. Téléchargement en échec : conteneur en service intact.
-func (m *Manager) Update() string {
+// hostPort : port de l'hôte publié pour le 8080 du conteneur, relu par `docker port` ;
+// DefaultPort s'il est illisible (conteneur arrêté).
+func (m *Manager) hostPort() int {
 	port := DefaultPort
 	if out, _, err := m.docker(30*time.Second, "port", Container, "8080"); err == nil && strings.TrimSpace(out) != "" {
 		if mm := portRe.FindStringSubmatch(strings.Split(strings.TrimSpace(out), "\n")[0]); mm != nil {
 			port, _ = strconv.Atoi(mm[1])
 		}
 	}
+	return port
+}
+
+// Wire écrit searxng_url vers le conteneur géré déjà présent (MOD-45), sans rien
+// installer ni démarrer. Rend l'URL écrite, "" si le conteneur manque ou en cas d'échec.
+// Pas de sonde /healthz : un conteneur arrêté sera relancé par la recherche (EnsureRunning).
+func (m *Manager) Wire() string {
+	if m.ContainerState() == "absent" {
+		return ""
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d", m.hostPort())
+	if err := setLocalValue(filepath.Join(m.Root, "config", "local.toml"), "web_search", "searxng_url", url); err != nil {
+		m.say("  [échec] SearXNG géré trouvé (%s) mais écriture config échouée : %v", url, err)
+		return ""
+	}
+	m.say("  SearXNG géré trouvé (%s) : searxng_url = %s écrit dans config/local.toml.", Container, url)
+	return url
+}
+
+// Update tire la dernière image puis recrée le conteneur sur le même port ;
+// settings.yml est conservé. Téléchargement en échec : conteneur en service intact.
+func (m *Manager) Update() string {
+	port := m.hostPort()
 	if _, stderr, err := m.docker(900*time.Second, "pull", Image); err != nil {
 		m.say("[searxng] téléchargement de l'image en échec : %s", cut(stderr, 300))
 		return ""

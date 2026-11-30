@@ -78,8 +78,9 @@ go build -o go-loom.exe ./cmd/go-loom
 Installation guidée : `go-loom.exe setup` (ou `setup --yes`) installe le binaire llama.cpp
 officiel adapté à la machine (CUDA, Vulkan ou CPU) dans `var/runtime/llama/`, propose un
 premier modèle selon la mémoire disponible, le télécharge (reprise après coupure) et le
-calibre ; si un conteneur SearXNG géré existe, il propose sa mise à jour quand Docker Hub
-publie une autre image. Pour la transcription de `watch_video`, il installe aussi
+calibre ; si un conteneur SearXNG géré existe, il écrit `[web_search] searxng_url` vers
+son port quand la clé manque, et propose sa mise à jour quand Docker Hub publie une autre
+image. Pour la transcription de `watch_video`, il installe aussi
 `whisper-server` (release officielle de whisper.cpp, variante CPU par défaut, CUDA sur
 question avec un GPU NVIDIA) dans `var/runtime/whisper/` et le modèle
 `models/whisper/ggml-small-q8_0.bin` (252 Mo, Hugging Face `ggerganov/whisper.cpp`), puis
