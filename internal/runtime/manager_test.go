@@ -466,6 +466,12 @@ func TestDetectAndHelpProbe(t *testing.T) { // MOD-11, MOD-15
 	}
 	t.Setenv("PATH", smiDir)
 	t.Setenv("FAKE_SMI", "NVIDIA GeForce RTX 2060, 5013, 6144\n")
+	// Le faux nvidia-smi est une copie fraîche du binaire de test : un antivirus l'analyse
+	// au premier lancement (2 à 3,5 s mesurées au repos), ce qui dépasse les 10 s de
+	// production quand toute la suite tourne en parallèle.
+	oldSMI := smiTimeout
+	smiTimeout = time.Minute
+	t.Cleanup(func() { smiTimeout = oldSMI })
 	binDir := t.TempDir()
 	bin := filepath.Join(binDir, "llama-server.exe") // absent : le binaire ne répond pas
 	hw = Detect(bin)

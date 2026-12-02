@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
@@ -27,7 +29,15 @@ var (
 // démarrage laissait son bash enfant, vécu en test de monitor sous charge).
 // ponytail: rattaché juste après le démarrage ; un petit-enfant créé dans cet
 // intervalle échapperait au job (taskkill /T reste le repli).
-func startTree(cmd *exec.Cmd) error {
+func startTree(cmd *exec.Cmd) error { return startInJob(cmd, false) }
+
+// startTied : startTree, et le job tue l'arbre quand son dernier handle se ferme, donc
+// quand go-loom meurt, plantage ou taskkill /F compris (DEP-02). Pour monitor et
+// serve_and_check, déjà arrêtés à la fermeture normale (OUT-31, OUT-35) ; run_shell
+// garde startTree : un programme qu'il lance en fond survit à go-loom.
+func startTied(cmd *exec.Cmd) error { return startInJob(cmd, true) }
+
+func startInJob(cmd *exec.Cmd, tied bool) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -36,6 +46,13 @@ func startTree(cmd *exec.Cmd) error {
 		return nil
 	}
 	job := syscall.Handle(r)
+	if tied {
+		var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		// Échec : job ordinaire, killTree marche encore, seul l'arrêt forcé n'est pas suivi.
+		windows.SetInformationJobObject(windows.Handle(job), windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	}
 	h, err := syscall.OpenProcess(0x0100|0x0001, false, uint32(cmd.Process.Pid)) // SET_QUOTA | TERMINATE
 	if err == nil {
 		ok, _, _ := assignJob.Call(uintptr(job), uintptr(h))

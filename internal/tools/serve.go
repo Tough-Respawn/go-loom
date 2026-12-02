@@ -233,7 +233,7 @@ func serveAndCheck(workspace string, srv *Servers, o BrowserOptions, args map[st
 	argv := DetectShell().Argv(command)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = workdir, childEnv(o.Offline), logf, logf
-	if err := startTree(cmd); err != nil {
+	if err := startTied(cmd); err != nil { // meurt avec go-loom, même tué de force (DEP-02)
 		logf.Close()
 		os.Remove(logf.Name())
 		return "", Errorf("impossible de lancer le serveur : %v", err)

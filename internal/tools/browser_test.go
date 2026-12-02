@@ -62,9 +62,11 @@ func needBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("navigateur : lent")
 	}
-	if FindBrowser() == "" {
-		t.Skip("ni Chrome ni Edge sur la machine")
+	exe := DrivableBrowser()
+	if exe == "" {
+		t.Skip("aucun navigateur pilotable sur la machine (absent, ou bloqué par une stratégie d'entreprise)")
 	}
+	t.Logf("navigateur : %s", exe)
 }
 
 func servePage(t *testing.T, html string, hits *atomic.Int32) *httptest.Server {

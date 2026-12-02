@@ -111,6 +111,9 @@ enabled = [
 workspace_dir = "."
 read_file_max_bytes = 40000
 shell_timeout = 180
+# ripgrep de search_text (nom sur le PATH ou chemin), posé par go-loom setup ; vide :
+# PATH puis dossier winget, sinon scanner interne, plus lent (OUT-14).
+rg = ""
 
 [permissions]
 # allow = écritures et shell sans confirmation ; la deny-list dure reste active.

@@ -501,10 +501,16 @@ func Verify(bin string) (string, bool) {
 	return "", false
 }
 
-// probe lance `bin arg` (15 s) et rend stdout+stderr ; false si le binaire ne se lance
-// pas (un code de sortie non nul compte comme lancé).
+// probeTimeout borne une vérification de version. Le premier lancement d'un binaire
+// fraîchement extrait attend l'analyse de l'antivirus : 13,7 s et 24,9 s mesurées pour
+// le ffmpeg.exe de 132 Mo (0,4 s ensuite), au-delà des 15 s d'origine. Sert au setup et
+// à la veille des mises à jour (en fond) : rien d'interactif n'attend.
+var probeTimeout = 2 * time.Minute
+
+// probe lance `bin arg` (probeTimeout) et rend stdout+stderr ; false si le binaire ne se
+// lance pas (un code de sortie non nul compte comme lancé).
 func probe(bin, arg string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, filepath.FromSlash(bin), arg).CombinedOutput()
 	var exit *exec.ExitError

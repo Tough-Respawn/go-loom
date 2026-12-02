@@ -265,7 +265,7 @@ func run() error {
 			return tools.ServeAndCheck(env.Workspace, checkServers, browserOpts(env))
 		},
 		"find_files":       func(env web.ToolEnv) tools.Spec { return tools.FindFiles(env.Workspace) },
-		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace) },
+		"search_text":      func(env web.ToolEnv) tools.Spec { return tools.SearchText(env.Workspace, cfg.Rg) },
 		"list_dir":         func(env web.ToolEnv) tools.Spec { return tools.ListDir(env.Workspace) },
 		"read_file":        func(env web.ToolEnv) tools.Spec { return tools.ReadFile(env.Workspace, cfg.ReadFileMax) },
 		"code_outline":     func(env web.ToolEnv) tools.Spec { return tools.CodeOutline(env.Workspace) },

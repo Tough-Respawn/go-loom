@@ -61,11 +61,30 @@ Vérifié en exécution réelle le 2026-11-30 (même machine) :
 Couvert par les tests seulement : reprise à chaud du cache KV (coupée par défaut, comme
 dans Loom), `read_image` avec un modèle distant (aucun distant à vision configuré), une
 machine sans GPU, la boîte de choix de dossier à l'écran, la variante CUDA de whisper, une
-URL YouTube sans sous-titres. Non vérifié : le sort des processus lancés par les outils
-quand go-loom est tué de force (`taskkill /F`).
+URL YouTube sans sous-titres.
 
-`web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué par son
-anti-robot.
+Vérifié en exécution réelle le 2026-12-02 (Windows 11, poste d'entreprise : antivirus,
+stratégies Chrome et Edge) :
+
+- **processus des outils** : go-loom tué de force (`TerminateProcess`, comme
+  `taskkill /F`) emporte ses `monitor` et les serveurs de `serve_and_check` (Job Object
+  qui tue à sa fermeture, comme pour `llama-server`) ; le Chrome de `check_page` s'arrête
+  seul, son pipe fermé. Un programme lancé en fond par `run_shell` lui survit, comme à
+  l'arrêt normal. Linux et macOS : non traité ;
+- **navigateur sous stratégie d'entreprise** : `RemoteDebuggingAllowed = 0` empêche de
+  piloter Chrome et Edge (ils démarrent sans jamais répondre) ; `check_page` les écarte et
+  prend Brave, et un navigateur muet est abandonné après 30 s avec un diagnostic ;
+- **recherche web** : DuckDuckGo, sans configuration, rend des résultats. SearXNG ne
+  tourne pas nativement sous Windows (il importe le module Unix `pwd`, et son dépôt porte
+  des noms de fichiers interdits sous Windows) ;
+- **installation** : ripgrep 16.0.0 et ffmpeg n9.1 (LGPL, builds BtbN) téléchargés,
+  vérifiés et écrits dans la config par `go-loom setup`. Le premier lancement du
+  `ffmpeg.exe` fraîchement extrait prend 14 à 25 s (analyse antivirus), d'où des
+  vérifications de version bornées à 2 min.
+
+`web_search` passe par DuckDuckGo sans configuration ; son anti-robot peut bloquer sous
+un usage soutenu. Plus robuste : SearXNG (`[web_search] searxng_url`), sous Docker, ou
+sous WSL 2 là où Docker est interdit ; ou Tavily (`[web_search] tavily_api_key`).
 
 ## Démarrer
 
@@ -84,9 +103,15 @@ image. Pour la transcription de `watch_video`, il installe aussi
 `whisper-server` (release officielle de whisper.cpp, variante CPU par défaut, CUDA sur
 question avec un GPU NVIDIA) dans `var/runtime/whisper/` et le modèle
 `models/whisper/ggml-small-q8_0.bin` (252 Mo, Hugging Face `ggerganov/whisper.cpp`), puis
-écrit `[transcription] bin` et `model` dans `config/local.toml` ; ffmpeg n'est pas
-installé, il est signalé avec sa commande (`winget install Gyan.FFmpeg`,
-`sudo apt install ffmpeg`). Relancé, il ne refait que ce qui manque (journal
+écrit `[transcription] bin` et `model` dans `config/local.toml`. Absents de la config et du
+PATH, il propose ripgrep (release officielle, `var/runtime/ripgrep/`, `[tools] rg` ; sans
+lui, `search_text` passe par un scanner interne, plus lent) et, sous Windows, ffmpeg
+(build LGPL de BtbN, 170 Mo, `var/runtime/ffmpeg/`, `[transcription] ffmpeg`, pour
+l'audio YouTube) ; ailleurs, ffmpeg est signalé avec sa commande (`sudo apt install
+ffmpeg` sous Linux). GitHub injoignable, l'outil est signalé de même, sans échec. Docker
+est facultatif. Pour le modèle, un nom tapé au menu lance une recherche Hugging Face : les
+dépôts trouvés sont listés (trop gros pour la machine masqués) et se choisissent par
+numéro, comme dans `/add-model`. Relancé, il ne refait que ce qui manque (journal
 `var/logs/setup.log`). Sans binaire ni modèle local et sans distant, go-loom le propose au
 premier lancement dans un terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent
 et recalibrent un modèle. Quand aucun quant d'un dépôt ne convient à la machine,
@@ -144,7 +169,8 @@ fermer la console ferme la fenêtre. Autre navigateur Chromium :
 `[chat] browser = "C:/chemin/navigateur.exe"` (variables `%VAR%` et `$VAR` développées).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
-serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
+serveur modèle ; le test d'interface pilote la page par le navigateur de `check_page` et
+se saute sans navigateur pilotable).
 Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé.
 Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA` (binaire),
 `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par défaut), puis

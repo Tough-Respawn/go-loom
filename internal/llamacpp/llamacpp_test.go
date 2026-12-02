@@ -19,11 +19,17 @@ import (
 	"time"
 )
 
-// TestMain : le binaire de test se relance en faux llama-server ou whisper-server
-// (GOLOOM_FAKE_VERSION, rendu sur `--version` ou `-h`).
+// TestMain : le binaire de test se relance en faux llama-server, whisper-server, rg ou
+// ffmpeg (GOLOOM_FAKE_VERSION, rendu sur `--version`, `-h` ou `-version`).
+//
+// GOLOOM_FAKE_DELAY (durée Go) retarde la réponse, comme l'antivirus qui analyse un
+// binaire frais à son premier lancement.
 func TestMain(m *testing.M) {
+	if d, err := time.ParseDuration(os.Getenv("GOLOOM_FAKE_DELAY")); err == nil {
+		time.Sleep(d)
+	}
 	if v, ok := os.LookupEnv("GOLOOM_FAKE_VERSION"); ok {
-		if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-h") {
+		if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-h" || os.Args[1] == "-version") {
 			fmt.Fprint(os.Stderr, v)
 		}
 		os.Exit(0)

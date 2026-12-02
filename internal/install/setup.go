@@ -385,30 +385,113 @@ func (s *Setup) proposeUpdate(hw runtime.Hardware, bin string, cfg *config.Confi
 	s.add("nettoyage", "fait", fmt.Sprintf("%d ancienne(s) build(s), %d Mo", len(stale), mb))
 }
 
-// stepTooling constate l'outillage dont l'absence fait perdre une capacité (CAL-12).
+// stepTooling installe ripgrep et constate l'outillage dont l'absence fait perdre une
+// capacité (CAL-12) ; Docker est facultatif : sans SearXNG, web_search passe par
+// DuckDuckGo.
 //
 // ponytail: le navigateur de rendu (Playwright chromium) n'est pas constaté : le choix
 // du moteur de rendu de go-loom est encore « À trancher ».
 func (s *Setup) stepTooling() {
 	s.say("")
 	s.say("[3/6] Outillage")
-	tools := []struct{ bin, label, hint string }{
-		{"rg", "rg (ripgrep)", "winget install BurntSushi.ripgrep.MSVC"},
-		{"npx", "npx (formatage web)", "installe Node.js (https://nodejs.org)"},
-		{"docker", "docker (SearXNG auto-hébergé)", "installe Docker Desktop"},
+	status, details := "ok", []string{}
+	note := func(st, detail string) {
+		if stepRank[st] > stepRank[status] {
+			status = st
+		}
+		details = append(details, detail)
 	}
-	var missing []string
-	for _, t := range tools {
-		if _, err := s.LookPath(t.bin); err != nil {
-			s.say("  [attention] %s absent : %s", t.label, t.hint)
-			missing = append(missing, t.bin)
+	note(s.ripgrep())
+	if _, err := s.LookPath("npx"); err != nil {
+		s.say("  [attention] npx (formatage web) absent : installe Node.js (https://nodejs.org)")
+		note("manuel", "npx absent")
+	} else {
+		note("ok", "npx présent")
+	}
+	if _, err := s.LookPath("docker"); err != nil {
+		s.say("  docker (SearXNG auto-hébergé) absent : facultatif, web_search passe par DuckDuckGo sans lui.")
+		note("ok", "docker absent (facultatif)")
+	} else {
+		note("ok", "docker présent")
+	}
+	s.add("outillage", status, strings.Join(details, " ; "))
+}
+
+// rgHint : commande d'installation de ripgrep sur la plateforme.
+func rgHint(goos string) string {
+	switch goos {
+	case "windows":
+		return "winget install BurntSushi.ripgrep.MSVC"
+	case "linux":
+		return "sudo apt install ripgrep"
+	case "darwin":
+		return "brew install ripgrep"
+	}
+	return "installe ripgrep (https://github.com/BurntSushi/ripgrep)"
+}
+
+func (s *Setup) ripgrepDir() string { return filepath.Join(s.Root, "var", "runtime", "ripgrep") }
+
+// ripgrep : [tools] rg ou rg sur le PATH, sinon déjà extrait sous var/runtime/ripgrep/,
+// sinon proposé depuis la release officielle. Sans lui, search_text passe par son
+// scanner interne, plus lent (OUT-14) : GitHub injoignable n'est pas un échec.
+func (s *Setup) ripgrep() (string, string) {
+	if rg := s.cfg().Rg; binFound(rg, s.LookPath) {
+		s.say("  rg : %s, rien à faire.", rg)
+		return "ok", "rg présent"
+	}
+	if p, err := s.LookPath("rg"); err == nil {
+		s.say("  rg : %s, rien à faire.", filepath.ToSlash(p))
+		return "ok", "rg présent"
+	}
+	if found := llamacpp.FindRipgrep(s.ripgrepDir()); found != "" && llamacpp.VerifyRipgrep(found) {
+		return s.setTool("tools", "rg", found, "ripgrep déjà extrait, réutilisé")
+	}
+	hint := rgHint(s.GOOS)
+	rel, err := s.GitHub.LatestOf(context.Background(), "BurntSushi/ripgrep", "installe-le à la main ("+hint+")")
+	var plan *llamacpp.Plan
+	if err == nil {
+		plan = llamacpp.SelectRipgrep(rel, s.GOOS, s.Arch)
+	}
+	if plan == nil {
+		why := "aucune archive pour " + s.GOOS + " " + s.Arch
+		if err != nil {
+			why = firstLine(err.Error())
+		}
+		s.say("  [attention] rg (ripgrep) absent : %s (téléchargement impossible : %s) ; search_text passe par son scanner interne, plus lent.", hint, why)
+		return "manuel", "rg absent : " + hint
+	}
+	s.say("  rg (ripgrep) absent : search_text passe par son scanner interne, plus lent.")
+	if !s.confirm(fmt.Sprintf("Télécharger ripgrep %s (%d Mo) dans var/runtime/ripgrep/%s ?", plan.Tag, plan.TotalMB(), plan.Tag), true) {
+		return "ignore", "ripgrep refusé"
+	}
+	got, err := s.GitHub.InstallRipgrep(context.Background(), plan, s.ripgrepDir(), s.progress())
+	if err != nil {
+		s.say("  [échec] %v", err)
+		return "echec", "ripgrep : " + firstLine(err.Error())
+	}
+	return s.setTool("tools", "rg", got, fmt.Sprintf("ripgrep %s installé", plan.Tag))
+}
+
+// setTool pose [table] key = bin dans config/local.toml.
+func (s *Setup) setTool(table, key, bin, detail string) (string, string) {
+	if err := s.setLocal(table, key, filepath.ToSlash(bin)); err != nil {
+		s.say("  [échec] %v", err)
+		return "echec", err.Error()
+	}
+	s.say("  [ok] %s ; config/local.toml : [%s] %s", filepath.ToSlash(bin), table, key)
+	return "fait", detail
+}
+
+// progress affiche l'avancée d'un téléchargement tous les 50 Mo.
+func (s *Setup) progress() func(name string, done, total int) {
+	last := -1
+	return func(name string, done, total int) {
+		if done/50 != last {
+			last = done / 50
+			fmt.Fprintf(s.Out, "  %s : %d/%d Mo\n", name, done, total)
 		}
 	}
-	if len(missing) > 0 {
-		s.add("outillage", "manuel", "absents : "+strings.Join(missing, ", "))
-		return
-	}
-	s.add("outillage", "ok", "rg, npx, docker présents")
 }
 
 // stepSearxng câble le SearXNG géré déjà présent si searxng_url manque (MOD-45), puis
@@ -487,38 +570,88 @@ func (s *Setup) stepModel(hw runtime.Hardware) {
 	if len(entries) > 0 {
 		def = "1"
 	}
-	n, _ := strconv.Atoi(s.ask("Choix ?", def))
 	var repo string
-	switch {
-	case n == 0:
-		s.add("modèle", "ignore", "passé")
-		return
-	case n >= 1 && n <= len(entries):
-		hits, err := s.HF.Search(context.Background(), entries[n-1].Query)
-		if err != nil {
-			s.say("  [échec] %v", err)
-			s.add("modèle", "echec", firstLine(err.Error()))
+	for repo == "" {
+		answer := s.ask("Choix ?", def)
+		n, err := strconv.Atoi(answer)
+		switch {
+		case err != nil: // un nom tapé à la place d'un numéro : recherche libre
+			if repo = s.searchRepo(answer, budget); repo == "" {
+				return
+			}
+		case n == 0:
+			s.add("modèle", "ignore", "passé")
 			return
-		}
-		kept, _ := hf.FilterByBudget(hits, budget)
-		if len(kept) == 0 {
-			s.say("  Famille disparue : aucun dépôt jouable pour « %s ».", entries[n-1].Query)
-			s.add("modèle", "manuel", "famille disparue")
-			return
-		}
-		repo = kept[0].ID
-	default:
-		text := s.ask("Nom, URL ou id du dépôt ?", "")
-		if r, ok := hf.ParseRepo(text); ok {
-			repo = r
-		} else if hits, err := s.HF.Search(context.Background(), text); err == nil && len(hits) > 0 {
-			repo = hits[0].ID
-		} else {
-			s.add("modèle", "manuel", "aucun dépôt trouvé")
-			return
+		case n >= 1 && n <= len(entries):
+			hits, err := s.HF.Search(context.Background(), entries[n-1].Query)
+			if err != nil {
+				s.say("  [échec] %v", err)
+				s.add("modèle", "echec", firstLine(err.Error()))
+				return
+			}
+			kept, _ := hf.FilterByBudget(hits, budget)
+			if len(kept) == 0 {
+				s.say("  Famille disparue : aucun dépôt jouable pour « %s ».", entries[n-1].Query)
+				s.add("modèle", "manuel", "famille disparue")
+				return
+			}
+			repo = kept[0].ID
+		case n == len(entries)+1:
+			if repo = s.searchRepo(s.ask("Nom, URL ou id du dépôt ?", ""), budget); repo == "" {
+				return
+			}
+		default:
+			s.say("  Choisis un numéro de la liste, ou tape un nom à chercher.")
 		}
 	}
 	s.installRepo(repo, hw, cfg)
+}
+
+// searchRepo : dépôt d'une recherche libre (CAL-15). Un id ou une URL est pris tel quel ;
+// sinon les dépôts trouvés sont listés, trop gros masqués, et choisis par numéro ; un
+// texte relance la recherche, comme /add-model. "" : rien de choisi (bilan posé).
+func (s *Setup) searchRepo(text string, budget int) string {
+	for {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			s.add("modèle", "manuel", "aucun dépôt choisi")
+			return ""
+		}
+		if r, ok := hf.ParseRepo(text); ok {
+			return r
+		}
+		hits, err := s.HF.Search(context.Background(), text)
+		if err != nil {
+			s.say("  [échec] %v", err)
+			s.add("modèle", "echec", firstLine(err.Error()))
+			return ""
+		}
+		kept, hidden := hf.FilterByBudget(hits, budget)
+		if len(kept) == 0 {
+			s.say("  Aucun dépôt GGUF jouable sur cette machine pour « %s » (%d masqué(s)).", text, hidden)
+			text = s.ask("Une autre recherche ? (Entrée pour passer)", "")
+			continue
+		}
+		s.say("  Dépôts trouvés pour « %s » :", text)
+		for i, h := range kept {
+			s.say("    %d. %s (%d téléchargements)", i+1, h.ID, h.Downloads)
+		}
+		if hidden > 0 {
+			s.say("  %d résultat(s) masqué(s) : trop gros pour cette machine.", hidden)
+		}
+		for {
+			answer := s.ask("Dépôt ? (numéro, ou une autre recherche)", "1")
+			n, err := strconv.Atoi(answer)
+			if err != nil {
+				text = answer
+				break
+			}
+			if n >= 1 && n <= len(kept) {
+				return kept[n-1].ID
+			}
+			s.say("  Choisis un numéro de la liste.")
+		}
+	}
 }
 
 func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config) {
@@ -560,14 +693,18 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
 		s.say("    %s", l)
 	}
-	answer := s.ask("Quant ?", def)
-	if i := letterIndex(answer); i >= 0 && i < len(alts) {
-		s.installRepo(alts[i].Repo, hw, cfg)
-		return
-	}
-	n, err := strconv.Atoi(answer)
-	if err != nil || n < 1 || n > len(qs) {
-		n, _ = strconv.Atoi(def)
+	var n int
+	for {
+		answer := s.ask("Quant ?", def)
+		if i := letterIndex(answer); i >= 0 && i < len(alts) {
+			s.installRepo(alts[i].Repo, hw, cfg)
+			return
+		}
+		var err error
+		if n, err = strconv.Atoi(answer); err == nil && n >= 1 && n <= len(qs) {
+			break
+		}
+		s.say("  Choisis un numéro de la liste.")
 	}
 	pick := qs[n-1]
 	id := s.ask("Id du modèle ?", DeriveID(repo))

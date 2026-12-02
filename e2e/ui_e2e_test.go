@@ -16,10 +16,11 @@ import (
 	"github.com/chromedp/chromedp"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
-// openUI lance le binaire contre un distant factice et ouvre l'interface dans Chrome
-// (test sauté sans Chrome).
+// openUI lance le binaire contre un distant factice et ouvre l'interface dans un
+// navigateur pilotable (test sauté sans).
 func openUI(t *testing.T, fake *fakellm.Server) (context.Context, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -31,19 +32,22 @@ func openUI(t *testing.T, fake *fakellm.Server) (context.Context, string) {
 	return browse(t, base), base
 }
 
-// browse ouvre base dans Chrome et attend le composeur (test sauté sans Chrome).
+// browse ouvre base dans le navigateur que check_page piloterait (un navigateur bloqué
+// par une stratégie d'entreprise est écarté) et attend le composeur ; test sauté sans
+// navigateur pilotable.
 func browse(t *testing.T, base string) context.Context {
 	t.Helper()
-	actx, acancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.DisableGPU)...)
+	exe := tools.DrivableBrowser()
+	if exe == "" {
+		t.Skip("aucun navigateur pilotable (absent, ou bloqué par une stratégie d'entreprise)")
+	}
+	actx, acancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.DisableGPU, chromedp.ExecPath(exe))...)
 	t.Cleanup(acancel)
 	ctx, cancel := chromedp.NewContext(actx)
 	t.Cleanup(cancel)
 	ctx, stop := context.WithTimeout(ctx, 60*time.Second)
 	t.Cleanup(stop)
 	if err := chromedp.Do(ctx, chromedp.Navigate(base), chromedp.WaitVisible(chromedp.CSS("textarea"))); err != nil {
-		if strings.Contains(err.Error(), "executable file not found") {
-			t.Skip("pas de Chrome : ", err)
-		}
 		t.Fatal(err)
 	}
 	return ctx
