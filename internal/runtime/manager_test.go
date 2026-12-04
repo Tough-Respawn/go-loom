@@ -233,6 +233,35 @@ func TestEnsureStartsAndWaitsForHealth(t *testing.T) { // MOD-09, WEB-13, MOD-19
 	}
 }
 
+// TestEnsureLaunchesLazyTableOnce : l'engram lu dans l'en-tête active --lazy-mode, sans
+// que la table lue fasse croire à une définition modifiée au Ensure suivant.
+func TestEnsureLaunchesLazyTableOnce(t *testing.T) {
+	f := newFixture(t, 0)
+	t.Setenv("FAKE_HELP", "--load-mode MODE\n--lazy-mode MODE\n")
+	a := local(f.root, "a")
+	ggufTensors(t, filepath.Join(a.Dir, a.Filename), []string{"per_layer_token_embd.weight", "fin"}, []uint64{0, 11000 << 20})
+	for range 2 {
+		if err := f.m.Ensure(context.Background(), "a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l := f.launches(t); len(l) != 1 || value(l[0], "--lazy-mode") != "on" {
+		t.Fatalf("lancements : %v", l)
+	}
+}
+
+// TestManagerResidentMB : taille gardée en RAM pour la garde des moteurs image (MOD-43).
+func TestManagerResidentMB(t *testing.T) {
+	f := newFixture(t, 0)
+	t.Setenv("FAKE_HELP", "--load-mode MODE\n--lazy-mode MODE\n")
+	a := local(f.root, "a")
+	a.SizeMB = 16000
+	ggufTensors(t, filepath.Join(a.Dir, a.Filename), []string{"per_layer_token_embd.weight", "fin"}, []uint64{0, 11000 << 20})
+	if got := f.m.ResidentMB(a); got != 5000 {
+		t.Fatalf("ResidentMB : %d", got)
+	}
+}
+
 func TestEnsureSwitchesModelAndArchivesLogs(t *testing.T) { // MOD-24, MOD-19
 	f := newFixture(t, 0)
 	ctx := context.Background()

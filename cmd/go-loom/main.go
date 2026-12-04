@@ -148,7 +148,7 @@ func run() error {
 
 	// Catalogue du sélecteur, reconstruit à chaud après un ajout ou une édition (WEB-48 à WEB-50).
 	var hybrid sync.Map // id local -> restore qui perd les checkpoints (CTX-24), lu par le cache KV
-	var sizes sync.Map  // id local -> taille en Mo, pour la garde RAM des modèles image (MOD-43)
+	var sizes sync.Map  // id local -> config.Local, pour la garde RAM des modèles image (MOD-43)
 	// liveModels : dernier catalogue construit ; délégation et workflows le relisent à chaque
 	// appel (un modèle ajouté à chaud sert aussi aux ouvriers).
 	var live atomic.Pointer[[]web.Model]
@@ -163,7 +163,7 @@ func run() error {
 			}
 			slots := kv.Slots(cfg.Server.NParallel, l.CacheIsolation)
 			hybrid.Store(l.ID, l.CacheIsolation)
-			sizes.Store(l.ID, l.SizeMB)
+			sizes.Store(l.ID, l)
 			models = append(models, web.Model{
 				ID: l.ID, Name: l.ID, MaxTokens: cfg.MaxTokens, Strong: false, Extra: runtime.LocalExtra(),
 				Local: true, Vision: l.Mmproj != "", Context: window, Slots: slots,
@@ -236,7 +236,13 @@ func run() error {
 	shellTimeout := time.Duration(cfg.ShellTimeout) * time.Second
 	// Modèles image et vidéo : choix du sélecteur, générés par ComfyUI (WEB-21, MOD-39 à MOD-43).
 	mediaOpts := &web.MediaOptions{RefinePrompt: prompts.ImageRefine(), UnloadLocal: mgr.Unload,
-		RAMAvailableMB: media.RAMAvailableMB, LocalSizeMB: func(id string) int { v, _ := sizes.Load(id); n, _ := v.(int); return n }}
+		RAMAvailableMB: media.RAMAvailableMB, LocalSizeMB: func(id string) int {
+			v, _ := sizes.Load(id)
+			if l, ok := v.(config.Local); ok {
+				return mgr.ResidentMB(l) // l'engram lu sur le disque ne prend pas de RAM
+			}
+			return 0
+		}}
 	for _, m := range cfg.Media {
 		mediaOpts.Add(web.MediaModel{Media: m, Engine: engines.For(m.ComfyDir, m.ComfyPort)})
 	}

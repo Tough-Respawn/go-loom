@@ -70,6 +70,24 @@ func TestLayoutSplit(t *testing.T) { // CAL-34 : règle des couches de llama.cpp
 	}
 }
 
+// TestLayoutLazyTable : la table d'entrée (engram) n'est jamais sur le device ; lue sur
+// le disque (binaire qui connaît --lazy-mode), elle ne pèse pas non plus côté hôte.
+func TestLayoutLazyTable(t *testing.T) {
+	f := catalogFile(4, false, 0)
+	f.Tensors = append(f.Tensors, gguf.Tensor{Name: "per_layer_token_embd.weight", Elems: 1, Size: 5000 * mib})
+	m := config.Local{LazyMB: 5000}
+	for _, c := range []struct {
+		loadMode bool
+		host     int
+	}{{true, 50}, {false, 5050}} {
+		o := Options{HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 1000}, RAMTotalMB: 32768, LoadMode: c.loadMode}
+		in := o.planInput(f, m, 4096, 1, 2, 0, nil)
+		if dev, host := in.Lay.split(Placement{Label: "gpu_total", NGL: 999}); int(dev/mib) != 400+50+16 || int(host/mib) != c.host {
+			t.Errorf("load-mode %v : device %d hôte %d, attendu 466 et %d", c.loadMode, int(dev/mib), int(host/mib), c.host)
+		}
+	}
+}
+
 func TestPlanInputRecurrentAndCheckpoints(t *testing.T) { // CAL-34 : état vivant device, checkpoints hôte
 	f := catalogFile(4, false, 3) // 3 couches SSM, 1 couche d'attention
 	o := Options{HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 1400}, RAMTotalMB: 3072 + 500, Server: config.Server{HeadroomMB: 0}}

@@ -15,6 +15,7 @@ type layout struct {
 	w    *gguf.Weights
 	n    int       // block_count : n_layer_all de llama.cpp
 	ctxB []float64 // octets de contexte par couche (KV au contexte, état vivant), x slots
+	lazy bool      // famille lazy lue sur le disque (runtime.LazyOn) : ni device ni hôte
 }
 
 var kvTensorRe = regexp.MustCompile(`^blk\.(\d+)\.attn_[kv]\.weight$`)
@@ -155,6 +156,9 @@ func (l *layout) split(p Placement) (dev, host float64) {
 		}
 	}
 	hostW := float64(l.w.Total) - skip - (devW - dup)
+	if l.lazy {
+		hostW -= float64(l.w.Families["lazy"])
+	}
 	return devW + devC, max(0, hostW) + hostC
 }
 

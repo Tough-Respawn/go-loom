@@ -668,7 +668,7 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 		vram = hw.TotalMB
 	}
 	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU,
-		Evaluations: filepath.Join(s.Root, "var", "model-evaluations"), Env: EnvironmentKey(cfg.Server.Bin), MaxTokens: cfg.MaxTokens}
+		Lazy: runtime.LoadMode(cfg.Server.Bin), Evaluations: filepath.Join(s.Root, "var", "model-evaluations"), Env: EnvironmentKey(cfg.Server.Bin), MaxTokens: cfg.MaxTokens}
 	a := Analyze(ctx, s.HF, repo, files, sup)
 	qs := Recommend(repo, files, a, sup, m)
 	if len(qs) == 0 {

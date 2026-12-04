@@ -28,6 +28,9 @@ type Local struct {
 	CtxCheckpoints    *int
 	ServerBin         string
 	Description       string
+	// LazyMB : tables lisibles sur le disque à la demande (engram), lues dans les
+	// en-têtes de toutes les parties par runtime.WithLazy ; jamais dans model.toml.
+	LazyMB int
 }
 
 // modelTOML : champs lus d'un model.toml local ; un type incompatible est une erreur.

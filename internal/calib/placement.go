@@ -313,6 +313,7 @@ func (o Options) planInput(f *gguf.File, m config.Local, ctx, slots int, bpe flo
 		DeviceMB: Budget(TopoGPU, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, gpu && !o.HW.Discrete), HostMB: host, MmprojMB: mmproj, Current: cur}
 	if in.Lay != nil {
 		in.KVMB = in.Lay.ctxMB()
+		in.Lay.lazy = runtime.LazyOn(m, o.LoadMode)
 	}
 	return in
 }

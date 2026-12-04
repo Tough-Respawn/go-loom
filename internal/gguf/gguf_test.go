@@ -155,6 +155,37 @@ func TestReadLocalMoE(t *testing.T) { // CAL-26
 	}
 }
 
+// TestLazyTable : la table par couche (engram de qwen4exp) a sa propre famille et se
+// compte sur toutes les parties, là où Unsloth la range (dernière partie seule).
+func TestLazyTable(t *testing.T) {
+	dir := t.TempDir()
+	part1 := filepath.Join(dir, "m-00001-of-00002.gguf")
+	part2 := filepath.Join(dir, "m-00002-of-00002.gguf")
+	os.WriteFile(part1, moe(), 0o644)
+	os.WriteFile(part2, build([]kv{{"split.no", 4, 0, 1}, {"split.count", 4, 0, 2}}, []tensor{
+		{"per_layer_token_embd.weight", []uint64{256, 1000}, 20, 7000},
+	}), 0o644)
+	f, err := Open(part2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := f.Weights(); w.Families["lazy"] != 7000 || w.Families["autres"] != 0 {
+		t.Fatalf("familles de la partie 2 : %+v", w.Families)
+	}
+	if f.Lazy() != 7000 {
+		t.Fatalf("Lazy : %d", f.Lazy())
+	}
+	if g, _ := Open(part1); g.Lazy() != 0 || g.Weights().Families["lazy"] != 0 {
+		t.Fatalf("partie 1 sans table : %d", g.Lazy())
+	}
+	if n := LazyBytes(part1, part2, filepath.Join(dir, "absente.gguf")); n != 7000 {
+		t.Fatalf("LazyBytes : %d", n)
+	}
+	if !LazyTensor("per_layer_token_embd.weight") || LazyTensor("per_layer_token_embd.scale") || LazyTensor("token_embd.weight") {
+		t.Fatal("LazyTensor")
+	}
+}
+
 // TestRealFiles : en-têtes de vrais GGUF (GOLOOM_REAL_GGUFS, chemins séparés par `;`).
 func TestRealFiles(t *testing.T) {
 	paths := os.Getenv("GOLOOM_REAL_GGUFS")
@@ -225,5 +256,32 @@ func TestReadRemoteByRanges(t *testing.T) { // CAL-17
 	}
 	if served.Load() != int64(len(raw)) { // un seul bloc de 4 Mio couvre ce petit fichier
 		t.Fatalf("octets servis : %d", served.Load())
+	}
+}
+
+// TestReadRemoteSmallHeaderIsCheap : la partie qui ne porte que l'engram (en-tête de
+// quelques centaines d'octets devant 11 Go) se lit sans tirer 4 Mio.
+func TestReadRemoteSmallHeaderIsCheap(t *testing.T) {
+	raw := build([]kv{{"split.no", 4, 0, 1}}, []tensor{{"per_layer_token_embd.weight", []uint64{256, 1000}, 20, 3 << 20}})
+	var served atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var a, b int
+		fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &a, &b)
+		b = min(b, len(raw)-1)
+		w.Header().Set("Content-Range", "bytes "+strconv.Itoa(a)+"-"+strconv.Itoa(b)+"/"+strconv.Itoa(len(raw)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(raw[a : b+1])
+		served.Add(int64(b + 1 - a))
+	}))
+	defer srv.Close()
+	f, err := ReadURL(t.Context(), http.DefaultClient, srv.URL+"/m-00002-of-00002.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Lazy() != 3<<20 {
+		t.Fatalf("Lazy distant : %d", f.Lazy())
+	}
+	if served.Load() > 256<<10 {
+		t.Fatalf("octets servis pour un en-tête minuscule : %d", served.Load())
 	}
 }

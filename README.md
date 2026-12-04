@@ -82,6 +82,20 @@ stratégies Chrome et Edge) :
   `ffmpeg.exe` fraîchement extrait prend 14 à 25 s (analyse antivirus), d'où des
   vérifications de version bornées à 2 min.
 
+Vérifié en exécution réelle le 2026-12-04 (Radeon 860M, mémoire unifiée, 56 Go) :
+
+- **table lue sur le disque** (Qwen4-35B-A3B UD-Q4_K_XL, 33,8 Go en 2 parties, dont
+  l'engram `per_layer_token_embd` de 10,7 Go seul dans la seconde) : go-loom lit les
+  en-têtes de toutes les parties et lance `llama-server --lazy-mode on` ; llama.cpp
+  confirme `lazy read enabled` et laisse la table projetée depuis le fichier. Même
+  commande avec et sans le drapeau : 22,6 Go présents en mémoire contre 33,3 Go, soit
+  10,7 Go rendus. La recommandation de quant, la faisabilité de la calibration et la garde
+  mémoire des moteurs image comptent la mémoire sans cette table ;
+- **calibration d'un modèle à KV minuscule** (10 couches d'attention, 2 têtes KV) : la
+  pente mesurée en mémoire unifiée sort négative (bruit de la mesure) ; la capacité vient
+  alors du KV de l'en-tête, au lieu du plancher de 4096 tokens. Contexte validé : 65 536
+  tokens, génération 12,4 t/s, prefill 215 t/s.
+
 `web_search` passe par DuckDuckGo sans configuration ; son anti-robot peut bloquer sous
 un usage soutenu. Plus robuste : SearXNG (`[web_search] searxng_url`), sous Docker, ou
 sous WSL 2 là où Docker est interdit ; ou Tavily (`[web_search] tavily_api_key`).

@@ -234,7 +234,8 @@ func (m *Manager) launch(def config.Local, srv config.Server) (*proc, error) {
 		bin = srv.Bin
 	}
 	hw := Detect(bin)
-	args := Args(def, srv, hw, m.loadMode(bin), m.root)
+	// Copie : p.def reste la définition de la configuration, comparée au Ensure suivant.
+	args := Args(WithLazy(def), srv, hw, m.loadMode(bin), m.root)
 	logs := filepath.Join(m.root, "var", "logs")
 	for _, d := range []string{filepath.Join(logs, "llama"), filepath.FromSlash(slotsDir(m.root))} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -350,6 +351,16 @@ func (m *Manager) State() State {
 func LoadMode(bin string) bool {
 	out, responded := probe(20*time.Second, exe(bin), "--help")
 	return responded && strings.Contains(out, "--load-mode")
+}
+
+// ResidentMB : poids que def gardera en mémoire avec son binaire, engram lu sur le
+// disque exclu (ResidentMB, sonde --help en cache).
+func (m *Manager) ResidentMB(def config.Local) int {
+	bin := def.ServerBin
+	if bin == "" {
+		bin = m.server().Bin
+	}
+	return ResidentMB(WithLazy(def), m.loadMode(bin))
 }
 
 // loadMode : LoadMode en cache par chemin de binaire.

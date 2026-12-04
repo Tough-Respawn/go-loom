@@ -61,7 +61,7 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 						vram = hw.TotalMB
 					}
 					return install.Machine{VRAMMB: vram, RAMMB: runtime.RAMTotalMB(), Margin: 6144, Context: max(16384, c.Server.Context), Slots: c.Server.NParallel, GPU: hw.GPU,
-						Evaluations: filepath.Join(root, "var", "model-evaluations"), Env: install.EnvironmentKey(c.Server.Bin), MaxTokens: c.MaxTokens}
+						Lazy: runtime.LoadMode(c.Server.Bin), Evaluations: filepath.Join(root, "var", "model-evaluations"), Env: install.EnvironmentKey(c.Server.Bin), MaxTokens: c.MaxTokens}
 				}})
 		},
 	}
