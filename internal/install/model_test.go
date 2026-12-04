@@ -17,9 +17,10 @@ import (
 )
 
 // TestMain : le binaire de test se relance en faux llama-server (GOLOOM_FAKE_LOAD) ou
-// en faux whisper-server (GOLOOM_FAKE_VERSION, rendu sur `--version` ou `-h`).
+// en faux whisper-server, rg ou ffmpeg (GOLOOM_FAKE_VERSION, rendu sur `--version`,
+// `-h` ou `-version`).
 func TestMain(m *testing.M) {
-	if v, ok := os.LookupEnv("GOLOOM_FAKE_VERSION"); ok && len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-h") {
+	if v, ok := os.LookupEnv("GOLOOM_FAKE_VERSION"); ok && len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-h" || os.Args[1] == "-version") {
 		fmt.Fprintln(os.Stderr, v)
 		os.Exit(0)
 	}

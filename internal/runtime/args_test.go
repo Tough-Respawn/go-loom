@@ -1,6 +1,9 @@
 package runtime
 
 import (
+	"bytes"
+	"encoding/binary"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -195,6 +198,77 @@ func TestArgsMoEVisionCheckpointsLogs(t *testing.T) { // MOD-16, MOD-18, MOD-17,
 	a = Args(m, s, gpu, true, "R")
 	if value(a, "--log-file") != "R/var/logs/llama/a_b_c.log" || value(a, "-lv") != "4" || value(a, "--checkpoint-min-step") != "128" {
 		t.Fatalf("journal : %v", a)
+	}
+}
+
+// ggufTensors écrit un en-tête GGUF v3 sans clé ; tenseur i à l'offset offs[i], tailles
+// par écart d'offsets (rien n'est écrit derrière : le dernier vaut 0).
+func ggufTensors(t *testing.T, path string, names []string, offs []uint64) {
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	str := func(s string) { le(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	le(uint32(3))
+	le(uint64(len(names)))
+	le(uint64(0))
+	for i, n := range names {
+		str(n)
+		le(uint32(1))
+		le(uint64(1))
+		le(uint32(0))
+		le(offs[i])
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWithLazyReadsAllParts : l'engram de Qwen4 est rangé seul dans la dernière partie.
+func TestWithLazyReadsAllParts(t *testing.T) {
+	dir := t.TempDir()
+	ggufTensors(t, filepath.Join(dir, "Q4", "m-00001-of-00002.gguf"), []string{"token_embd.weight", "output.weight"}, []uint64{0, 300 << 20})
+	ggufTensors(t, filepath.Join(dir, "Q4", "m-00002-of-00002.gguf"), []string{"per_layer_token_embd.weight", "fin"}, []uint64{0, 11000 << 20})
+	m := config.Local{ID: "q", Dir: dir, Filename: "Q4/m-00001-of-00002.gguf", NLayers: 40, SizeMB: 34560}
+	if got := WithLazy(m).LazyMB; got != 11000 {
+		t.Fatalf("LazyMB : %d", got)
+	}
+	m.Filename = "absent.gguf"
+	if got := WithLazy(m).LazyMB; got != 0 {
+		t.Fatalf("fichier absent : %d", got)
+	}
+}
+
+// TestArgsLazyTable : table plus grosse que le seuil d'auto de llama.cpp (4 Gio) lue sur
+// le disque à la demande, quel que soit le device (llama.cpp résout auto en off sur un
+// iGPU, faute de mmap) ; jamais sur le device, donc hors budget VRAM.
+func TestArgsLazyTable(t *testing.T) {
+	m := model()
+	m.SizeMB, m.LazyMB = 16000, 11000
+	uma := Hardware{GPU: true, Backend: "Vulkan", FreeMB: 46350, TotalMB: 46350, Count: 1, Threads: 16}
+	for _, hw := range []Hardware{uma, gpu, cpuOnly} {
+		if a := Args(m, server(), hw, true, "R"); value(a, "--lazy-mode") != "on" {
+			t.Fatalf("%s : %v", hw.Backend, a)
+		}
+	}
+	if a := Args(m, server(), uma, false, "R"); has(a, "--lazy-mode") {
+		t.Fatalf("binaire sans --load-mode ni --lazy-mode : %v", a)
+	}
+	small := m
+	small.LazyMB = 3000
+	if a := Args(small, server(), uma, true, "R"); has(a, "--lazy-mode") {
+		t.Fatalf("sous le seuil : %v", a)
+	}
+	// 16000 - 11000 = 5000 Mo sur le device <= 6000 - 640 : tout offloadé.
+	for _, lm := range []bool{true, false} {
+		if a := Args(m, server(), gpu, lm, "R"); value(a, "-ngl") != "999" {
+			t.Fatalf("-ngl (load-mode %v) : %v", lm, a)
+		}
+	}
+	if ResidentMB(m, true) != 5000 || ResidentMB(m, false) != 16000 || ResidentMB(small, true) != 16000 {
+		t.Fatalf("ResidentMB : %d %d %d", ResidentMB(m, true), ResidentMB(m, false), ResidentMB(small, true))
 	}
 }
 

@@ -91,10 +91,43 @@ func pattern(v any) (int, []bool) {
 	return 0, nil
 }
 
+// LazyMinBytes : seuil de `--lazy-mode auto` de llama.cpp, par tenseur (auto_min_size,
+// src/llama-model-loader.cpp, b12977) ; en dessous, la lecture à la demande coûte plus
+// qu'elle ne rend.
+const LazyMinBytes = 4 << 30
+
+// LazyTensor : tenseur que llama.cpp sait laisser sur le disque et lire ligne à ligne
+// (TENSOR_READ_LAZY, b12977 : la table n-gram « engram » de qwen4exp, la table par
+// couche de gemma4). Couche d'entrée : jamais sur le device, lu sur le disque ou en RAM.
+func LazyTensor(name string) bool { return name == "per_layer_token_embd.weight" }
+
+// Lazy : octets des tenseurs LazyTensor de cet en-tête (une seule partie d'un GGUF découpé).
+func (f *File) Lazy() uint64 {
+	var n uint64
+	for _, t := range f.Tensors {
+		if LazyTensor(t.Name) {
+			n += t.Size
+		}
+	}
+	return n
+}
+
+// LazyBytes : Lazy sur toutes les parties d'un modèle ; une partie illisible compte 0
+// (la table reste alors comptée en mémoire, l'erreur prudente).
+func LazyBytes(paths ...string) uint64 {
+	var n uint64
+	for _, p := range paths {
+		if f, err := Open(p); err == nil {
+			n += f.Lazy()
+		}
+	}
+	return n
+}
+
 // Weights : poids par famille et par couche, tailles par offsets (CAL-26).
 type Weights struct {
 	Total           uint64
-	Families        map[string]uint64 // attention, experts, ffn, recurrent, embeddings, output, autres
+	Families        map[string]uint64 // attention, experts, ffn, recurrent, embeddings, output, lazy, autres
 	PerLayer        []uint64
 	ExpertsPerLayer []uint64
 	AttentionLayers []int // couches à cache KV (hors récurrentes et têtes nextn)
@@ -131,7 +164,7 @@ func (f *File) Weights() *Weights {
 	if len(f.Tensors) == 0 {
 		return nil
 	}
-	w := &Weights{Families: map[string]uint64{"attention": 0, "experts": 0, "ffn": 0, "recurrent": 0, "embeddings": 0, "output": 0, "autres": 0}, TiedOutput: true}
+	w := &Weights{Families: map[string]uint64{"attention": 0, "experts": 0, "ffn": 0, "recurrent": 0, "embeddings": 0, "output": 0, "lazy": 0, "autres": 0}, TiedOutput: true}
 	recurrent, nextn, kv := map[int]bool{}, map[int]bool{}, map[int]bool{}
 	for _, t := range f.Tensors {
 		if l, part := layerOf(t.Name); l >= 0 {
@@ -153,6 +186,8 @@ func (f *File) Weights() *Weights {
 		l, part := layerOf(t.Name)
 		if l < 0 {
 			switch {
+			case LazyTensor(t.Name):
+				w.Families["lazy"] += t.Size
 			case strings.HasPrefix(t.Name, "token_embd"):
 				w.Families["embeddings"] += t.Size
 			case strings.HasPrefix(t.Name, "output"):

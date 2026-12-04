@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -100,9 +101,27 @@ func TestSearchTextBothEngines(t *testing.T) {
 			}
 		})
 	}
-	r := NewRegistry(SearchText(root))
+	r := NewRegistry(SearchText(root, ""))
 	if got := r.Run("search_text", map[string]any{"pattern": "a("}); !strings.HasPrefix(got, "erreur: expression régulière invalide : ") {
 		t.Errorf("regex invalide : %q", got)
+	}
+}
+
+// OUT-14 : [tools] rg (posé par go-loom setup) passe avant la détection ; absent, la
+// détection habituelle (PATH, dossier winget) reprend.
+func TestRgBinPrefersConfigured(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rgBin(filepath.ToSlash(self)); got != self {
+		t.Fatalf("configuré : %q, attendu %q", got, self)
+	}
+	if got := rgBin(filepath.Join(t.TempDir(), "absent", "rg.exe")); got != findRg() {
+		t.Fatalf("configuré absent : %q, détection %q attendue", got, findRg())
+	}
+	if got := rgBin(""); got != findRg() {
+		t.Fatalf("vide : %q", got)
 	}
 }
 

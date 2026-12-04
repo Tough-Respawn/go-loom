@@ -290,11 +290,16 @@ func (p *parser) file() (*File, error) {
 	return f, nil
 }
 
-// chunk : taille d'une requête partielle (CAL-17).
-const chunk = 4 << 20
+// chunk : taille d'une requête partielle (CAL-17) ; la première est plus petite, de quoi
+// couvrir l'en-tête d'une partie sans tokenizer (l'engram seul : moins de 1 Kio).
+const (
+	chunk      = 4 << 20
+	firstChunk = 256 << 10
+)
 
-// ReadURL lit l'en-tête d'un GGUF distant par requêtes `Range` de 4 Mio ; la taille
-// totale vient de `Content-Range`. Coût mesuré dans Loom : environ 11 Mio par en-tête.
+// ReadURL lit l'en-tête d'un GGUF distant par requêtes `Range` (256 Kio, puis 4 Mio) ;
+// la taille totale vient de `Content-Range`. Coût mesuré dans Loom : environ 11 Mio par
+// en-tête portant le tokenizer.
 func ReadURL(ctx context.Context, c *http.Client, url string) (*File, error) {
 	rr := &rangeReader{ctx: ctx, c: c, url: url}
 	return read(rr, func() int64 { return rr.total })
@@ -318,13 +323,17 @@ func (rr *rangeReader) Read(b []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rr.pos, rr.pos+chunk-1))
+		n := int64(chunk)
+		if rr.pos == 0 {
+			n = firstChunk
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rr.pos, rr.pos+n-1))
 		req.Header.Set("User-Agent", "loom")
 		resp, err := rr.c.Do(req)
 		if err != nil {
 			return 0, err
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, chunk))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, n))
 		resp.Body.Close()
 		if err != nil {
 			return 0, err

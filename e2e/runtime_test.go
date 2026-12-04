@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	loomrt "github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
 // syncBuffer collecte stderr du binaire pendant qu'il tourne.
@@ -57,10 +58,11 @@ func TestBinaryServesLocalModels(t *testing.T) {
 	stdout, _ := cmd.StdoutPipe()
 	var stderr syncBuffer
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+	child, err := loomrt.Spawn(cmd, nil) // meurt avec le test, même tué à son délai
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	t.Cleanup(func() { child.Stop() })
 	lines := make(chan string, 16)
 	go func() {
 		sc := bufio.NewScanner(stdout)

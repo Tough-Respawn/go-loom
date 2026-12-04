@@ -112,7 +112,7 @@ func (h *MonitorHub) start(session, command, description, workspace string, time
 	cmd.Dir, cmd.Env, cmd.Stderr = workspace, childEnv(offline), stderr
 	stdout, err := cmd.StdoutPipe()
 	if err == nil {
-		err = startTree(cmd)
+		err = startTied(cmd) // meurt avec go-loom, même tué de force (DEP-02)
 	}
 	if err != nil {
 		return nil, Errorf("impossible de lancer le monitor : %v", err)

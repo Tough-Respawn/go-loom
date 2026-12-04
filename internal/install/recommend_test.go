@@ -1,7 +1,14 @@
 package install
 
 import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Tough-Respawn/go-loom/internal/gguf"
@@ -98,6 +105,94 @@ func TestRecommendFormatsAndMismatch(t *testing.T) { // CAL-18, CAL-19
 	qs = Recommend("x/m-GGUF", files("s.gguf", 3000, "l.gguf", 4800, "f16.gguf", 7000), nil, nil, m)
 	if got := recommended(qs); len(got) != 1 || qs[0].Filename != "s.gguf" || !qs[0].Recommended {
 		t.Fatalf("sans en-tête : %+v", qs)
+	}
+}
+
+// TestRecommendLazyTable : mémoire unifiée de 55,6 Go, Qwen4 en deux parties dont la
+// dernière n'est que l'engram. Le moteur qui le lit sur le disque ne garde en RAM que le
+// reste : le Q6 (49,8 Go de fichiers, 29 Go résidents) tient alors.
+func TestRecommendLazyTable(t *testing.T) {
+	fs := files("UD-Q4_K_XL/m-UD-Q4_K_XL-00001-of-00002.gguf", 34560, "UD-Q6_K_XL/m-UD-Q6_K_XL-00001-of-00002.gguf", 49800, "mmproj-BF16.gguf", 900)
+	for i := range 2 {
+		fs[i].Parts = append(fs[i].Parts, strings.Replace(fs[i].Filename, "00001-of", "00002-of", 1))
+	}
+	a := &Analysis{Summary: summary(56e9, 0, true), Split: true, LazyMB: map[string]int{fs[0].Filename: 10987, fs[1].Filename: 20750}}
+	m := Machine{RAMMB: 55600, Margin: 6144, Context: 16384, Slots: 1, GPU: true, Lazy: true}
+	qs := Recommend("u/Qwen4-35B-A3B-GGUF", fs, a, nil, m)
+	if !qs[1].Fits || qs[0].LazyMB != 10987 || fmt.Sprint(recommended(qs)) != "[Q6_K_XL]" {
+		t.Fatalf("engram sur le disque : %+v", qs)
+	}
+	if inv := Inventory(qs); !strings.Contains(inv, "33.8 Go (2 parties), dont 10.7 Go lus sur le disque") {
+		t.Fatalf("inventaire :\n%s", inv)
+	}
+	m.Lazy = false // moteur sans --lazy-mode : la table est chargée en RAM
+	qs = Recommend("u/Qwen4-35B-A3B-GGUF", fs, a, nil, m)
+	if qs[1].Fits || qs[0].LazyMB != 0 || fmt.Sprint(recommended(qs)) != "[Q4_K_XL]" {
+		t.Fatalf("engram en RAM : %+v", qs)
+	}
+}
+
+// ggufBytes : en-tête GGUF v3 sans clé, tenseur i de elems[i] éléments à l'offset
+// offs[i] (tailles par écart d'offsets, aucune donnée derrière).
+func ggufBytes(names []string, elems, offs []uint64) []byte {
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	str := func(s string) { le(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	le(uint32(3))
+	le(uint64(len(names)))
+	le(uint64(0))
+	for i, n := range names {
+		str(n)
+		le(uint32(1))
+		le(elems[i])
+		le(uint32(0))
+		le(offs[i])
+	}
+	return b.Bytes()
+}
+
+// TestAnalyzeReadsLazyFromLastParts : une requête par quant découpé, sur sa dernière
+// partie (là où Unsloth range l'engram), sans relire les premières.
+func TestAnalyzeReadsLazyFromLastParts(t *testing.T) {
+	split := func(dir string, sizeMB int) hf.File {
+		p := []string{dir + "/m-" + dir + "-00001-of-00002.gguf", dir + "/m-" + dir + "-00002-of-00002.gguf"}
+		return hf.File{Filename: p[0], Parts: p, SizeMB: sizeMB}
+	}
+	q4, q6 := split("UD-Q4_K_XL", 34560), split("UD-Q6_K_XL", 49800)
+	body := map[string][]byte{
+		q4.Parts[0]: ggufBytes([]string{"blk.0.ffn_up_exps.weight"}, []uint64{3e10}, []uint64{0}),
+		q6.Parts[0]: ggufBytes([]string{"blk.0.ffn_up_exps.weight"}, []uint64{3e10}, []uint64{0}),
+		q4.Parts[1]: ggufBytes([]string{"per_layer_token_embd.weight", "fin"}, []uint64{2e10, 1}, []uint64{0, 10987 << 20}),
+		q6.Parts[1]: ggufBytes([]string{"per_layer_token_embd.weight", "fin"}, []uint64{2e10, 1}, []uint64{0, 20750 << 20}),
+	}
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/u/Qwen4-35B-A3B-GGUF/resolve/main/")
+		mu.Lock()
+		asked = append(asked, name)
+		mu.Unlock()
+		raw, ok := body[name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		var a, b int
+		fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &a, &b)
+		b = min(b, len(raw)-1)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", a, b, len(raw)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(raw[a : b+1])
+	}))
+	defer srv.Close()
+	a := Analyze(t.Context(), &hf.Client{Base: srv.URL, HTTP: srv.Client()}, "u/Qwen4-35B-A3B-GGUF", []hf.File{q4, q6}, nil)
+	if a == nil || a.LazyMB[q4.Filename] != 10987 || a.LazyMB[q6.Filename] != 20750 {
+		t.Fatalf("analyse : %+v", a)
+	}
+	slices.Sort(asked)
+	if want := []string{q4.Parts[1], q6.Parts[0], q6.Parts[1]}; !slices.Equal(asked, want) {
+		t.Fatalf("requêtes : %v, attendu %v", asked, want)
 	}
 }
 

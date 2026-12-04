@@ -74,8 +74,9 @@ type Config struct {
 	Workspace           string
 	ReadFileMax         int
 	Enabled             []string
-	DeferredTools       bool // [chat] deferred_tools (OUT-08)
-	ShellTimeout        int  // [tools] shell_timeout, en secondes
+	DeferredTools       bool   // [chat] deferred_tools (OUT-08)
+	ShellTimeout        int    // [tools] shell_timeout, en secondes
+	Rg                  string // [tools] rg : ripgrep de search_text ; vide = détection (OUT-14)
 	Permissions         permissions.Config
 	Server              Server
 	ModelsRoots         []string // absolues, ordonnées (MOD-01)
@@ -165,6 +166,7 @@ func Load(root string) (*Config, error) {
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
 		ShellTimeout:   integer(tools["shell_timeout"]),
+		Rg:             text(tools["rg"]),
 		Server: Server{
 			Port:              integer(server["port"]),
 			Context:           integer(server["context"]),

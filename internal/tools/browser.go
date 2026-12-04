@@ -29,7 +29,7 @@ import (
 type BrowserOptions struct {
 	Guard    *netguard.Guard // garde anti-SSRF navigateur (SEC-13) ; nil = DNS du système
 	Offline  bool            // session privée : la machine seulement (SEC-24)
-	ExecPath string          // navigateur imposé ; vide = Chrome, Chromium ou Edge détecté
+	ExecPath string          // navigateur imposé ; vide = premier pilotable détecté (DrivableBrowser)
 }
 
 const (
@@ -38,9 +38,12 @@ const (
 	privateURLMsg = "session privée : rien ne sort de la machine. Seuls un fichier local ou un serveur " +
 		"sur cette machine (localhost, 127.0.0.1) peuvent être ouverts."
 	// Loom disait comment installer Playwright ; go-loom pilote le Chrome ou l'Edge installé.
-	browserHint = "navigateur introuvable : check_page et serve_and_check pilotent Google Chrome, Chromium ou " +
-		"Microsoft Edge sans fenêtre. Installe-en un (Windows : `winget install Google.Chrome` ; Linux : paquet " +
+	browserHint = "navigateur introuvable : check_page et serve_and_check pilotent Google Chrome, Chromium, " +
+		"Microsoft Edge ou Brave sans fenêtre. Installe-en un (Windows : `winget install Google.Chrome` ; Linux : paquet " +
 		"chromium ; macOS : `brew install --cask google-chrome`), puis relance."
+	blockedHint = "navigateur non pilotable : une stratégie d'entreprise (RemoteDebuggingAllowed = 0) interdit de " +
+		"piloter les navigateurs installés. check_page et serve_and_check ont besoin d'un Chromium sans cette " +
+		"stratégie, par exemple Brave (`winget install Brave.Brave`)."
 )
 
 var (
@@ -116,34 +119,75 @@ func browserURL(root, target string, o BrowserOptions) (string, error) {
 	return out, nil
 }
 
-// FindBrowser cherche Chrome, Chromium ou Edge (PATH puis emplacements standard) ;
-// partagé avec la fenêtre d'application liée (WEB-02).
+// FindBrowser cherche Chrome, Chromium ou Edge, sinon Brave (PATH puis emplacements
+// standard) ; partagé avec la fenêtre d'application liée (WEB-02).
 func FindBrowser() string {
-	for _, name := range []string{"chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge", "microsoft-edge"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p
-		}
+	if c := browserCandidates(); len(c) > 0 {
+		return c[0]
 	}
-	var candidates []string
-	switch runtime.GOOS {
-	case "windows":
-		for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
-			if v := os.Getenv(env); v != "" {
-				candidates = append(candidates, filepath.Join(v, `Google\Chrome\Application\chrome.exe`),
-					filepath.Join(v, `Microsoft\Edge\Application\msedge.exe`))
+	return ""
+}
+
+// browserFamilies : ordre de détection ; Brave vient après Chrome, Chromium et Edge.
+var browserFamilies = []struct {
+	names   []string // sur le PATH
+	windows []string // sous ProgramFiles, ProgramFiles(x86) et LOCALAPPDATA
+	darwin  []string
+}{
+	{[]string{"chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge", "microsoft-edge"},
+		[]string{`Google\Chrome\Application\chrome.exe`, `Microsoft\Edge\Application\msedge.exe`},
+		[]string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Chromium.app/Contents/MacOS/Chromium"}},
+	{[]string{"brave", "brave-browser"},
+		[]string{`BraveSoftware\Brave-Browser\Application\brave.exe`},
+		[]string{"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"}},
+}
+
+// browserCandidates : navigateurs présents sur la machine, dans l'ordre de détection.
+func browserCandidates() []string {
+	var out []string
+	for _, f := range browserFamilies {
+		for _, name := range f.names {
+			if p, err := exec.LookPath(name); err == nil {
+				out = append(out, p)
 			}
 		}
-	case "darwin":
-		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Chromium.app/Contents/MacOS/Chromium"}
+		var places []string
+		switch runtime.GOOS {
+		case "windows":
+			for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+				if v := os.Getenv(env); v != "" {
+					for _, rel := range f.windows {
+						places = append(places, filepath.Join(v, rel))
+					}
+				}
+			}
+		case "darwin":
+			places = f.darwin
+		}
+		for _, c := range places {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+				out = append(out, c)
+			}
+		}
 	}
-	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+	return out
+}
+
+// DrivableBrowser : premier navigateur détecté que check_page peut piloter ; ceux dont une
+// stratégie d'entreprise interdit le débogage à distance sont écartés (chromedp les
+// attendrait sans fin).
+func DrivableBrowser() string {
+	for _, c := range browserCandidates() {
+		if !debuggingBlocked(c) {
 			return c
 		}
 	}
 	return ""
 }
+
+// launchTimeout : délai de la première réponse du navigateur ; au-delà il est arrêté.
+var launchTimeout = 30 * time.Second
 
 // browser est un Chrome sans fenêtre, un par appel, avec sa console relevée.
 type browser struct {
@@ -160,7 +204,9 @@ var errLaunch = errors.New("lancement du navigateur")
 func openBrowser(o BrowserOptions) (*browser, error) {
 	exe := o.ExecPath
 	if exe == "" {
-		exe = FindBrowser()
+		if exe = DrivableBrowser(); exe == "" && FindBrowser() != "" {
+			return nil, Errorf("%s", blockedHint)
+		}
 	}
 	if info, err := os.Stat(exe); exe == "" || err != nil || info.IsDir() {
 		return nil, Errorf("%s", browserHint)
@@ -197,9 +243,21 @@ func openBrowser(o BrowserOptions) (*browser, error) {
 			}
 		}()
 	}}
-	if err := chromedp.Do(bctx); err != nil {
+	// Premier échange borné : un navigateur qui ne répond pas (stratégie d'entreprise)
+	// bloquerait l'outil, et le tour, sans fin. Pas de délai sur le contexte lui-même :
+	// il porte le navigateur, qui serait arrêté avec lui.
+	started := make(chan error, 1)
+	go func() { started <- chromedp.Do(bctx) }()
+	select {
+	case err := <-started:
+		if err != nil {
+			b.cancel()
+			return nil, fmt.Errorf("%w : %v", errLaunch, err)
+		}
+	case <-time.After(launchTimeout):
 		b.cancel()
-		return nil, fmt.Errorf("%w : %v", errLaunch, err)
+		return nil, fmt.Errorf("%w : %s n'a pas répondu en %s ; une stratégie d'entreprise (RemoteDebuggingAllowed) interdit peut-être de le piloter",
+			errLaunch, filepath.Base(exe), launchTimeout)
 	}
 	msgs := chromedp.Console(bctx)
 	go func() {

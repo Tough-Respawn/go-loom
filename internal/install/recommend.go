@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/gguf"
@@ -44,6 +45,9 @@ type Analysis struct {
 	gguf.Summary
 	File  string // fichier lu
 	Split bool   // fichier en plusieurs parties : bpw inconnu
+	// LazyMB : table lisible sur le disque (engram) par quant, lue dans la dernière
+	// partie de chaque quant découpé et dans l'en-tête lu ; absent = inconnu, compté en RAM.
+	LazyMB map[string]int
 }
 
 // Machine : ce que la recommandation sait de la machine (CAL-19).
@@ -54,6 +58,7 @@ type Machine struct {
 	Context int  // max(16384, [server] context)
 	Slots   int  // [server] n_parallel
 	GPU     bool // profil GPU : KV en q8_0
+	Lazy    bool // le moteur lit les grosses tables sur le disque (runtime.LazyOn)
 	// Évaluations publiées (CAL-20) : dossier var/model-evaluations, empreinte de
 	// l'environnement, plafond de sortie ; dossier ou empreinte vides : estimation seule.
 	Evaluations, Env string
@@ -64,7 +69,8 @@ type Machine struct {
 type Quant struct {
 	hf.File
 	Label       string
-	Fits        bool   // taille <= VRAM + RAM - marge ; le choix reste libre
+	Fits        bool   // taille résidente <= VRAM + RAM - marge ; le choix reste libre
+	LazyMB      int    // table lue sur le disque, hors taille résidente
 	Recommended bool   // un seul par dépôt
 	FullGPU     bool   // tient entier en VRAM avec sa réserve
 	Status      string // ok, unsupported, degraded, mismatch
@@ -165,7 +171,8 @@ func Analyze(ctx context.Context, c *hf.Client, repo string, files []hf.File, su
 	if httpc == nil {
 		httpc = &http.Client{Timeout: 60 * time.Second}
 	}
-	h, err := gguf.ReadURL(ctx, httpc, strings.TrimRight(base, "/")+"/"+repo+"/resolve/main/"+pick.Filename)
+	prefix := strings.TrimRight(base, "/") + "/" + repo + "/resolve/main/"
+	h, err := gguf.ReadURL(ctx, httpc, prefix+pick.Filename)
 	if err != nil {
 		return nil
 	}
@@ -173,7 +180,43 @@ func Analyze(ctx context.Context, c *hf.Client, repo string, files []hf.File, su
 	if s.Params < 100_000_000 {
 		return nil
 	}
-	return &Analysis{Summary: s, File: pick.Filename, Split: len(pick.Parts) > 1}
+	a := &Analysis{Summary: s, File: pick.Filename, Split: len(pick.Parts) > 1, LazyMB: lazyTables(ctx, httpc, prefix, files)}
+	if n := h.Lazy(); n > 0 {
+		a.LazyMB[pick.Filename] += int(n >> 20)
+	}
+	return a
+}
+
+// lazyTables : table lisible sur le disque de chaque quant découpé, lue dans l'en-tête
+// de sa dernière partie (Unsloth y range l'engram seul : une requête de 256 Kio). Une
+// table rangée ailleurs, ou un en-tête illisible, reste comptée en RAM : l'erreur prudente.
+func lazyTables(ctx context.Context, c *http.Client, prefix string, files []hf.File) map[string]int {
+	out := map[string]int{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for _, f := range files {
+		if f.Aux || len(f.Parts) < 2 {
+			continue
+		}
+		wg.Add(1)
+		go func(f hf.File) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			h, err := gguf.ReadURL(ctx, c, prefix+f.Parts[len(f.Parts)-1])
+			if err != nil {
+				return
+			}
+			if n := h.Lazy(); n > 0 {
+				mu.Lock()
+				out[f.Filename] = int(n >> 20)
+				mu.Unlock()
+			}
+		}(f)
+	}
+	wg.Wait()
+	return out
 }
 
 func analysisFile(files []hf.File, sup map[string]bool) (hf.File, bool) {
@@ -283,7 +326,12 @@ func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m
 	budget := max(0, m.VRAMMB+ram-m.Margin)
 	out := make([]Quant, len(models))
 	for i, f := range models {
-		q := Quant{File: f, Label: QuantLabel(f.Filename), Fits: f.SizeMB <= budget, Status: "ok"}
+		q := Quant{File: f, Label: QuantLabel(f.Filename), Status: "ok"}
+		// Engram : seuil d'auto de llama.cpp, comme runtime.LazyOn.
+		if t := a.lazy(f.Filename); m.Lazy && t > gguf.LazyMinBytes>>20 {
+			q.LazyMB = t
+		}
+		q.Fits = q.resident() <= budget
 		if (sup != nil && q.Label != "" && !LabelSupported(q.Label, sup)) || (a != nil && a.File == f.Filename && len(a.UnknownTypes) > 0) {
 			q.Status = "unsupported"
 		}
@@ -295,7 +343,7 @@ func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m
 		var usable, whole, decent, fast []*Quant
 		for i := range out {
 			q := &out[i]
-			size := float64(q.SizeMB)
+			size := float64(q.resident())
 			q.FullGPU = size*(1-a.FEmb) <= gpuMB
 			r, v := reads(size, a, gpuMB)
 			share := 0.0
@@ -308,7 +356,7 @@ func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m
 				q.TPS = &tps
 			}
 			if a.Params > 0 && !a.Split {
-				bpw := size * (1 << 20) * 8 / float64(a.Params)
+				bpw := float64(q.SizeMB) * (1 << 20) * 8 / float64(a.Params)
 				q.BPW = &bpw
 			}
 			if q.Status == "ok" && ((q.BPW != nil && *q.BPW < 2 && !ternary[q.Label]) || strings.HasPrefix(q.Label, "IQ1") || strings.HasPrefix(q.Label, "Q1_")) {
@@ -354,7 +402,7 @@ func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m
 				continue
 			}
 			eligible = append(eligible, q)
-			if float64(q.SizeMB)+reserve <= float64(m.VRAMMB) {
+			if float64(q.resident())+reserve <= float64(m.VRAMMB) {
 				inVRAM = append(inVRAM, q)
 				q.FullGPU = true
 			}
@@ -383,6 +431,17 @@ func Recommend(repo string, files []hf.File, a *Analysis, sup map[string]bool, m
 	return out
 }
 
+// lazy : table lisible sur le disque du quant, 0 si inconnue (a nil compris).
+func (a *Analysis) lazy(filename string) int {
+	if a == nil {
+		return 0
+	}
+	return a.LazyMB[filename]
+}
+
+// resident : ce que le quant garde en mémoire, table lue sur le disque exclue.
+func (q Quant) resident() int { return q.SizeMB - q.LazyMB }
+
 func biggest(qs []*Quant) *Quant {
 	var best *Quant
 	for _, q := range qs {
@@ -401,6 +460,9 @@ func Inventory(qs []Quant) string {
 		fmt.Fprintf(&b, "%d. %s : %.1f Go", i+1, q.Filename, float64(q.SizeMB)/1024)
 		if len(q.Parts) > 1 {
 			fmt.Fprintf(&b, " (%d parties)", len(q.Parts))
+		}
+		if q.LazyMB > 0 {
+			fmt.Fprintf(&b, ", dont %.1f Go lus sur le disque", float64(q.LazyMB)/1024)
 		}
 		switch q.Status {
 		case "unsupported":

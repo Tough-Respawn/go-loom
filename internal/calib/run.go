@@ -13,6 +13,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/gguf"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/kv"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
@@ -120,16 +121,19 @@ func weightsPath(dir, name string) string {
 	return filepath.Join(dir, filepath.FromSlash(name))
 }
 
-// weightsMB : poids du modèle, toutes parties comprises, hors projecteur.
+// weightsMB : poids gardés en mémoire, toutes parties comprises, hors projecteur et hors
+// table lue sur le disque (runtime.ResidentMB).
 func weightsMB(o Options) int {
-	if o.WeightsMB != 0 {
-		return o.WeightsMB
+	m := o.Model
+	m.SizeMB = o.WeightsMB
+	if m.SizeMB == 0 {
+		var files []string
+		for _, p := range hf.Parts(m.Filename) {
+			files = append(files, weightsPath(m.Dir, p))
+		}
+		m.SizeMB = fileMB(files...)
 	}
-	var files []string
-	for _, p := range hf.Parts(o.Model.Filename) {
-		files = append(files, weightsPath(o.Model.Dir, p))
-	}
-	return fileMB(files...)
+	return runtime.ResidentMB(m, o.LoadMode)
 }
 
 // precheck estime si un démarrage tient, avant tout chargement (CAL-31).
@@ -183,6 +187,9 @@ func Run(o Options) Outcome {
 	if o.TimeBudget == 0 {
 		o.TimeBudget = 900 * time.Second
 	}
+	// Engram : lu dans les en-têtes de toutes les parties, pour la sonde, llama-bench et
+	// les estimations (Apply n'écrit que les changements mesurés).
+	o.Model = runtime.WithLazy(o.Model)
 	m := o.Model
 	model := weightsPath(m.Dir, m.Filename)
 	bin := m.ServerBin
@@ -267,7 +274,13 @@ func Run(o Options) Outcome {
 	topo := Topology(meta.ExpertCount, o.HW.GPU, o.HW.TotalMB)
 	budget := Budget(topo, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, o.HW.GPU && !o.HW.Discrete)
 	sonde := o.sonde(m)
-	res, err := Calibrate(sonde, meta.ContextLength, topo, budget, o.TimeBudget, say)
+	// KV de l'en-tête par token de contexte, comme la sonde le lance (-c = contexte x slots),
+	// repli d'une pente mesurée sous sa résolution.
+	header := 0.0
+	if f != nil {
+		header = float64(f.Summary().KVPerToken) * kvBPE(o.HW) * float64(kv.Slots(o.Server.NParallel, m.CacheIsolation))
+	}
+	res, err := Calibrate(sonde, meta.ContextLength, topo, budget, header, o.TimeBudget, say)
 	out.Calib = res
 	payload["calibration"] = res
 	if err != nil {

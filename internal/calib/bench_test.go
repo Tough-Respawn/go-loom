@@ -29,12 +29,16 @@ func TestBenchCandidates(t *testing.T) { // CAL-32
 	if ngl, _ = benchNGL(false, 0, 2048, 26, false, 640); fmt.Sprint(ngl) != "[0]" {
 		t.Fatalf("sans GPU : %v", ngl)
 	}
-	args := strings.Join(benchArgs("m.gguf", []int{3, 6, 12}, []int{0, 21}, 0), " ")
+	args := strings.Join(benchArgs("m.gguf", []int{3, 6, 12}, []int{0, 21}, 0, false), " ")
 	if args != "-m m.gguf -p 128 -n 16 -r 1 -t 3,6,12 -ngl 0,21 -o jsonl" {
 		t.Fatalf("commande dense : %s", args)
 	}
-	if args = strings.Join(benchArgs("m.gguf", []int{6}, []int{999}, 40), " "); !strings.Contains(args, "-ngl 999 -ncmoe 40") {
+	if args = strings.Join(benchArgs("m.gguf", []int{6}, []int{999}, 40, false), " "); !strings.Contains(args, "-ngl 999 -ncmoe 40") {
 		t.Fatalf("commande MoE : %s", args)
+	}
+	// Engram : llama-bench mesure comme llama-server tournera, table lue sur le disque.
+	if args = strings.Join(benchArgs("m.gguf", []int{6}, []int{999}, 40, true), " "); !strings.Contains(args, "-lzm on") {
+		t.Fatalf("commande avec engram : %s", args)
 	}
 }
 
