@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Tough-Respawn/go-loom/internal/config"
 )
 
 var (
@@ -320,5 +322,30 @@ func TestChildEnvOffline(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(childEnv(false), "\n"), "UV_OFFLINE=1") && os.Getenv("UV_OFFLINE") == "" {
 		t.Error("proxy mort hors session privée")
+	}
+}
+
+// Une commande du modèle ne reçoit ni les secrets au nom sensible ni la clé d'un
+// distant (OUT-27) : le caviardage ne l'empêcherait pas de les envoyer ailleurs.
+func TestRunShellWithoutSecrets(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "models", "remote", "x")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "base_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\napi_key_env = \"LOOM_TEST_CLE\"\n"
+	if err := os.WriteFile(filepath.Join(remote, "model.toml"), []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOOM_TEST_CLE", "cle-du-distant")
+	t.Setenv("LOOM_TEST_API_KEY", "jeton-sensible")
+	t.Setenv("LOOM_TEST_NEUTRE", "garde")
+	if c, err := config.Load(root); err != nil || len(c.Remotes) != 1 || c.Remotes[0].APIKey != "cle-du-distant" {
+		t.Fatalf("distant non lu : %v", err)
+	}
+	got := shellRegistry(t, root, Shell{}, 30*time.Second).Run("run_shell",
+		map[string]any{"command": `echo "[$LOOM_TEST_CLE][$LOOM_TEST_API_KEY][$LOOM_TEST_NEUTRE]"`})
+	if !strings.Contains(got, "[][][garde]") {
+		t.Errorf("secrets transmis à la commande : %q", got)
 	}
 }
