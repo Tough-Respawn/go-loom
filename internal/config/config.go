@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 
@@ -358,12 +359,23 @@ func parseRemote(id string, base, m map[string]any) (Remote, bool) {
 	if s, ok := fields["strong"].(bool); ok {
 		rm.Strong = s
 	}
-	if rm.APIKey == "" {
-		if env := text(fields["api_key_env"]); env != "" {
+	if env := text(fields["api_key_env"]); env != "" {
+		keyEnvs.Store(strings.ToUpper(env), true)
+		if rm.APIKey == "" {
 			rm.APIKey = os.Getenv(env)
 		}
 	}
 	return rm, rm.BaseURL != "" && rm.Model != ""
+}
+
+// keyEnvs : noms (en majuscules) des variables api_key_env déjà lues, jamais oubliés ;
+// retirés de l'environnement des commandes du modèle (OUT-27).
+var keyEnvs sync.Map
+
+// IsKeyEnv dit si name porte la clé d'un distant (api_key_env), casse ignorée.
+func IsKeyEnv(name string) bool {
+	_, ok := keyEnvs.Load(strings.ToUpper(name))
+	return ok
 }
 
 // discoverRemotes lit <racine>/remote/<id>/model.toml ; la première racine gagne en

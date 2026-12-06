@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/permissions"
 )
 
@@ -312,8 +313,10 @@ func redact(text, root string) string {
 
 const deadProxy = "http://127.0.0.1:9"
 
-// childEnv : environnement des commandes du modèle, sans le venv de go-loom, UTF-8
-// forcé ; `offline` (session privée) ajoute le proxy mort (OUT-27, SEC-23).
+// childEnv : environnement des commandes du modèle, sans le venv de go-loom ni les
+// secrets (nom sensible de SEC-10, api_key_env des distants : le caviardage de la sortie
+// n'empêche pas une commande de les envoyer ailleurs), UTF-8 forcé ; `offline` (session
+// privée) ajoute le proxy mort (OUT-27, SEC-23).
 func childEnv(offline bool) []string {
 	windows := runtime.GOOS == "windows"
 	same := func(a, b string) bool {
@@ -329,7 +332,7 @@ func childEnv(offline bool) []string {
 		switch {
 		case same(k, "VIRTUAL_ENV"):
 			venv = v
-		case same(k, "VIRTUAL_ENV_PROMPT"):
+		case same(k, "VIRTUAL_ENV_PROMPT"), sensitiveName.MatchString(k), config.IsKeyEnv(k):
 		default:
 			env = append(env, kv)
 		}
