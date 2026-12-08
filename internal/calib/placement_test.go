@@ -13,6 +13,20 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
+// TestCheckpointsPerSlot : l'estimation mémoire compte les checkpoints que llama-server
+// gardera vraiment : model.toml, sinon [server] ctx_checkpoints, sinon 32 (llama.cpp).
+func TestCheckpointsPerSlot(t *testing.T) {
+	n8, n0 := 8, 0
+	for _, c := range []struct {
+		m, s *int
+		want int
+	}{{nil, &n8, 8}, {&n0, &n8, 0}, {nil, nil, 32}} {
+		if got := checkpointsPerSlot(config.Local{CtxCheckpoints: c.m}, config.Server{CtxCheckpoints: c.s}); got != c.want {
+			t.Fatalf("model %v, server %v : %d, attendu %d", c.m, c.s, got, c.want)
+		}
+	}
+}
+
 // bench : débits figés par clé de configuration (repli sur la clé sans threads, puis sur
 // le placement seul) ; une suite de tg est rejouée appel après appel.
 type bench struct {

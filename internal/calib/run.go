@@ -38,10 +38,15 @@ type Options struct {
 	TimeBudget time.Duration
 	Say        func(string)
 	Sonde      func(config.Local) Sonde // nil = vrai llama-server
-	// LlamaBench : llama-bench livré à côté du binaire du modèle, installeur seulement
-	// (CAL-32) ; "" = étape sautée (/rebench, ou binaire absent).
+	// LlamaBench : llama-bench livré à côté du binaire du modèle (CAL-32) : passage
+	// préalable en complet (installeur), placement et threads en mode rapide ; "" = non
+	// utilisé (/rebench complet, ou binaire absent).
 	LlamaBench  string
 	BenchRunner func(bin string, args []string, total int, say func(string)) ([]benchRow, error) // nil = vrai llama-bench
+	// Quick : mode rapide (quick.go), quelques minutes ; placement et threads par
+	// llama-bench s'il est là, contexte calculé et vérifié à un seul barreau. false = la
+	// calibration complète.
+	Quick bool
 }
 
 // Change est un réglage que la mesure propose de modifier (CAL-50).
@@ -230,7 +235,9 @@ func Run(o Options) Outcome {
 	if f != nil {
 		meta = f.Meta()
 	}
-	if o.LlamaBench != "" {
+	// Mode rapide : llama-bench mesure chaque placement candidat plus loin (comparePlacements),
+	// threads compris ; pas de passage préalable.
+	if o.LlamaBench != "" && !o.Quick {
 		lb := o.llamaBench(m, f, out.Precheck == "incertain", say)
 		out.Bench, payload["llama_bench"] = &lb, lb
 		if lb.Err != "" {
@@ -246,16 +253,29 @@ func Run(o Options) Outcome {
 			}
 		}
 	}
-	say("isolation du cache : sonde A, B, A…")
-	if first, back, err := o.sonde(m).Isolation(); err != nil {
-		out.IsolationText = "illisible (réglage inchangé) : " + err.Error()
-	} else {
+	isolation := func() {
+		if o.Quick && meta.Recurrent {
+			// La mémoire récurrente impose 2 slots quel que soit le résultat de la sonde
+			// (IsolationNeeded) : en mode rapide, elle n'est pas lancée.
+			needed := true
+			out.Isolation, m.CacheIsolation = &needed, true
+			out.IsolationText = "mémoire récurrente (en-tête GGUF) : 2 slots imposés, sonde non lancée (mode rapide)."
+			payload["isolation"] = map[string]any{"needed": true, "texte": out.IsolationText}
+			return
+		}
+		say("isolation du cache : sonde A, B, A…")
+		first, back, err := o.sonde(m).Isolation()
+		if err != nil {
+			out.IsolationText = "illisible (réglage inchangé) : " + err.Error()
+			return
+		}
 		needed := IsolationNeeded(first, back, meta.Recurrent)
 		out.Isolation = &needed
 		out.IsolationText = IsolationText(&needed, first, back)
 		m.CacheIsolation = needed
 		payload["isolation"] = map[string]any{"first": first, "back": back, "needed": needed, "texte": out.IsolationText}
 	}
+	isolation()
 	say("isolation : " + out.IsolationText)
 
 	pr, err := comparePlacements(o, m, out.Precheck == "incertain", payload, say)
@@ -280,7 +300,12 @@ func Run(o Options) Outcome {
 	if f != nil {
 		header = float64(f.Summary().KVPerToken) * kvBPE(o.HW) * float64(kv.Slots(o.Server.NParallel, m.CacheIsolation))
 	}
-	res, err := Calibrate(sonde, meta.ContextLength, topo, budget, header, o.TimeBudget, say)
+	var res Result
+	if o.Quick {
+		res, err = calibrateQuick(sonde, meta.ContextLength, topo, budget, header, say)
+	} else {
+		res, err = Calibrate(sonde, meta.ContextLength, topo, budget, header, o.TimeBudget, say)
+	}
 	out.Calib = res
 	payload["calibration"] = res
 	if err != nil {
@@ -289,8 +314,19 @@ func Run(o Options) Outcome {
 	say(fmt.Sprintf("contexte : %d (%s)", res.Context, res.Mechanism))
 	cons := Constraint{o.Server.PrefillNewTokens, o.Server.PrefillMaxS, o.Server.PrefillFloorRatio}
 	sat := prefillSatisfiable(pr.Measures, cons)
-	say(fmt.Sprintf("réglage final : %d mesures au contexte calibré %d…", placementReps, res.Context))
-	fin := validateFinal(sonde.Run, res.Context, cmp.Or(pr.DepthFinal, probeDepth), pr.TG, cons, sat != nil && !*sat)
+	reps, ref := placementReps, pr.TG
+	if o.Quick {
+		reps = quickReps
+	}
+	if pr.Bench {
+		ref = 0 // génération de llama-bench à contexte vide : pas une référence en profondeur
+	}
+	s := "s"
+	if reps == 1 {
+		s = ""
+	}
+	say(fmt.Sprintf("réglage final : %d mesure%s au contexte calibré %d…", reps, s, res.Context))
+	fin := validateFinal(sonde.Run, reps, res.Context, cmp.Or(pr.DepthFinal, probeDepth), ref, cons, sat != nil && !*sat)
 	payload["final"] = fin
 	switch {
 	case fin.Err != "":
@@ -411,14 +447,15 @@ type Final struct {
 	Blocking string        `json:"bloquant,omitempty"`
 }
 
-// validateFinal : 2 mesures au contexte calibré, à la profondeur de la finale. Cohérent si
-// l'écart à la génération qui a fait élire le placement est >= -max(5 %, dispersion) ;
-// contrainte de prefill violée alors qu'un candidat la tenait : bloquant ; échec d'une
-// mesure : Err, rien ne doit être écrit.
-func validateFinal(measure func(ctx, depth int) (Point, error), ctx, depth int, refTG float64, c Constraint, insatisfiable bool) Final {
+// validateFinal : `reps` mesures au contexte calibré, à la profondeur de la finale.
+// Cohérent si l'écart à la génération qui a fait élire le placement est >= -max(5 %,
+// dispersion) ; refTG 0 : pas de référence comparable, pas de contrôle ; contrainte de
+// prefill violée alors qu'un candidat la tenait : bloquant ; échec d'une mesure : Err,
+// rien ne doit être écrit.
+func validateFinal(measure func(ctx, depth int) (Point, error), reps, ctx, depth int, refTG float64, c Constraint, insatisfiable bool) Final {
 	f := Final{Ctx: ctx, Depth: depth}
 	var samples []Point
-	for range placementReps {
+	for range reps {
 		pt, err := measure(ctx, depth)
 		if err != nil {
 			f.Err = err.Error()

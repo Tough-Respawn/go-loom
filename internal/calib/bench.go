@@ -261,7 +261,7 @@ func (o Options) llamaBench(m config.Local, f *gguf.File, incertain bool, say fu
 			}
 			return in.fits(fromFlags(g, false, ncm, layers))
 		}
-		floor := planPlacements(o.planInput(f, m, floorCtx, max(1, o.Server.NParallel), kvBPE(o.HW), checkpointsPerSlot(m), nil))
+		floor := planPlacements(o.planInput(f, m, floorCtx, max(1, o.Server.NParallel), kvBPE(o.HW), checkpointsPerSlot(m, o.Server), nil))
 		var note string
 		ngl, ncmoe, r.Removed, note = filterBench(orig, ncmoe, o.HW.GPU, judge, floor.Cands, layers)
 		if note != "" {

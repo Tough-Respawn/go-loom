@@ -791,7 +791,7 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 		s.add("calibration", "ignore", "binaire llama-server introuvable")
 		return
 	}
-	if !s.confirm(fmt.Sprintf("Calibrer « %s » (5 à 20 min, GPU et RAM occupés) ?", target.ID), true) {
+	if !s.confirm(fmt.Sprintf("Calibrer « %s » (mode rapide, 5 à 10 min, GPU et RAM occupés ; /rebench %s complet dans l'interface pour la calibration complète) ?", target.ID, target.ID), true) {
 		s.add("calibration", "ignore", "refusée")
 		return
 	}
@@ -799,13 +799,14 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 	if bin == "" {
 		bin = cfg.Server.Bin
 	}
-	// llama-bench du binaire du modèle : absent, la calibration continue sans lui (CAL-32).
+	// llama-bench du binaire du modèle : absent, la sonde llama-server compare les
+	// placements (CAL-32).
 	lb := calib.FindLlamaBench(bin)
 	if lb == "" {
-		s.say("  [attention] llama-bench introuvable à côté de %s : threads et offload de départ non mesurés.", bin)
+		s.say("  [attention] llama-bench introuvable à côté de %s : placements comparés par llama-server (plus long).", bin)
 	}
 	o := calib.Options{Root: s.Root, Model: *target, Server: cfg.Server, HW: runtime.ForCalibration(hw, bin), LoadMode: runtime.LoadMode(bin),
-		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }, LlamaBench: lb}
+		RAMTotalMB: s.RAMTotal(), Source: llamacpp.SetupCommand, Say: func(l string) { s.say("  %s", l) }, LlamaBench: lb, Quick: true}
 	out := calib.Run(o)
 	if out.Err != "" {
 		s.add("calibration", "echec", firstLine(out.Err))

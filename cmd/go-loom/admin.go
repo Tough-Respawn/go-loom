@@ -33,7 +33,7 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 	hfc := &hf.Client{}
 	return &web.Admin{
 		Root: root, Manager: mgr, Watch: watch, Monitor: sysmon.New(), Config: cfg, Load: load, Catalogue: catalogue,
-		Calibrate: func(m config.Local, say func(string)) ([]string, func() error, error) {
+		Calibrate: func(m config.Local, full bool, say func(string)) ([]string, func() error, error) {
 			c := current()
 			bin := m.ServerBin
 			if bin == "" {
@@ -41,6 +41,11 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 			}
 			o := calib.Options{Root: root, Model: m, Server: c.Server, HW: runtime.ForCalibration(runtime.Detect(bin), bin), LoadMode: runtime.LoadMode(bin),
 				RAMTotalMB: runtime.RAMTotalMB(), Source: "/rebench", Say: say}
+			if !full {
+				// Mode rapide : placement et threads par llama-bench, livré avec llama-server ;
+				// absent, la sonde llama-server compare les placements.
+				o.Source, o.Quick, o.LlamaBench = "/rebench (rapide)", true, calib.FindLlamaBench(bin)
+			}
 			out := calib.Run(o)
 			if out.Err != "" {
 				return nil, nil, errors.New(out.Err)

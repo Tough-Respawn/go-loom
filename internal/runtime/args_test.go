@@ -199,6 +199,19 @@ func TestArgsMoEVisionCheckpointsLogs(t *testing.T) { // MOD-16, MOD-18, MOD-17,
 	if value(a, "--log-file") != "R/var/logs/llama/a_b_c.log" || value(a, "-lv") != "4" || value(a, "--checkpoint-min-step") != "128" {
 		t.Fatalf("journal : %v", a)
 	}
+	// [server] ctx_checkpoints sert de défaut ; le model.toml le surcharge, 0 compris.
+	s.CtxCheckpoints, m.CtxCheckpoints = ptr(8), nil
+	if a = Args(m, s, gpu, true, "R"); value(a, "--ctx-checkpoints") != "8" {
+		t.Fatalf("défaut [server] : %v", a)
+	}
+	m.CtxCheckpoints = ptr(0)
+	if a = Args(m, s, gpu, true, "R"); value(a, "--ctx-checkpoints") != "0" {
+		t.Fatalf("model.toml prioritaire : %v", a)
+	}
+	s.CtxCheckpoints, m.CtxCheckpoints = nil, nil
+	if a = Args(m, s, gpu, true, "R"); has(a, "--ctx-checkpoints") {
+		t.Fatalf("absent partout : défaut de llama.cpp : %v", a)
+	}
 }
 
 // ggufTensors écrit un en-tête GGUF v3 sans clé ; tenseur i à l'offset offs[i], tailles

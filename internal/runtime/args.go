@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"cmp"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -83,8 +84,8 @@ func Args(m config.Local, s config.Server, hw Hardware, loadMode bool, root stri
 	if n := or(m.CheckpointMinStep, s.CheckpointMinStep); n != 0 {
 		a = append(a, "--checkpoint-min-step", itoa(n))
 	}
-	if m.CtxCheckpoints != nil {
-		a = append(a, "--ctx-checkpoints", itoa(*m.CtxCheckpoints))
+	if n := cmp.Or(m.CtxCheckpoints, s.CtxCheckpoints); n != nil {
+		a = append(a, "--ctx-checkpoints", itoa(*n))
 	}
 	if s.LogVerbosity != 0 {
 		a = append(a, "--log-file", logFile(root, m.ID), "-lv", itoa(s.LogVerbosity))

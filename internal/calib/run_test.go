@@ -194,25 +194,25 @@ func TestValidateFinal(t *testing.T) { // CAL-41
 		n := 0
 		return func(ctx, depth int) (Point, error) { n++; return Point{Ctx: ctx, TG: tg[(n-1)%len(tg)], PP: 300}, nil }
 	}
-	f := validateFinal(at(18, 18.1), 32768, 8192, 20, Constraint{}, false)
+	f := validateFinal(at(18, 18.1), placementReps, 32768, 8192, 20, Constraint{}, false)
 	if f.Coherent == nil || *f.Coherent || f.GapPct == nil || *f.GapPct > -9 || f.N != 2 || f.Ctx != 32768 || f.Depth != 8192 {
 		t.Fatalf("baisse de vitesse : %+v", f)
 	}
 	if txt := f.Text(); !strings.Contains(txt, "ne reproduit pas") || !strings.Contains(txt, "à appliquer avec prudence") {
 		t.Fatalf("texte : %s", txt)
 	}
-	if f = validateFinal(at(19.5), 32768, 8192, 20, Constraint{}, false); f.Coherent == nil || !*f.Coherent {
+	if f = validateFinal(at(19.5), placementReps, 32768, 8192, 20, Constraint{}, false); f.Coherent == nil || !*f.Coherent {
 		t.Fatalf("dans la marge : %+v", f)
 	}
-	if f = validateFinal(func(int, int) (Point, error) { return Point{}, errors.New("health timeout") }, 32768, 8192, 20, Constraint{}, false); f.Err == "" {
+	if f = validateFinal(func(int, int) (Point, error) { return Point{}, errors.New("health timeout") }, placementReps, 32768, 8192, 20, Constraint{}, false); f.Err == "" {
 		t.Fatalf("échec : %+v", f)
 	}
 	// 4000 tokens en 10 s au plus ; 300 t/s donne 13,3 s.
 	c := Constraint{NewTokens: 4000, MaxS: 10}
-	if f = validateFinal(at(20), 32768, 8192, 20, c, false); !strings.Contains(f.Blocking, "13.3 s > 10 s") {
+	if f = validateFinal(at(20), placementReps, 32768, 8192, 20, c, false); !strings.Contains(f.Blocking, "13.3 s > 10 s") {
 		t.Fatalf("contrainte violée : %+v", f)
 	}
-	if f = validateFinal(at(20), 32768, 8192, 20, c, true); f.Blocking != "" || f.Prefill == nil || !f.Prefill.Insatisfiable || !strings.Contains(f.Text(), "insatisfiable") {
+	if f = validateFinal(at(20), placementReps, 32768, 8192, 20, c, true); f.Blocking != "" || f.Prefill == nil || !f.Prefill.Insatisfiable || !strings.Contains(f.Text(), "insatisfiable") {
 		t.Fatalf("contrainte insatisfiable : %+v", f)
 	}
 }

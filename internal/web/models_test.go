@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 )
 
 // adminServer : serveur avec administration branchée sur une racine temporaire.
-func adminServer(t *testing.T, calibrate func(config.Local, func(string)) ([]string, func() error, error), add func(string) Wizard) (http.Handler, string) {
+func adminServer(t *testing.T, calibrate func(config.Local, bool, func(string)) ([]string, func() error, error), add func(string) Wizard) (http.Handler, string) {
 	t.Helper()
 	fake := fakellm.Start()
 	t.Cleanup(fake.Close)
@@ -301,12 +302,14 @@ func TestAdminLocalSet(t *testing.T) { // WEB-50, MOD-25
 func TestAdminRebenchPanel(t *testing.T) { // WEB-47, CAL-49, CAL-50
 	release := make(chan bool)
 	applied := 0
-	h, _ := adminServer(t, func(m config.Local, say func(string)) ([]string, func() error, error) {
+	var modes []bool // full par lancement
+	h, _ := adminServer(t, func(m config.Local, full bool, say func(string)) ([]string, func() error, error) {
+		modes = append(modes, full)
 		say("pente : chargement à ctx=8192…")
 		<-release
 		return []string{"contexte 8192 → 16384 (amélioration)"}, func() error { applied++; return nil }, nil
 	}, nil)
-	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench"))); !strings.Contains(r["reply"].(string), "local") || r["active"] != true {
+	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench"))); !strings.Contains(r["reply"].(string), "local") || !strings.Contains(r["reply"].(string), "complet") || r["active"] != true {
 		t.Fatalf("liste : %v", r)
 	}
 	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench fort"))); !strings.Contains(r["reply"].(string), "LOCAUX") {
@@ -315,7 +318,13 @@ func TestAdminRebenchPanel(t *testing.T) { // WEB-47, CAL-49, CAL-50
 	if rec := post(h, "/models/rebench", msg("bonjour")); rec.Code != 409 {
 		t.Fatalf("panneau fermé : %d", rec.Code)
 	}
-	post(h, "/models/rebench", msg("/rebench local"))
+	// Par défaut le mode rapide ; « complet » demande la calibration complète.
+	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench local complet"))); !strings.Contains(r["reply"].(string), "complète") {
+		t.Fatalf("confirmation du mode complet : %v", r)
+	}
+	if r := decodeJSON(t, post(h, "/models/rebench", msg("/rebench local"))); !strings.Contains(r["reply"].(string), "rapide") {
+		t.Fatalf("confirmation du mode rapide : %v", r)
+	}
 	r := decodeJSON(t, post(h, "/models/rebench", msg("oui")))
 	if r["busy"] != true {
 		t.Fatalf("lancement : %v", r)
@@ -336,7 +345,7 @@ func TestAdminRebenchPanel(t *testing.T) { // WEB-47, CAL-49, CAL-50
 	if applied != 0 {
 		t.Fatal("appliqué sans « oui »")
 	}
-	post(h, "/models/rebench", msg("/rebench local"))
+	post(h, "/models/rebench", msg("/rebench local complet"))
 	post(h, "/models/rebench", msg("oui"))
 	release <- true
 	for decodeJSON(t, get(h, "/models/rebench"))["busy"] == true {
@@ -344,6 +353,9 @@ func TestAdminRebenchPanel(t *testing.T) { // WEB-47, CAL-49, CAL-50
 	}
 	if r := decodeJSON(t, post(h, "/models/rebench", msg("oui"))); applied != 1 || r["models_changed"] != true {
 		t.Fatalf("application : %d %v", applied, r)
+	}
+	if !slices.Equal(modes, []bool{false, true}) {
+		t.Fatalf("modes lancés (full) : %v, attendus rapide puis complet", modes)
 	}
 }
 

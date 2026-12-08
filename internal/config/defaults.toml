@@ -29,6 +29,14 @@ start_timeout = 600
 update_check = true
 track_prs = []
 rebuild_hint = ""
+# Checkpoints de contexte par slot (état récurrent ou fenêtre glissante, gardés en RAM et
+# recopiés dans le cache de prompts) ; llama.cpp en garde 32. Qwen4-35B-A3B (63 Mio le
+# checkpoint), A/B 8 contre 32 : conversation de 30k tokens puis bascule, 1,5 Go de moins
+# au pic, mêmes tokens recalculés, même génération (11,38 contre 11,35 t/s). Rejeu simulé
+# du journal d'une session réelle d'une heure : pic de ces caches de 7,9 à 4,7 Go, une
+# seule reprise de conversation recalcule 843 tokens de plus. Le `ctx_checkpoints` du model.toml prime ;
+# 0 coupe les checkpoints.
+ctx_checkpoints = 8
 # Défauts machine mesurés (CFG-12), absents par défaut : ubatch, batch, checkpoint_min_step.
 
 [override]

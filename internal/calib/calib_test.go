@@ -99,6 +99,43 @@ func TestCalibrateSlopeBelowResolution(t *testing.T) {
 	}
 }
 
+// TestCalibrateQuick : mode rapide, un seul barreau de vitesse (16384, rempli à 85 %) ; le
+// contexte vient de la capacité mémoire, plafonné à 65536, et le compte rendu le dit.
+func TestCalibrateQuick(t *testing.T) {
+	speeds := func(p *fakeProbe) (out [][2]int) {
+		for _, c := range p.calls {
+			if c[1] > 0 {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	p := &fakeProbe{tg: golden()}
+	r, err := calibrateQuick(p, 262144, TopoMoE, 48149, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := speeds(p); len(s) != 1 || s[0] != [2]int{16384, 13926} {
+		t.Fatalf("barreaux de vitesse : %v", s)
+	}
+	if r.Context != 65536 || r.ValidUpTo != 16384 || !r.Valid || !strings.Contains(r.Mechanism, "rapide") || !strings.Contains(r.Mechanism, "16384") {
+		t.Fatalf("contexte %d, validé jusqu'à %d : %q", r.Context, r.ValidUpTo, r.Mechanism)
+	}
+	// Capacité sous le barreau : la vitesse se vérifie au contexte accordé lui-même.
+	tg := golden()
+	tg[12288] = 14
+	p = &fakeProbe{tg: tg}
+	r, _ = calibrateQuick(p, 262144, TopoMoE, 3112, 0, nil)
+	if s := speeds(p); r.Context != 12288 || r.ValidUpTo != 12288 || len(s) != 1 || s[0][0] != 12288 {
+		t.Fatalf("capacité %d : contexte %d, barreaux %v", r.CapacityCtx, r.Context, s)
+	}
+	// Barreau qui casse : repli NON validé au plancher, comme le mode complet.
+	r, _ = calibrateQuick(&fakeProbe{tg: golden(), fail: 16384}, 262144, TopoMoE, 48149, 0, nil)
+	if r.Context != 4096 || r.Valid || !strings.Contains(r.Mechanism, "échec du barreau") {
+		t.Fatalf("barreau cassé : %d %v %q", r.Context, r.Valid, r.Mechanism)
+	}
+}
+
 func TestCalibrateSpeedLadder(t *testing.T) { // CAL-40
 	p := &fakeProbe{tg: golden()}
 	r, err := Calibrate(p, 262144, TopoMoE, 6144-640, 0, 900*time.Second, nil)

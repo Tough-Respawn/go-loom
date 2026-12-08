@@ -52,6 +52,7 @@ type Server struct {
 	StartTimeout             int    // secondes (CFG-19)
 	UBatch, Batch            int    // 0 = absent
 	CheckpointMinStep        int    // 0 = absent
+	CtxCheckpoints           *int   // checkpoints de contexte par slot ; nil = défaut de llama.cpp (32)
 	OverrideNGL              *int   // [override] n_gpu_layers, nil = auto
 	OverrideThreads          int    // [override] threads, 0 = auto
 	UpdateCheck              bool   // veille llama.cpp (MOD-28)
@@ -221,6 +222,10 @@ func Load(root string) (*Config, error) {
 	if v, ok := over["n_gpu_layers"]; ok {
 		n := integer(v)
 		c.Server.OverrideNGL = &n
+	}
+	if v, ok := server["ctx_checkpoints"]; ok {
+		n := integer(v)
+		c.Server.CtxCheckpoints = &n
 	}
 	for _, r := range strs(table(merged, "storage")["models_root"]) {
 		if !filepath.IsAbs(r) {

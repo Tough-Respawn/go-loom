@@ -96,6 +96,23 @@ Vérifié en exécution réelle le 2026-12-04 (Radeon 860M, mémoire unifiée, 5
   alors du KV de l'en-tête, au lieu du plancher de 4096 tokens. Contexte validé : 65 536
   tokens, génération 12,4 t/s, prefill 215 t/s.
 
+Vérifié en exécution réelle le 2026-12-08 (même machine, Qwen4-35B-A3B, machine chargée
+par d'autres tâches) :
+
+- **calibration rapide** (`/rebench`) : 4 min 40 s, contre 17 min pour la seule montée en
+  contexte de la calibration complète du 2026-12-04. Mêmes choix : tout sur GPU, ub 512 /
+  b 2048, 4 threads, contexte 65 536 (génération 11,7 t/s, prefill 232 t/s au réglage
+  final) ;
+- **checkpoints de contexte** (`[server] ctx_checkpoints = 8`, 32 chez llama.cpp) : 63 Mio
+  le checkpoint pour ce modèle à mémoire récurrente. Même scénario passé deux fois avec
+  chaque valeur (conversation de 30 000 tokens en 14 tours, bascule vers une autre
+  conversation, retours) : 1,5 Go privés de moins au pic, entrée du cache de prompts de
+  2 431 à 917 Mio, mêmes tokens recalculés à chaque requête (33 086). Génération sur
+  128 tokens en lancements alternés : 11,38 t/s contre 11,35. Rejeu simulé du journal
+  d'une session réelle d'une heure (règles d'éviction de llama.cpp) : une seule reprise
+  de conversation y recalcule 843 tokens de plus (6 s environ). Le `ctx_checkpoints` du `model.toml` prime ; 32 rend le comportement de
+  llama.cpp.
+
 `web_search` passe par DuckDuckGo sans configuration ; son anti-robot peut bloquer sous
 un usage soutenu. Plus robuste : SearXNG (`[web_search] searxng_url`), sous Docker, ou
 sous WSL 2 là où Docker est interdit ; ou Tavily (`[web_search] tavily_api_key`).
@@ -133,7 +150,11 @@ l'installeur et `/add-model` proposent jusqu'à trois dépôts de la même famil
 `a`, `b` ou `c`), en signalant une variante publiée par un tiers. La calibration compare
 les placements des poids et écrit l'élu dans le `model.toml` ; contraintes facultatives
 dans `config/local.toml` : `[placement] prefill_new_tokens`, `prefill_max_s`,
-`prefill_floor_ratio`.
+`prefill_floor_ratio`. Par défaut (installeur et `/rebench <id>`), elle est rapide :
+placement et threads par `llama-bench`, contexte calculé par la pente puis vitesse
+vérifiée à un seul barreau (16 384 tokens), contexte plafonné à 65 536. `/rebench <id>
+complet` garde la calibration complète, qui échelonne la vitesse jusqu'au contexte
+retenu.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
