@@ -16,6 +16,10 @@ func startTree(cmd *exec.Cmd) error {
 	return cmd.Start()
 }
 
+// startTied : comme startTree ; l'arrêt forcé de go-loom n'est pas suivi ici (Windows
+// seulement : Pdeathsig ne tuerait que le premier processus, pas sa descendance).
+func startTied(cmd *exec.Cmd) error { return startTree(cmd) }
+
 func waitTree(cmd *exec.Cmd) error { return cmd.Wait() }
 
 // killTree envoie SIGKILL au groupe, sinon au seul processus (OUT-30).

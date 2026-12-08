@@ -128,18 +128,26 @@ func TestServerDefaultsAndOverrides(t *testing.T) {
 	if !s.UpdateCheck || len(s.TrackPRs) != 0 || s.RebuildHint != "" { // CFG-07
 		t.Fatalf("veille llama.cpp : %+v", s)
 	}
+	// 8 checkpoints d'état récurrent par slot au lieu des 32 de llama.cpp : rejeu exact
+	// d'une session réelle de Qwen4-35B-A3B (63 Mio le checkpoint), 3,2 Go de RAM rendus.
+	if s.CtxCheckpoints == nil || *s.CtxCheckpoints != 8 {
+		t.Fatalf("[server] ctx_checkpoints : %v", s.CtxCheckpoints)
+	}
 	if c.MaxTokens != 8192 {
 		t.Fatalf("[chat] max_tokens : %d", c.MaxTokens)
 	}
 
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "config", "local.toml"),
-		"[server]\nport = 18091\nubatch = 1024\nbatch = 4096\ncheckpoint_min_step = 128\nbin = \"C:/l/llama-server.exe\"\nupdate_check = false\ntrack_prs = [26004]\n[override]\nn_gpu_layers = 0\nthreads = 12\n[chat]\nmax_tokens = 4096\n")
+		"[server]\nport = 18091\nubatch = 1024\nbatch = 4096\ncheckpoint_min_step = 128\nctx_checkpoints = 0\nbin = \"C:/l/llama-server.exe\"\nupdate_check = false\ntrack_prs = [26004]\n[override]\nn_gpu_layers = 0\nthreads = 12\n[chat]\nmax_tokens = 4096\n")
 	c, err = Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s = c.Server
+	if s.CtxCheckpoints == nil || *s.CtxCheckpoints != 0 { // 0 = checkpoints coupés, pas « absent »
+		t.Fatalf("ctx_checkpoints surchargé : %v", s.CtxCheckpoints)
+	}
 	if s.Port != 18091 || c.ServerPort != 18091 || s.UBatch != 1024 || s.Batch != 4096 || s.CheckpointMinStep != 128 ||
 		s.Bin != "C:/l/llama-server.exe" || s.UpdateCheck || len(s.TrackPRs) != 1 || s.TrackPRs[0] != 26004 || s.OverrideNGL == nil || *s.OverrideNGL != 0 || s.OverrideThreads != 12 || c.MaxTokens != 4096 {
 		t.Fatalf("surcharges : %+v", s)

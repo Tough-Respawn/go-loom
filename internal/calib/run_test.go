@@ -103,6 +103,57 @@ func TestRunAndApply(t *testing.T) { // CAL-31, CAL-44, CAL-45, CAL-50
 	}
 }
 
+// TestRunLazyTable : Qwen4 UD-Q4_K_XL en réduction, l'engram seul dans la partie 2. Avec
+// un binaire qui le lit sur le disque, 40 Go de fichiers dont 11 Go de table tiennent
+// dans 6 Go de VRAM et 32 Go de RAM ; sans, le précontrôle les refuse.
+func TestRunLazyTable(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "models", "local", "text", "q")
+	os.MkdirAll(dir, 0o755)
+	tinyGGUF(t, filepath.Join(dir, "q-00001-of-00002.gguf"), 26)
+	writeGGUF(t, filepath.Join(dir, "q-00002-of-00002.gguf"), &gguf.File{KV: map[string]any{"split.no": int64(1)},
+		Tensors: []gguf.Tensor{{Name: "per_layer_token_embd.weight", Elems: 1, Size: 11000 << 20}, {Name: "fin", Elems: 1}}})
+	m := config.Local{ID: "q", Dir: dir, Filename: "q-00001-of-00002.gguf", NLayers: 26, SizeMB: 40960, Context: 16384}
+	for _, loadMode := range []bool{true, false} {
+		o := Options{Root: root, Model: m, Server: config.Server{Context: 8192, NParallel: 1, HeadroomMB: 640},
+			HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 6144, FreeMB: 6000, Threads: 12}, RAMTotalMB: 32768,
+			WeightsMB: 40960, LoadMode: loadMode, Source: "/rebench",
+			Sonde: func(config.Local) Sonde { return &fakeSonde{fakeProbe{tg: golden()}, 721, 700} }}
+		out := Run(o)
+		arch, _ := os.ReadFile(out.Archive)
+		if loadMode && (out.Precheck == "impossible" || !strings.Contains(string(arch), `"--lazy-mode"`)) {
+			t.Fatalf("table lue sur le disque : précontrôle %s %s", out.Precheck, out.Err)
+		}
+		if !loadMode && (out.Precheck != "impossible" || strings.Contains(string(arch), `"--lazy-mode"`)) {
+			t.Fatalf("table chargée en RAM : précontrôle %s", out.Precheck)
+		}
+	}
+}
+
+// TestRunSlopeFromHeader : mémoire unifiée, barreaux de pente au bruit près (le second
+// plus bas, relevé de Qwen4-35B-A3B) : Run passe à Calibrate le KV de l'en-tête (lignes
+// attn_k/attn_v, q8_0, 2 slots imposés par l'isolation), et le contexte n'est pas le
+// plancher de 4096.
+func TestRunSlopeFromHeader(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "models", "local", "text", "k")
+	os.MkdirAll(dir, 0o755)
+	writeGGUF(t, filepath.Join(dir, "k.gguf"), &gguf.File{KV: map[string]any{"general.architecture": "llama",
+		"llama.block_count": int64(1), "llama.context_length": int64(262144), "llama.embedding_length": int64(64)},
+		Tensors: []gguf.Tensor{{Name: "blk.0.attn_k.weight", Elems: 64 * 512, Size: 1 << 20}, {Name: "blk.0.attn_v.weight", Elems: 64 * 512, Size: 1 << 20}, {Name: "fin", Elems: 1}}})
+	m := config.Local{ID: "k", Dir: dir, Filename: "k.gguf", NLayers: 1, SizeMB: 2}
+	o := Options{Root: root, Model: m, Server: config.Server{Context: 8192, NParallel: 1, HeadroomMB: 640},
+		HW: runtime.Hardware{GPU: true, TotalMB: 48789, FreeMB: 46000, Threads: 16}, RAMTotalMB: 56981, Source: "/rebench",
+		Sonde: func(config.Local) Sonde {
+			return &fakeSonde{fakeProbe{tg: golden(), mem: map[int]int{8192: 20537, 16384: 20465}}, 721, 700}
+		}}
+	out := Run(o)
+	// 1024 lignes K+V par token x 34/32 octets (q8_0) x 2 slots = 2176 octets.
+	if out.Err != "" || out.Calib.HeaderSlopeKBTok != 2.1 || out.Calib.Context != 262144 {
+		t.Fatalf("pente de l'en-tête %.1f Ko/token, contexte %d, %s", out.Calib.HeaderSlopeKBTok, out.Calib.Context, out.Err)
+	}
+}
+
 // writeGGUF écrit l'en-tête f (entiers en uint32, chaînes) et son catalogue, tenseurs à
 // la suite (tailles par offsets, sans données : le dernier tenseur vaut 0).
 func writeGGUF(t *testing.T, path string, f *gguf.File) {
@@ -143,25 +194,25 @@ func TestValidateFinal(t *testing.T) { // CAL-41
 		n := 0
 		return func(ctx, depth int) (Point, error) { n++; return Point{Ctx: ctx, TG: tg[(n-1)%len(tg)], PP: 300}, nil }
 	}
-	f := validateFinal(at(18, 18.1), 32768, 8192, 20, Constraint{}, false)
+	f := validateFinal(at(18, 18.1), placementReps, 32768, 8192, 20, Constraint{}, false)
 	if f.Coherent == nil || *f.Coherent || f.GapPct == nil || *f.GapPct > -9 || f.N != 2 || f.Ctx != 32768 || f.Depth != 8192 {
 		t.Fatalf("baisse de vitesse : %+v", f)
 	}
 	if txt := f.Text(); !strings.Contains(txt, "ne reproduit pas") || !strings.Contains(txt, "à appliquer avec prudence") {
 		t.Fatalf("texte : %s", txt)
 	}
-	if f = validateFinal(at(19.5), 32768, 8192, 20, Constraint{}, false); f.Coherent == nil || !*f.Coherent {
+	if f = validateFinal(at(19.5), placementReps, 32768, 8192, 20, Constraint{}, false); f.Coherent == nil || !*f.Coherent {
 		t.Fatalf("dans la marge : %+v", f)
 	}
-	if f = validateFinal(func(int, int) (Point, error) { return Point{}, errors.New("health timeout") }, 32768, 8192, 20, Constraint{}, false); f.Err == "" {
+	if f = validateFinal(func(int, int) (Point, error) { return Point{}, errors.New("health timeout") }, placementReps, 32768, 8192, 20, Constraint{}, false); f.Err == "" {
 		t.Fatalf("échec : %+v", f)
 	}
 	// 4000 tokens en 10 s au plus ; 300 t/s donne 13,3 s.
 	c := Constraint{NewTokens: 4000, MaxS: 10}
-	if f = validateFinal(at(20), 32768, 8192, 20, c, false); !strings.Contains(f.Blocking, "13.3 s > 10 s") {
+	if f = validateFinal(at(20), placementReps, 32768, 8192, 20, c, false); !strings.Contains(f.Blocking, "13.3 s > 10 s") {
 		t.Fatalf("contrainte violée : %+v", f)
 	}
-	if f = validateFinal(at(20), 32768, 8192, 20, c, true); f.Blocking != "" || f.Prefill == nil || !f.Prefill.Insatisfiable || !strings.Contains(f.Text(), "insatisfiable") {
+	if f = validateFinal(at(20), placementReps, 32768, 8192, 20, c, true); f.Blocking != "" || f.Prefill == nil || !f.Prefill.Insatisfiable || !strings.Contains(f.Text(), "insatisfiable") {
 		t.Fatalf("contrainte insatisfiable : %+v", f)
 	}
 }

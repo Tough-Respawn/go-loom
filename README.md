@@ -61,11 +61,61 @@ Vérifié en exécution réelle le 2026-11-30 (même machine) :
 Couvert par les tests seulement : reprise à chaud du cache KV (coupée par défaut, comme
 dans Loom), `read_image` avec un modèle distant (aucun distant à vision configuré), une
 machine sans GPU, la boîte de choix de dossier à l'écran, la variante CUDA de whisper, une
-URL YouTube sans sous-titres. Non vérifié : le sort des processus lancés par les outils
-quand go-loom est tué de force (`taskkill /F`).
+URL YouTube sans sous-titres.
 
-`web_search` a besoin de SearXNG (Docker) : le repli DuckDuckGo est bloqué par son
-anti-robot.
+Vérifié en exécution réelle le 2026-12-02 (Windows 11, poste d'entreprise : antivirus,
+stratégies Chrome et Edge) :
+
+- **processus des outils** : go-loom tué de force (`TerminateProcess`, comme
+  `taskkill /F`) emporte ses `monitor` et les serveurs de `serve_and_check` (Job Object
+  qui tue à sa fermeture, comme pour `llama-server`) ; le Chrome de `check_page` s'arrête
+  seul, son pipe fermé. Un programme lancé en fond par `run_shell` lui survit, comme à
+  l'arrêt normal. Linux et macOS : non traité ;
+- **navigateur sous stratégie d'entreprise** : `RemoteDebuggingAllowed = 0` empêche de
+  piloter Chrome et Edge (ils démarrent sans jamais répondre) ; `check_page` les écarte et
+  prend Brave, et un navigateur muet est abandonné après 30 s avec un diagnostic ;
+- **recherche web** : DuckDuckGo, sans configuration, rend des résultats. SearXNG ne
+  tourne pas nativement sous Windows (il importe le module Unix `pwd`, et son dépôt porte
+  des noms de fichiers interdits sous Windows) ;
+- **installation** : ripgrep 16.0.0 et ffmpeg n9.1 (LGPL, builds BtbN) téléchargés,
+  vérifiés et écrits dans la config par `go-loom setup`. Le premier lancement du
+  `ffmpeg.exe` fraîchement extrait prend 14 à 25 s (analyse antivirus), d'où des
+  vérifications de version bornées à 2 min.
+
+Vérifié en exécution réelle le 2026-12-04 (Radeon 860M, mémoire unifiée, 56 Go) :
+
+- **table lue sur le disque** (Qwen4-35B-A3B UD-Q4_K_XL, 33,8 Go en 2 parties, dont
+  l'engram `per_layer_token_embd` de 10,7 Go seul dans la seconde) : go-loom lit les
+  en-têtes de toutes les parties et lance `llama-server --lazy-mode on` ; llama.cpp
+  confirme `lazy read enabled` et laisse la table projetée depuis le fichier. Même
+  commande avec et sans le drapeau : 22,6 Go présents en mémoire contre 33,3 Go, soit
+  10,7 Go rendus. La recommandation de quant, la faisabilité de la calibration et la garde
+  mémoire des moteurs image comptent la mémoire sans cette table ;
+- **calibration d'un modèle à KV minuscule** (10 couches d'attention, 2 têtes KV) : la
+  pente mesurée en mémoire unifiée sort négative (bruit de la mesure) ; la capacité vient
+  alors du KV de l'en-tête, au lieu du plancher de 4096 tokens. Contexte validé : 65 536
+  tokens, génération 12,4 t/s, prefill 215 t/s.
+
+Vérifié en exécution réelle le 2026-12-08 (même machine, Qwen4-35B-A3B, machine chargée
+par d'autres tâches) :
+
+- **calibration rapide** (`/rebench`) : 4 min 40 s, contre 17 min pour la seule montée en
+  contexte de la calibration complète du 2026-12-04. Mêmes choix : tout sur GPU, ub 512 /
+  b 2048, 4 threads, contexte 65 536 (génération 11,7 t/s, prefill 232 t/s au réglage
+  final) ;
+- **checkpoints de contexte** (`[server] ctx_checkpoints = 8`, 32 chez llama.cpp) : 63 Mio
+  le checkpoint pour ce modèle à mémoire récurrente. Même scénario passé deux fois avec
+  chaque valeur (conversation de 30 000 tokens en 14 tours, bascule vers une autre
+  conversation, retours) : 1,5 Go privés de moins au pic, entrée du cache de prompts de
+  2 431 à 917 Mio, mêmes tokens recalculés à chaque requête (33 086). Génération sur
+  128 tokens en lancements alternés : 11,38 t/s contre 11,35. Rejeu simulé du journal
+  d'une session réelle d'une heure (règles d'éviction de llama.cpp) : une seule reprise
+  de conversation y recalcule 843 tokens de plus (6 s environ). Le `ctx_checkpoints` du `model.toml` prime ; 32 rend le comportement de
+  llama.cpp.
+
+`web_search` passe par DuckDuckGo sans configuration ; son anti-robot peut bloquer sous
+un usage soutenu. Plus robuste : SearXNG (`[web_search] searxng_url`), sous Docker, ou
+sous WSL 2 là où Docker est interdit ; ou Tavily (`[web_search] tavily_api_key`).
 
 ## Démarrer
 
@@ -84,9 +134,15 @@ image. Pour la transcription de `watch_video`, il installe aussi
 `whisper-server` (release officielle de whisper.cpp, variante CPU par défaut, CUDA sur
 question avec un GPU NVIDIA) dans `var/runtime/whisper/` et le modèle
 `models/whisper/ggml-small-q8_0.bin` (252 Mo, Hugging Face `ggerganov/whisper.cpp`), puis
-écrit `[transcription] bin` et `model` dans `config/local.toml` ; ffmpeg n'est pas
-installé, il est signalé avec sa commande (`winget install Gyan.FFmpeg`,
-`sudo apt install ffmpeg`). Relancé, il ne refait que ce qui manque (journal
+écrit `[transcription] bin` et `model` dans `config/local.toml`. Absents de la config et du
+PATH, il propose ripgrep (release officielle, `var/runtime/ripgrep/`, `[tools] rg` ; sans
+lui, `search_text` passe par un scanner interne, plus lent) et, sous Windows, ffmpeg
+(build LGPL de BtbN, 170 Mo, `var/runtime/ffmpeg/`, `[transcription] ffmpeg`, pour
+l'audio YouTube) ; ailleurs, ffmpeg est signalé avec sa commande (`sudo apt install
+ffmpeg` sous Linux). GitHub injoignable, l'outil est signalé de même, sans échec. Docker
+est facultatif. Pour le modèle, un nom tapé au menu lance une recherche Hugging Face : les
+dépôts trouvés sont listés (trop gros pour la machine masqués) et se choisissent par
+numéro, comme dans `/add-model`. Relancé, il ne refait que ce qui manque (journal
 `var/logs/setup.log`). Sans binaire ni modèle local et sans distant, go-loom le propose au
 premier lancement dans un terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent
 et recalibrent un modèle. Quand aucun quant d'un dépôt ne convient à la machine,
@@ -94,7 +150,11 @@ l'installeur et `/add-model` proposent jusqu'à trois dépôts de la même famil
 `a`, `b` ou `c`), en signalant une variante publiée par un tiers. La calibration compare
 les placements des poids et écrit l'élu dans le `model.toml` ; contraintes facultatives
 dans `config/local.toml` : `[placement] prefill_new_tokens`, `prefill_max_s`,
-`prefill_floor_ratio`.
+`prefill_floor_ratio`. Par défaut (installeur et `/rebench <id>`), elle est rapide :
+placement et threads par `llama-bench`, contexte calculé par la pente puis vitesse
+vérifiée à un seul barreau (16 384 tokens), contexte plafonné à 65 536. `/rebench <id>
+complet` garde la calibration complète, qui échelonne la vitesse jusqu'au contexte
+retenu.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).
@@ -145,7 +205,8 @@ fermer la console ferme la fenêtre. Autre navigateur Chromium :
 `[chat] browser = "C:/chemin/navigateur.exe"` (variables `%VAR%` et `$VAR` développées).
 
 Tests : `go test ./...` (le test `e2e` compile le binaire et le pilote contre un faux
-serveur modèle ; le test d'interface pilote la page par Chrome et se saute sans lui).
+serveur modèle ; le test d'interface pilote la page par le navigateur de `check_page` et
+se saute sans navigateur pilotable).
 Sur une machine sans Go, `GOLOOM_BIN=<binaire>` lui fournit un binaire déjà compilé.
 Test sur un vrai llama-server, facultatif : poser `GOLOOM_REAL_LLAMA` (binaire),
 `GOLOOM_REAL_GGUF` (modèle) et au besoin `GOLOOM_REAL_PORT` (18091 par défaut), puis

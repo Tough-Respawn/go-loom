@@ -105,50 +105,37 @@ type Prober interface {
 
 // Result est la calibration du contexte, avec sa trace.
 type Result struct {
-	Context     int      `json:"context"`
-	Valid       bool     `json:"valide"`
-	Mode        string   `json:"mode"`
-	Mechanism   string   `json:"mecanisme"`
-	SlopeKBTok  float64  `json:"slope_kb_tok"`
-	BaseMB      int      `json:"base_mb"`
-	BudgetMB    int      `json:"budget_mb"`
-	CapacityCtx int      `json:"capacity_ctx"`
-	Rungs       []Point  `json:"rungs"`
-	Speeds      []Point  `json:"vitesses"`
-	ValidUpTo   int      `json:"valide_jusqua"`
-	DurationS   int      `json:"duree_s"`
-	Log         []string `json:"-"`
+	Context    int     `json:"context"`
+	Valid      bool    `json:"valide"`
+	Mode       string  `json:"mode"`
+	Mechanism  string  `json:"mecanisme"`
+	SlopeKBTok float64 `json:"slope_kb_tok"`
+	// HeaderSlopeKBTok : pente du KV de l'en-tête, prise quand la mesurée est nulle ou
+	// négative (sous la résolution de la mesure) ; 0 = pente mesurée retenue.
+	HeaderSlopeKBTok float64  `json:"pente_entete_kb_tok,omitempty"`
+	BaseMB           int      `json:"base_mb"`
+	BudgetMB         int      `json:"budget_mb"`
+	CapacityCtx      int      `json:"capacity_ctx"`
+	Rungs            []Point  `json:"rungs"`
+	Speeds           []Point  `json:"vitesses"`
+	ValidUpTo        int      `json:"valide_jusqua"`
+	DurationS        int      `json:"duree_s"`
+	Log              []string `json:"-"`
 }
 
 // Calibrate : pente mesurée, capacité, échelle de vitesse, décision tracée (CAL-39,
 // CAL-40). Un barreau de pente qui échoue arrête la calibration ; un barreau de
-// vitesse qui casse n'est qu'un motif d'arrêt.
-func Calibrate(p Prober, contextLength int, topo string, budgetMB int, timeBudget time.Duration, say func(string)) (Result, error) {
+// vitesse qui casse n'est qu'un motif d'arrêt. headerBytesPerTok : KV de l'en-tête par
+// token de contexte (tous slots), repli d'une pente mesurée nulle ou négative ; 0 = inconnu.
+func Calibrate(p Prober, contextLength int, topo string, budgetMB int, headerBytesPerTok float64, timeBudget time.Duration, say func(string)) (Result, error) {
 	if say == nil {
 		say = func(string) {}
 	}
 	t0 := time.Now()
-	limit := contextLength
-	if limit <= 0 {
-		limit = 32768
-	}
-	r := Result{Mode: topo, BudgetMB: budgetMB}
-	var pts [][2]int
-	for _, c := range SlopeCtx {
-		say(fmt.Sprintf("pente : chargement à ctx=%d…", c))
-		pt, err := p.Run(c, 0)
-		if err != nil {
-			return r, err
-		}
-		pts = append(pts, [2]int{pt.Ctx, pt.MemMB})
-		r.Rungs = append(r.Rungs, pt)
-	}
-	slope, base, err := Slope(pts)
+	r, note, err := slopeCapacity(p, contextLength, topo, budgetMB, headerBytesPerTok, say)
 	if err != nil {
 		return r, err
 	}
-	r.SlopeKBTok, r.BaseMB = math.Round(slope/1024*10)/10, int(math.Round(base))
-	r.CapacityCtx = Capacity(slope, base, budgetMB, limit)
 	var ladder []int
 	for _, c := range []int{16384, 32768, 65536, 131072, 262144} {
 		if c <= r.CapacityCtx {
@@ -199,6 +186,7 @@ func Calibrate(p Prober, contextLength int, topo string, budgetMB int, timeBudge
 			r.Mechanism = fmt.Sprintf("limite du modèle ou capacité atteinte — vitesse validée jusqu'à %d", r.ValidUpTo)
 		}
 	}
+	r.Mechanism += note
 	r.Valid = r.ValidUpTo > 0
 	r.Context = max(floorCtx, r.ValidUpTo)
 	if !r.Valid {
@@ -207,6 +195,48 @@ func Calibrate(p Prober, contextLength int, topo string, budgetMB int, timeBudge
 	}
 	r.DurationS = int(time.Since(t0).Seconds())
 	return r, nil
+}
+
+// slopeCapacity : barreaux de pente chargés à vide (CAL-39), moindres carrés, capacité
+// dans le budget. Rend la note du mécanisme quand la pente vient de l'en-tête.
+func slopeCapacity(p Prober, contextLength int, topo string, budgetMB int, headerBytesPerTok float64, say func(string)) (Result, string, error) {
+	limit := contextLength
+	if limit <= 0 {
+		limit = 32768
+	}
+	r := Result{Mode: topo, BudgetMB: budgetMB}
+	var pts [][2]int
+	for _, c := range SlopeCtx {
+		say(fmt.Sprintf("pente : chargement à ctx=%d…", c))
+		pt, err := p.Run(c, 0)
+		if err != nil {
+			return r, "", err
+		}
+		pts = append(pts, [2]int{pt.Ctx, pt.MemMB})
+		r.Rungs = append(r.Rungs, pt)
+	}
+	slope, base, err := Slope(pts)
+	if err != nil {
+		return r, "", err
+	}
+	r.SlopeKBTok = math.Round(slope/1024*10) / 10
+	// Pente nulle ou négative : le contexte coûte moins que le bruit de la mesure (KV
+	// minuscule, mémoire unifiée), pas « rien ne tient » ; le KV de l'en-tête la remplace,
+	// base recalée sur les barreaux. Sans en-tête : plancher (Capacity).
+	note := ""
+	if slope <= 0 && headerBytesPerTok > 0 {
+		var sx, sy float64
+		for _, p := range pts {
+			sx, sy = sx+float64(p[0]), sy+float64(p[1])
+		}
+		n := float64(len(pts))
+		slope, base = headerBytesPerTok, (sy-headerBytesPerTok/(1<<20)*sx)/n
+		r.HeaderSlopeKBTok = math.Round(headerBytesPerTok/1024*10) / 10
+		note = fmt.Sprintf(" ; pente mesurée %.1f Ko/token, sous la résolution de la mesure : capacité calculée avec le KV de l'en-tête (%.1f Ko/token)", r.SlopeKBTok, r.HeaderSlopeKBTok)
+	}
+	r.BaseMB = int(math.Round(base))
+	r.CapacityCtx = Capacity(slope, base, budgetMB, limit)
+	return r, note, nil
 }
 
 // Checkpoints : checkpoints d'état récurrent reconstitués depuis le journal du serveur,

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	loomrt "github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
 // buildBinary compile le binaire, ou prend celui que désigne GOLOOM_BIN (machine de
@@ -78,18 +79,34 @@ func writeFile(t *testing.T, path, content string) {
 // start lance le binaire dans root et attend sa ligne d'URL.
 func start(t *testing.T, bin, root string) string {
 	t.Helper()
+	_, base := startProcess(t, bin, root, true)
+	return base
+}
+
+// startProcess : start, et le processus lancé. tied : lancé comme llama-server
+// (runtime.Spawn), go-loom et sa descendance meurent avec le test, même tué à son délai ;
+// false (lancement nu, comme un utilisateur) pour observer ce que go-loom laisse derrière
+// lui quand il est tué seul : Spawn fermerait son job et emporterait la descendance.
+func startProcess(t *testing.T, bin, root string, tied bool) (*exec.Cmd, string) {
+	t.Helper()
 	cmd := exec.Command(bin)
 	cmd.Dir = root
 	stdout, _ := cmd.StdoutPipe()
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
+	stop := func() { cmd.Process.Kill(); cmd.Wait() }
+	if tied {
+		child, err := loomrt.Spawn(cmd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop = func() { child.Stop() }
+	} else if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-		// Les enfants (monitor, serve_and_check) meurent avec le Job Object, un peu après :
-		// sous Windows leurs journaux restent verrouillés jusque-là.
+		stop()
+		// Les enfants (monitor, serve_and_check) meurent avec leur Job Object, un peu
+		// après : sous Windows leurs journaux restent verrouillés jusque-là.
 		for range 50 {
 			if os.RemoveAll(root) == nil {
 				return
@@ -110,11 +127,11 @@ func start(t *testing.T, bin, root string) string {
 		if !ok || !strings.HasPrefix(l, "[loom-chat] http://127.0.0.1:") {
 			t.Fatalf("ligne de démarrage inattendue : %q", l)
 		}
-		return strings.Fields(l)[1]
+		return cmd, strings.Fields(l)[1]
 	case <-time.After(15 * time.Second):
 		t.Fatal("le binaire n'a pas affiché son URL en 15 s")
 	}
-	return ""
+	return cmd, ""
 }
 
 func TestBinaryServesChatWithToolAgainstFakeModel(t *testing.T) {
@@ -426,10 +443,11 @@ func startCmd(t *testing.T, bin, root string) func() {
 	cmd.Dir = root
 	stdout, _ := cmd.StdoutPipe()
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
+	child, err := loomrt.Spawn(cmd, nil) // meurt avec le test, même tué à son délai
+	if err != nil {
 		t.Fatal(err)
 	}
-	stop := func() { cmd.Process.Kill(); cmd.Wait() }
+	stop := func() { child.Stop() }
 	t.Cleanup(stop)
 	line := make(chan string, 1)
 	go func() {

@@ -84,8 +84,11 @@ func probe(timeout time.Duration, name string, args ...string) (out string, ok b
 	return string(b), true
 }
 
+// smiTimeout : délai accordé à nvidia-smi (MOD-11).
+var smiTimeout = 10 * time.Second
+
 // Detect : le binaire configuré fait foi (`--list-devices`, 30 s) ; nvidia-smi
-// (10 s) seulement s'il ne répond pas (MOD-11).
+// (smiTimeout) seulement s'il ne répond pas (MOD-11).
 func Detect(bin string) Hardware {
 	_, smiErr := exec.LookPath("nvidia-smi")
 	if out, ok := probe(30*time.Second, exe(bin), "--list-devices"); ok {
@@ -98,7 +101,7 @@ func Detect(bin string) Hardware {
 	if smiErr != nil {
 		return hw
 	}
-	if out, ok := probe(10*time.Second, "nvidia-smi", "--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"); ok {
+	if out, ok := probe(smiTimeout, "nvidia-smi", "--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"); ok {
 		if name, free, total, ok := parseNvidiaSMI(out); ok {
 			hw.GPU, hw.Name, hw.FreeMB, hw.TotalMB, hw.Discrete = true, name, free, total, true
 		}

@@ -53,6 +53,7 @@ type Server struct {
 	StartTimeout             int    // secondes (CFG-19)
 	UBatch, Batch            int    // 0 = absent
 	CheckpointMinStep        int    // 0 = absent
+	CtxCheckpoints           *int   // checkpoints de contexte par slot ; nil = défaut de llama.cpp (32)
 	OverrideNGL              *int   // [override] n_gpu_layers, nil = auto
 	OverrideThreads          int    // [override] threads, 0 = auto
 	UpdateCheck              bool   // veille llama.cpp (MOD-28)
@@ -75,8 +76,9 @@ type Config struct {
 	Workspace           string
 	ReadFileMax         int
 	Enabled             []string
-	DeferredTools       bool // [chat] deferred_tools (OUT-08)
-	ShellTimeout        int  // [tools] shell_timeout, en secondes
+	DeferredTools       bool   // [chat] deferred_tools (OUT-08)
+	ShellTimeout        int    // [tools] shell_timeout, en secondes
+	Rg                  string // [tools] rg : ripgrep de search_text ; vide = détection (OUT-14)
 	Permissions         permissions.Config
 	Server              Server
 	ModelsRoots         []string // absolues, ordonnées (MOD-01)
@@ -166,6 +168,7 @@ func Load(root string) (*Config, error) {
 		ReadFileMax:    integer(tools["read_file_max_bytes"]),
 		Enabled:        strs(tools["enabled"]),
 		ShellTimeout:   integer(tools["shell_timeout"]),
+		Rg:             text(tools["rg"]),
 		Server: Server{
 			Port:              integer(server["port"]),
 			Context:           integer(server["context"]),
@@ -220,6 +223,10 @@ func Load(root string) (*Config, error) {
 	if v, ok := over["n_gpu_layers"]; ok {
 		n := integer(v)
 		c.Server.OverrideNGL = &n
+	}
+	if v, ok := server["ctx_checkpoints"]; ok {
+		n := integer(v)
+		c.Server.CtxCheckpoints = &n
 	}
 	for _, r := range strs(table(merged, "storage")["models_root"]) {
 		if !filepath.IsAbs(r) {

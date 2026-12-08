@@ -3,12 +3,15 @@
 package runtime
 
 import (
+	"cmp"
 	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/gguf"
+	"github.com/Tough-Respawn/go-loom/internal/hf"
 )
 
 // Hardware est le profil machine vu par le binaire llama-server (MOD-11).
@@ -71,6 +74,9 @@ func Args(m config.Local, s config.Server, hw Hardware, loadMode bool, root stri
 			a = append(a, "-ub", itoa(ub))
 		}
 	}
+	if LazyOn(m, loadMode) {
+		a = append(a, "--lazy-mode", "on")
+	}
 	if m.Mmproj != "" {
 		a = append(a, "--mmproj", weights(m.Dir, m.Mmproj), "--no-mmproj-offload")
 	}
@@ -78,13 +84,41 @@ func Args(m config.Local, s config.Server, hw Hardware, loadMode bool, root stri
 	if n := or(m.CheckpointMinStep, s.CheckpointMinStep); n != 0 {
 		a = append(a, "--checkpoint-min-step", itoa(n))
 	}
-	if m.CtxCheckpoints != nil {
-		a = append(a, "--ctx-checkpoints", itoa(*m.CtxCheckpoints))
+	if n := cmp.Or(m.CtxCheckpoints, s.CtxCheckpoints); n != nil {
+		a = append(a, "--ctx-checkpoints", itoa(*n))
 	}
 	if s.LogVerbosity != 0 {
 		a = append(a, "--log-file", logFile(root, m.ID), "-lv", itoa(s.LogVerbosity))
 	}
 	return a
+}
+
+// WithLazy : m avec LazyMB lu dans les en-têtes de toutes ses parties (Unsloth range
+// l'engram de Qwen4 seul dans la dernière) ; partie absente ou illisible : 0.
+func WithLazy(m config.Local) config.Local {
+	var paths []string
+	for _, p := range hf.Parts(m.Filename) {
+		paths = append(paths, weights(m.Dir, p))
+	}
+	m.LazyMB = int(gguf.LazyBytes(paths...) >> 20)
+	return m
+}
+
+// LazyOn : la table dépasse le seuil d'auto de llama.cpp et le binaire sait la lire
+// sur le disque. `--lazy-mode` (2026-08-27) est antérieur à `--load-mode` (2026-09-09) :
+// la sonde de --load-mode vaut pour les deux. Forcé à on : sans mmap (iGPU, profil
+// discret en --load-mode none), llama.cpp résout auto en off et charge la table en RAM.
+func LazyOn(m config.Local, loadMode bool) bool {
+	return loadMode && m.LazyMB > gguf.LazyMinBytes>>20
+}
+
+// ResidentMB : poids gardés en mémoire (RAM et VRAM) par llama-server, table lue sur
+// le disque exclue.
+func ResidentMB(m config.Local, loadMode bool) int {
+	if LazyOn(m, loadMode) {
+		return m.SizeMB - m.LazyMB
+	}
+	return m.SizeMB
 }
 
 // gpuLayers suit la précédence unique de MOD-12.
@@ -100,15 +134,18 @@ func gpuLayers(m config.Local, s config.Server, hw Hardware) int {
 		return 0
 	}
 	budget := hw.FreeMB - s.HeadroomMB
+	// La table d'entrée (engram) reste côté CPU, lue sur le disque ou non
+	// (src/llama-model.cpp : « always keep it on the CPU ») : hors budget device.
+	size := max(1, m.SizeMB-m.LazyMB)
 	switch {
 	case budget <= 0:
 		return 0
-	case budget >= m.SizeMB:
+	case budget >= size:
 		// -ngl n_layers laisserait la couche de sortie sur CPU ; 999 laisse llama.cpp borner.
 		return 999
 	}
 	// Arrondi au pair, comme round() de Python dans Loom.
-	return int(math.RoundToEven(float64(m.NLayers) * float64(budget) / float64(m.SizeMB)))
+	return int(math.RoundToEven(float64(m.NLayers) * float64(budget) / float64(size)))
 }
 
 // threads : model.toml, sinon [override], sinon la moitié des logiques avec GPU (MOD-13).

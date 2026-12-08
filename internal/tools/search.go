@@ -287,8 +287,20 @@ func findRg() string {
 	return rgPath
 }
 
-// SearchText rend l'outil search_text (OUT-14).
-func SearchText(workspace string) Spec { return searchText(workspace, findRg) }
+// SearchText rend l'outil search_text (OUT-14) ; rg : [tools] rg, vide = détection.
+func SearchText(workspace, rg string) Spec {
+	return searchText(workspace, func() string { return rgBin(rg) })
+}
+
+// rgBin : le ripgrep configuré s'il existe (chemin, ou nom sur le PATH), sinon findRg.
+func rgBin(configured string) string {
+	if configured != "" {
+		if p, err := exec.LookPath(filepath.FromSlash(configured)); err == nil {
+			return p
+		}
+	}
+	return findRg()
+}
 
 func searchText(workspace string, rg func() string) Spec {
 	return Spec{

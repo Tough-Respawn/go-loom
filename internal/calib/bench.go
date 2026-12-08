@@ -20,6 +20,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/gguf"
+	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
 // Charge de llama-bench : classer les combinaisons, pas publier des chiffres (CAL-32).
@@ -94,11 +95,15 @@ func joinInts(v []int) string {
 	return strings.Join(s, ",")
 }
 
-// benchArgs : une seule invocation, llama-bench croise les listes.
-func benchArgs(model string, threads, ngl []int, ncmoe int) []string {
+// benchArgs : une seule invocation, llama-bench croise les listes ; lazy : table lue
+// sur le disque, comme llama-server la lira (runtime.LazyOn).
+func benchArgs(model string, threads, ngl []int, ncmoe int, lazy bool) []string {
 	a := []string{"-m", model, "-p", strconv.Itoa(benchPrompt), "-n", strconv.Itoa(benchGen), "-r", "1", "-t", joinInts(threads), "-ngl", joinInts(ngl)}
 	if ncmoe > 0 {
 		a = append(a, "-ncmoe", strconv.Itoa(ncmoe))
+	}
+	if lazy {
+		a = append(a, "-lzm", "on")
 	}
 	return append(a, "-o", "jsonl")
 }
@@ -256,7 +261,7 @@ func (o Options) llamaBench(m config.Local, f *gguf.File, incertain bool, say fu
 			}
 			return in.fits(fromFlags(g, false, ncm, layers))
 		}
-		floor := planPlacements(o.planInput(f, m, floorCtx, max(1, o.Server.NParallel), kvBPE(o.HW), checkpointsPerSlot(m), nil))
+		floor := planPlacements(o.planInput(f, m, floorCtx, max(1, o.Server.NParallel), kvBPE(o.HW), checkpointsPerSlot(m, o.Server), nil))
 		var note string
 		ngl, ncmoe, r.Removed, note = filterBench(orig, ncmoe, o.HW.GPU, judge, floor.Cands, layers)
 		if note != "" {
@@ -278,7 +283,7 @@ func (o Options) llamaBench(m config.Local, f *gguf.File, incertain bool, say fu
 	if run == nil {
 		run = runBench
 	}
-	rows, err := run(o.LlamaBench, benchArgs(weightsPath(m.Dir, m.Filename), r.ThreadsTried, ngl, ncmoe), total, say)
+	rows, err := run(o.LlamaBench, benchArgs(weightsPath(m.Dir, m.Filename), r.ThreadsTried, ngl, ncmoe, runtime.LazyOn(m, o.LoadMode)), total, say)
 	r.DurationS = int(time.Since(t0).Seconds())
 	if err != nil {
 		r.Err = err.Error()

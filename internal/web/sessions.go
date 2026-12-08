@@ -605,10 +605,11 @@ var commandCatalog = []map[string]string{
 			"se donne à une étape dédiée, jamais dans la commande)."},
 	{"name": "/remove-model", "usage": "/remove-model",
 		"description": "Ouvrir la gestion des modèles, hors conversation, sans interrompre la génération."},
-	{"name": "/rebench", "usage": "/rebench · /rebench <id modèle local>",
+	{"name": "/rebench", "usage": "/rebench · /rebench <id modèle local> [complet]",
 		"description": "Ouvrir le panneau de recalibration d'un modèle LOCAL texte tel que " +
 			"configuré (contexte par pente mesurée + vitesse en profondeur) : progression, " +
-			"verdict comparé à l'actuel et application sur confirmation, hors conversation."},
+			"verdict comparé à l'actuel et application sur confirmation, hors conversation. " +
+			"Mode rapide par défaut (5 à 10 min) ; « complet » pour la calibration complète (15 à 45 min)."},
 	{"name": "/goal", "usage": "/goal <condition> · /goal (statut) · /goal clear",
 		"description": "Poser un objectif vérifiable pour la session, le consulter, ou l'effacer."},
 	{"name": "/init", "usage": "/init [dossier]",

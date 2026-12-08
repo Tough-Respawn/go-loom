@@ -47,13 +47,52 @@ func (s *Setup) stepTranscription(hw runtime.Hardware) {
 	}
 	note(s.whisperBinary(hw, tr.Bin))
 	note(s.whisperModel(tr.Model))
-	if binFound(tr.FFmpeg, s.LookPath) {
-		note("ok", "ffmpeg présent")
-	} else {
-		s.say("  [attention] ffmpeg absent : %s (décodage de l'audio YouTube ; sinon renseigne [transcription] ffmpeg)", ffmpegHint(s.GOOS))
-		note("manuel", "ffmpeg absent : "+ffmpegHint(s.GOOS))
-	}
+	note(s.ffmpeg(tr.FFmpeg))
 	s.add("transcription", status, strings.Join(details, " ; "))
+}
+
+func (s *Setup) ffmpegDir() string { return filepath.Join(s.Root, "var", "runtime", "ffmpeg") }
+
+// ffmpeg : [transcription] ffmpeg trouvé, sinon déjà extrait sous var/runtime/ffmpeg/,
+// sinon proposé sous Windows depuis les builds LGPL de BtbN/FFmpeg-Builds (ffmpeg.org ne
+// publie aucun binaire) ; ailleurs, ou GitHub injoignable, la commande de la plateforme.
+func (s *Setup) ffmpeg(bin string) (string, string) {
+	if binFound(bin, s.LookPath) {
+		return "ok", "ffmpeg présent"
+	}
+	if found := llamacpp.FindFFmpeg(s.ffmpegDir()); found != "" && llamacpp.VerifyFFmpeg(found) {
+		return s.setTool("transcription", "ffmpeg", found, "ffmpeg déjà extrait, réutilisé")
+	}
+	hint := ffmpegHint(s.GOOS)
+	manual := func(why string) (string, string) {
+		line := "  [attention] ffmpeg absent : " + hint + " (décodage de l'audio YouTube ; sinon renseigne [transcription] ffmpeg)"
+		if why != "" {
+			line += " ; téléchargement impossible : " + why
+		}
+		s.say("%s", line)
+		return "manuel", "ffmpeg absent : " + hint
+	}
+	if s.GOOS != "windows" { // builds Linux en .tar.xz, que l'extraction ne lit pas
+		return manual("")
+	}
+	rel, err := s.GitHub.LatestOf(context.Background(), "BtbN/FFmpeg-Builds", "installe-le à la main ("+hint+")")
+	if err != nil {
+		return manual(firstLine(err.Error()))
+	}
+	plan := llamacpp.SelectFFmpeg(rel, s.GOOS, s.Arch)
+	if plan == nil {
+		return manual("aucune archive pour " + s.GOOS + " " + s.Arch)
+	}
+	s.say("  ffmpeg absent : décodage de l'audio YouTube pour la transcription.")
+	if !s.confirm(fmt.Sprintf("Télécharger ffmpeg %s (LGPL, %d Mo, builds BtbN) dans var/runtime/ffmpeg/%s ?", plan.Tag, plan.TotalMB(), plan.Tag), true) {
+		return "ignore", "ffmpeg refusé"
+	}
+	got, err := s.GitHub.InstallFFmpeg(context.Background(), plan, s.ffmpegDir(), s.progress())
+	if err != nil {
+		s.say("  [échec] %v", err)
+		return "echec", "ffmpeg : " + firstLine(err.Error())
+	}
+	return s.setTool("transcription", "ffmpeg", got, fmt.Sprintf("ffmpeg %s installé", plan.Tag))
 }
 
 // whisperBinary : binaire configuré, sinon déjà extrait sous var/runtime/whisper/, sinon
@@ -96,13 +135,7 @@ func (s *Setup) whisperBinary(hw runtime.Hardware, bin string) (string, string) 
 	if !s.confirm(fmt.Sprintf("Télécharger whisper.cpp %s (%s, %d Mo) dans var/runtime/whisper/%s ?", plan.Tag, plan.Backend, plan.TotalMB(), plan.Tag), true) {
 		return "ignore", "whisper-server refusé"
 	}
-	last := -1
-	got, err := s.GitHub.InstallWhisper(context.Background(), plan, s.whisperDir(), func(name string, done, total int) {
-		if done/50 != last {
-			last = done / 50
-			fmt.Fprintf(s.Out, "  %s : %d/%d Mo\n", name, done, total)
-		}
-	})
+	got, err := s.GitHub.InstallWhisper(context.Background(), plan, s.whisperDir(), s.progress())
 	if err != nil {
 		s.say("  [échec] %v", err)
 		return "echec", "whisper-server : " + firstLine(err.Error())
@@ -111,12 +144,7 @@ func (s *Setup) whisperBinary(hw runtime.Hardware, bin string) (string, string) 
 }
 
 func (s *Setup) setWhisper(bin, detail string) (string, string) {
-	if err := s.setLocal("transcription", "bin", filepath.ToSlash(bin)); err != nil {
-		s.say("  [échec] %v", err)
-		return "echec", err.Error()
-	}
-	s.say("  [ok] %s ; config/local.toml : [transcription] bin", filepath.ToSlash(bin))
-	return "fait", detail
+	return s.setTool("transcription", "bin", bin, detail)
 }
 
 // whisperModel télécharge le modèle configuré (nom de fichier du dépôt ggerganov/whisper.cpp)

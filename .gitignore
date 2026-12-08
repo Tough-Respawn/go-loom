@@ -1,5 +1,6 @@
 # Instructions locales de l'assistant : jamais versionnées (comme dans Loom).
 CLAUDE.md
+.claude/
 # État machine (sessions, mémoire, cache, logs).
 var/
 # Poids des modèles.

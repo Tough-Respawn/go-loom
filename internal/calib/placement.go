@@ -228,10 +228,11 @@ func kvBPE(hw runtime.Hardware) float64 {
 	return 2
 }
 
-// checkpointsPerSlot : `ctx_checkpoints` du modèle, 32 s'il n'est pas fixé (CAL-31).
-func checkpointsPerSlot(m config.Local) int {
-	if m.CtxCheckpoints != nil {
-		return max(0, *m.CtxCheckpoints)
+// checkpointsPerSlot : `ctx_checkpoints` du modèle, sinon de [server], sinon les 32 de
+// llama.cpp (CAL-31) : ceux que llama-server gardera.
+func checkpointsPerSlot(m config.Local, s config.Server) int {
+	if n := cmp.Or(m.CtxCheckpoints, s.CtxCheckpoints); n != nil {
+		return max(0, *n)
 	}
 	return 32
 }
@@ -313,6 +314,7 @@ func (o Options) planInput(f *gguf.File, m config.Local, ctx, slots int, bpe flo
 		DeviceMB: Budget(TopoGPU, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, gpu && !o.HW.Discrete), HostMB: host, MmprojMB: mmproj, Current: cur}
 	if in.Lay != nil {
 		in.KVMB = in.Lay.ctxMB()
+		in.Lay.lazy = runtime.LazyOn(m, o.LoadMode)
 	}
 	return in
 }
@@ -757,6 +759,9 @@ type PlacementResult struct {
 	Skipped    []Skip                   `json:"non_explores"`
 	Compared   bool                     `json:"compare"`
 	Mechanism  string                   `json:"mecanisme"`
+	// Bench : mesuré par llama-bench (mode rapide), contexte vide : sa génération n'est pas
+	// une référence pour le réglage final, mesuré par llama-server en profondeur.
+	Bench bool `json:"llama_bench,omitempty"`
 }
 
 type compareIn struct {
@@ -964,7 +969,7 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 	}
 	useful := usefulContext(m.Context, o.Server.Context, meta.ContextLength)
 	cur, threads := executant(o, m, layers)
-	in := o.planInput(f, m, useful, slots, kvBPE(o.HW), checkpointsPerSlot(m), &cur)
+	in := o.planInput(f, m, useful, slots, kvBPE(o.HW), checkpointsPerSlot(m, o.Server), &cur)
 	pl := planPlacements(in)
 	payload["contexte_utile"], payload["kv_estime_mb"], payload["placement_avant"], payload["plan"] = useful, in.KVMB, cur.Key(), pl
 	if len(pl.Cands) == 0 {
@@ -994,10 +999,28 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 	if o.HW.Threads > 0 {
 		th = threadOptions(threads, o.HW.Threads, physicalCores())
 	}
-	r := compare(compareIn{Cands: pl.Cands, Skipped: pl.Skipped, Useful: useful,
+	ci := compareIn{Cands: pl.Cands, Skipped: pl.Skipped, Useful: useful,
 		Couples: batchCouples(cmp.Or(m.UBatch, o.Server.UBatch), cmp.Or(m.Batch, o.Server.Batch)), Threads: th,
 		Constraint: Constraint{o.Server.PrefillNewTokens, o.Server.PrefillMaxS, o.Server.PrefillFloorRatio}, Budget: o.TimeBudget, Say: say,
-		Measure: func(p Placement, ctx, depth int) (Point, error) { return o.sonde(p.model(m)).Run(ctx, depth) }})
+		Measure: func(p Placement, ctx, depth int) (Point, error) { return o.sonde(p.model(m)).Run(ctx, depth) }}
+	// Mode rapide : llama-bench, un chargement par placement ; sans mesure exploitable (ou
+	// sans llama-bench), la sonde llama-server compare comme le mode complet.
+	var r PlacementResult
+	benched, note := false, ""
+	if o.Quick && o.LlamaBench != "" {
+		bi := ci
+		if len(bi.Threads) == 0 {
+			bi.Threads = []int{max(1, threads)}
+		}
+		if r, benched = o.benchCompare(bi, m, layers); !benched {
+			note = "llama-bench sans mesure exploitable, placements comparés par llama-server : "
+			say("[attention] " + note)
+		}
+	}
+	if !benched {
+		r = compare(ci)
+		r.Mechanism = note + r.Mechanism
+	}
 	r.Before = cur.Key()
 	if r.Elected == nil && incertain {
 		payload["repli_calibration"] = map[string]any{"raison": "métadonnées incomplètes : rien n'est conclu"}

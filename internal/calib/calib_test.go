@@ -44,10 +44,11 @@ func TestSlopeAndCapacity(t *testing.T) { // CAL-39
 	}
 }
 
-// fakeProbe : mémoire linéaire, génération par barreau, erreur à un barreau donné.
+// fakeProbe : mémoire linéaire (ou mem), génération par barreau, erreur à un barreau donné.
 type fakeProbe struct {
 	tg    map[int]float64
 	fail  int
+	mem   map[int]int
 	calls [][2]int
 }
 
@@ -57,6 +58,9 @@ func (f *fakeProbe) Run(ctx, depth int) (Point, error) {
 		return Point{}, errors.New("HTTP 400")
 	}
 	p := Point{Ctx: ctx, MemMB: 3000 + int(float64(ctx)*9574/(1<<20))}
+	if v, ok := f.mem[ctx]; ok {
+		p.MemMB = v
+	}
 	if depth > 0 {
 		p.TG, p.PP = f.tg[ctx], 300
 	}
@@ -67,9 +71,74 @@ func golden() map[int]float64 {
 	return map[int]float64{16384: 14.4, 32768: 13.5, 65536: 12.5, 131072: 11.8, 262144: 11.0}
 }
 
+// TestCalibrateSlopeBelowResolution : KV minuscule (qwen4exp : 10 couches d'attention, 2
+// têtes KV) mesuré en mémoire unifiée, le second barreau sort plus bas que le premier
+// (relevé de Qwen4-35B-A3B, 2026-12-04). La pente négative est du bruit, pas un contexte
+// qui ne tient pas : la capacité vient du KV de l'en-tête, pas du plancher de 4096.
+func TestCalibrateSlopeBelowResolution(t *testing.T) {
+	noisy := map[int]int{8192: 20537, 16384: 20465}
+	r, err := Calibrate(&fakeProbe{tg: golden(), mem: noisy}, 1048576, TopoMoE, 48149, 22272, 900*time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SlopeKBTok >= 0 || r.HeaderSlopeKBTok != 21.8 || r.CapacityCtx < 262144 {
+		t.Fatalf("pente %.1f Ko/token, en-tête %.1f, capacité %d", r.SlopeKBTok, r.HeaderSlopeKBTok, r.CapacityCtx)
+	}
+	if r.Context != 262144 || !r.Valid || !strings.Contains(r.Mechanism, "en-tête") {
+		t.Fatalf("contexte %d, valide %v : %q", r.Context, r.Valid, r.Mechanism)
+	}
+	// Sans KV connu dans l'en-tête : plancher, comme avant.
+	r, _ = Calibrate(&fakeProbe{tg: golden(), mem: noisy}, 1048576, TopoMoE, 48149, 0, 900*time.Second, nil)
+	if r.CapacityCtx != 4096 || r.HeaderSlopeKBTok != 0 {
+		t.Fatalf("sans en-tête : capacité %d, en-tête %.1f", r.CapacityCtx, r.HeaderSlopeKBTok)
+	}
+	// Pente mesurée positive : l'en-tête n'intervient pas.
+	r, _ = Calibrate(&fakeProbe{tg: golden()}, 262144, TopoMoE, 5504, 22272, 900*time.Second, nil)
+	if r.HeaderSlopeKBTok != 0 || strings.Contains(r.Mechanism, "en-tête") {
+		t.Fatalf("pente mesurée remplacée : %.1f %q", r.HeaderSlopeKBTok, r.Mechanism)
+	}
+}
+
+// TestCalibrateQuick : mode rapide, un seul barreau de vitesse (16384, rempli à 85 %) ; le
+// contexte vient de la capacité mémoire, plafonné à 65536, et le compte rendu le dit.
+func TestCalibrateQuick(t *testing.T) {
+	speeds := func(p *fakeProbe) (out [][2]int) {
+		for _, c := range p.calls {
+			if c[1] > 0 {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	p := &fakeProbe{tg: golden()}
+	r, err := calibrateQuick(p, 262144, TopoMoE, 48149, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := speeds(p); len(s) != 1 || s[0] != [2]int{16384, 13926} {
+		t.Fatalf("barreaux de vitesse : %v", s)
+	}
+	if r.Context != 65536 || r.ValidUpTo != 16384 || !r.Valid || !strings.Contains(r.Mechanism, "rapide") || !strings.Contains(r.Mechanism, "16384") {
+		t.Fatalf("contexte %d, validé jusqu'à %d : %q", r.Context, r.ValidUpTo, r.Mechanism)
+	}
+	// Capacité sous le barreau : la vitesse se vérifie au contexte accordé lui-même.
+	tg := golden()
+	tg[12288] = 14
+	p = &fakeProbe{tg: tg}
+	r, _ = calibrateQuick(p, 262144, TopoMoE, 3112, 0, nil)
+	if s := speeds(p); r.Context != 12288 || r.ValidUpTo != 12288 || len(s) != 1 || s[0][0] != 12288 {
+		t.Fatalf("capacité %d : contexte %d, barreaux %v", r.CapacityCtx, r.Context, s)
+	}
+	// Barreau qui casse : repli NON validé au plancher, comme le mode complet.
+	r, _ = calibrateQuick(&fakeProbe{tg: golden(), fail: 16384}, 262144, TopoMoE, 48149, 0, nil)
+	if r.Context != 4096 || r.Valid || !strings.Contains(r.Mechanism, "échec du barreau") {
+		t.Fatalf("barreau cassé : %d %v %q", r.Context, r.Valid, r.Mechanism)
+	}
+}
+
 func TestCalibrateSpeedLadder(t *testing.T) { // CAL-40
 	p := &fakeProbe{tg: golden()}
-	r, err := Calibrate(p, 262144, TopoMoE, 6144-640, 900*time.Second, nil)
+	r, err := Calibrate(p, 262144, TopoMoE, 6144-640, 0, 900*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,15 +150,15 @@ func TestCalibrateSpeedLadder(t *testing.T) { // CAL-40
 	}
 	tg := golden()
 	tg[131072] = 8.0
-	r, _ = Calibrate(&fakeProbe{tg: tg}, 262144, TopoMoE, 5504, 900*time.Second, nil)
+	r, _ = Calibrate(&fakeProbe{tg: tg}, 262144, TopoMoE, 5504, 0, 900*time.Second, nil)
 	if r.Context != 65536 || !strings.Contains(r.Mechanism, "vitesse") || !strings.Contains(r.Mechanism, "spill") {
 		t.Fatalf("débordement : %d %q", r.Context, r.Mechanism)
 	}
-	r, _ = Calibrate(&fakeProbe{tg: golden(), fail: 65536}, 262144, TopoMoE, 5504, 900*time.Second, nil)
+	r, _ = Calibrate(&fakeProbe{tg: golden(), fail: 65536}, 262144, TopoMoE, 5504, 0, 900*time.Second, nil)
 	if r.Context != 32768 || !strings.Contains(r.Mechanism, "échec du barreau") {
 		t.Fatalf("échec : %d %q", r.Context, r.Mechanism)
 	}
-	r, _ = Calibrate(&fakeProbe{tg: golden()}, 262144, TopoMoE, 5504, 0, nil)
+	r, _ = Calibrate(&fakeProbe{tg: golden()}, 262144, TopoMoE, 5504, 0, 0, nil)
 	if r.Context != 4096 || r.Valid || !strings.Contains(r.Mechanism, "budget temps") || !strings.Contains(r.Mechanism, "repli NON validé") {
 		t.Fatalf("budget temps nul : %d %q", r.Context, r.Mechanism)
 	}

@@ -35,8 +35,9 @@ type Admin struct {
 	// Appelés après chaque écriture de modèle (montage à chaud, sans redémarrage).
 	Load      func() (*config.Config, error)
 	Catalogue func(*config.Config) []Model
-	// Calibrate et Apply portent /rebench (CAL-49, CAL-50) ; nil = panneau absent.
-	Calibrate func(m config.Local, say func(string)) (verdict []string, apply func() error, err error)
+	// Calibrate et Apply portent /rebench (CAL-49, CAL-50) ; nil = panneau absent. full :
+	// calibration complète (/rebench <id> complet), sinon le mode rapide.
+	Calibrate func(m config.Local, full bool, say func(string)) (verdict []string, apply func() error, err error)
 	// Add porte l'assistant /add-model (CAL-51, CAL-52) ; nil = panneau absent.
 	Add func(sessionID string) Wizard
 }
@@ -70,9 +71,17 @@ type rebenchPanel struct {
 	choices               []string
 	log                   []string
 	target                *config.Local
+	full                  bool // calibration complète demandée (« complet »)
 	apply                 func() error
 	confirm               string // "lancer" ou "appliquer"
 }
+
+// Durées annoncées, relevées sur Qwen4-35B-A3B (Radeon 860M, mémoire unifiée) : ~40 min
+// en complet ; un petit modèle va plus vite.
+const (
+	rebenchQuick = "mode rapide, 5 à 10 min (placement et threads par llama-bench, contexte calculé, vitesse vérifiée à un barreau)"
+	rebenchFull  = "calibration complète, 15 à 45 min (placements, threads et batchs par le serveur, échelle de vitesse jusqu'au contexte maximal)"
+)
 
 func (s *server) adminRoutes() {
 	a := s.o.Admin
@@ -714,6 +723,9 @@ func (s *server) rebenchStep(msg string) (int, map[string]any, bool) {
 		}
 		arg := strings.TrimSpace(strings.TrimPrefix(msg, "/rebench"))
 		*p = rebenchPanel{active: true}
+		if f := strings.Fields(arg); len(f) > 1 && f[len(f)-1] == "complet" {
+			p.full, arg = true, strings.Join(f[:len(f)-1], " ")
+		}
 		if arg == "" {
 			var lines, choices []string
 			for _, l := range s.admin.cfg.Locals {
@@ -724,7 +736,8 @@ func (s *server) rebenchStep(msg string) (int, map[string]any, bool) {
 				lines = append(lines, fmt.Sprintf("- %s : contexte %d, %.1f Go", l.ID, ctx, float64(l.SizeMB)/1024))
 				choices = append(choices, "/rebench "+l.ID)
 			}
-			p.reply, p.choices = "Modèles calibrables :\n"+strings.Join(lines, "\n"), choices
+			p.reply, p.choices = "Modèles calibrables :\n"+strings.Join(lines, "\n")+
+				"\n\n/rebench <id> : "+rebenchQuick+".\n/rebench <id> complet : "+rebenchFull+".", choices
 			break
 		}
 		var target *config.Local
@@ -745,7 +758,11 @@ func (s *server) rebenchStep(msg string) (int, map[string]any, bool) {
 			break
 		}
 		p.target, p.confirm = target, "lancer"
-		p.reply = fmt.Sprintf("Recalibrer « %s » ? 5 à 20 min ; les modèles locaux seront indisponibles pendant la mesure, les distants restent utilisables. Réponds « oui ».", target.ID)
+		mode := rebenchQuick + " ; « /rebench " + target.ID + " complet » pour la calibration complète"
+		if p.full {
+			mode = rebenchFull
+		}
+		p.reply = fmt.Sprintf("Recalibrer « %s » (%s) ? Les modèles locaux seront indisponibles pendant la mesure, les distants restent utilisables. Réponds « oui ».", target.ID, mode)
 		p.choices = []string{"oui", "/cancel"}
 	case !p.active:
 		return http.StatusConflict, map[string]any{"error": "Ouvre d’abord le panneau avec /rebench."}, false
@@ -753,7 +770,7 @@ func (s *server) rebenchStep(msg string) (int, map[string]any, bool) {
 		return http.StatusConflict, map[string]any{"error": "Une étape est déjà en cours."}, false
 	case p.confirm == "lancer" && yes(msg):
 		p.running, p.choices, p.reply, p.log = true, nil, "Calibration lancée.", nil
-		go s.runRebench(*p.target)
+		go s.runRebench(*p.target, p.full)
 	case p.confirm == "appliquer" && yes(msg):
 		if err := p.apply(); err != nil {
 			p.reply = "application impossible : " + err.Error()
@@ -768,7 +785,7 @@ func (s *server) rebenchStep(msg string) (int, map[string]any, bool) {
 	return http.StatusOK, s.rebenchSnapshot(), applied
 }
 
-func (s *server) runRebench(target config.Local) {
+func (s *server) runRebench(target config.Local, full bool) {
 	a := s.o.Admin
 	say := func(line string) {
 		line = time.Now().Format("15:04:05") + " " + line
@@ -788,7 +805,7 @@ func (s *server) runRebench(target config.Local) {
 	}
 	defer s.machine.release()
 	a.Manager.Stop() // la VRAM est libérée pour la mesure
-	verdict, apply, err := a.Calibrate(target, say)
+	verdict, apply, err := a.Calibrate(target, full, say)
 	s.admin.mu.Lock()
 	defer s.admin.mu.Unlock()
 	p := &s.admin.rebench
