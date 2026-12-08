@@ -167,7 +167,8 @@ mais invalide les laisse en place). Sinon, déclare au moins un modèle distant 
 ```toml
 base_url = "http://127.0.0.1:8080/v1"  # tout serveur OpenAI-compatible
 model = "nom-du-modele"
-api_key_env = "MA_CLE"                 # facultatif : variable qui porte la clé
+api_key_env = "MA_CLE"                 # facultatif : variable qui porte la clé, jamais
+                                       # transmise aux commandes lancées par le modèle
 strong = false                         # petit modèle : prompt complet de Loom
 ```
 
