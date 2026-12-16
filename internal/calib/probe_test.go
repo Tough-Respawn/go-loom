@@ -3,6 +3,7 @@ package calib
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -55,6 +56,13 @@ func fakeServer() {
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"status":"ok"}`) })
 	http.HandleFunc("/tokenize", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"tokens":[1,2,3,4,5,6,7,8,9,10]}`)
+	})
+	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		fh, _ := os.OpenFile(os.Getenv("FAKE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		fh.Write(append(b, '\n'))
+		fh.Close()
+		fmt.Fprint(w, `{"choices":[],"timings":{"prompt_n":9,"predicted_n":128,"predicted_per_second":21.37,"prompt_per_second":512,"draft_n":40,"draft_n_accepted":30}}`)
 	})
 	http.HandleFunc("/completion", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any

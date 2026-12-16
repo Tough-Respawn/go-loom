@@ -117,8 +117,8 @@ Vérifié en exécution réelle les 2026-12-15 et 2026-12-16 (même machine, Qwe
 UD-Q4_K_XL, llama.cpp b12977) :
 
 - **décodage spéculatif par la tête MTP** (`mtp_draft = 3` et `mtp_p_min = 0.6` dans le
-  `model.toml`, absents par défaut) : la tête livrée avec le modèle propose des tokens, le
-  modèle les vérifie par lot. Génération de 11,5 à 14,7 t/s en moyenne aux réglages de
+  `model.toml`, écrits par la calibration quand le gain est là) : la tête livrée avec le
+  modèle propose des tokens, le modèle les vérifie par lot. Génération de 11,5 à 14,7 t/s en moyenne aux réglages de
   go-loom : x1,9 en réécriture de fichier, x1,24 en code, x1,13 à 1,21 ailleurs. Prefill
   12 % plus lent, 2 à 3 Go de mémoire en plus. Dans go-loom (créer un fichier Go, le
   réécrire, l'expliquer, décrire une image) : 17,0 t/s contre 11,7 à l'écriture du
@@ -171,6 +171,9 @@ placement et threads par `llama-bench`, contexte calculé par la pente puis vite
 vérifiée à un seul barreau (16 384 tokens), contexte plafonné à 65 536. `/rebench <id>
 complet` garde la calibration complète, qui échelonne la vitesse jusqu'au contexte
 retenu.
+Si le modèle a une tête MTP, la calibration compare la génération sans puis avec elle, sur
+du code, une réécriture de fichier et de la prose : elle n'est retenue qu'à partir de 10 %
+de gain, si la mémoire le permet, et le verdict dit pourquoi dans les deux cas.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).

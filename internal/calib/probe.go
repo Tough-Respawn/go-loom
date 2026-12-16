@@ -211,6 +211,8 @@ type timings struct {
 	PredictedN int     `json:"predicted_n"`
 	TG         float64 `json:"predicted_per_second"`
 	PP         float64 `json:"prompt_per_second"`
+	DraftN     int     `json:"draft_n"` // tokens proposés par la tête MTP…
+	Accepted   int     `json:"draft_n_accepted"`
 }
 
 func (p *ServerProbe) post(path string, body map[string]any, out any) error {

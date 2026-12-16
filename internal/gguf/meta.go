@@ -28,6 +28,7 @@ type Meta struct {
 	KeyLengthSWA, ValueLengthSWA int
 	HeadCountKVArray             bool // head_count_kv par couche
 	Recurrent                    bool // clé <arch>.ssm., .wkv. ou .shortconv.
+	NextN                        int  // couches de la tête MTP (nextn_predict_layers)
 }
 
 // Int rend une valeur entière de l'en-tête (ni booléen, ni flottant, ni tableau).
@@ -56,7 +57,7 @@ func (f *File) Meta() Meta {
 		SSMGroupCount: g("ssm.group_count"), WKVHeadSize: g("wkv.head_size"), ShortconvLCache: g("shortconv.l_cache"),
 		KeyLengthMLA: g("attention.key_length_mla"), KVLoraRank: g("attention.kv_lora_rank"),
 		SharedKVLayers: g("attention.shared_kv_layers"), KeyLengthSWA: g("attention.key_length_swa"),
-		ValueLengthSWA: g("attention.value_length_swa"),
+		ValueLengthSWA: g("attention.value_length_swa"), NextN: g("nextn_predict_layers"),
 	}
 	m.SplitCount, _ = f.Int("split.count")
 	if arch != "" {

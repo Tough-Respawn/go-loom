@@ -41,6 +41,7 @@ type fakeSonde struct {
 }
 
 func (f *fakeSonde) Isolation() (int, int, error) { return f.first, f.back, nil }
+func (f *fakeSonde) Usage(int) ([]Usage, error)   { return nil, errors.New("inattendu") }
 func (f *fakeSonde) VerifyCache(ctx int) (CacheCheck, error) {
 	r := true
 	return CacheCheck{721, 6, 0, 1, &r}, nil
@@ -151,14 +152,6 @@ func TestRunSlopeFromHeader(t *testing.T) {
 	// 1024 lignes K+V par token x 34/32 octets (q8_0) x 2 slots = 2176 octets.
 	if out.Err != "" || out.Calib.HeaderSlopeKBTok != 2.1 || out.Calib.Context != 262144 {
 		t.Fatalf("pente de l'en-tête %.1f Ko/token, contexte %d, %s", out.Calib.HeaderSlopeKBTok, out.Calib.Context, out.Err)
-	}
-	// Débit relevé sur une phrase répétée, que la tête MTP devine : annoncé comme un maximum.
-	if v := strings.Join(out.Verdict, "\n"); strings.Contains(v, "MTP") {
-		t.Fatalf("verdict sans mtp_draft : %s", v)
-	}
-	o.Model.MTPDraft = 3
-	if v := strings.Join(Run(o).Verdict, "\n"); !strings.Contains(v, "MTP") {
-		t.Fatalf("verdict avec mtp_draft : %s", v)
 	}
 }
 

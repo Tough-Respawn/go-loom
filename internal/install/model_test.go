@@ -141,7 +141,7 @@ func TestInstallJobRefusedModelIsMarked(t *testing.T) { // CAL-22, CAL-25
 		Fetch: func(ctx context.Context, repo, name, d string) error {
 			fetched = append(fetched, name)
 			maxHeld = max(maxHeld, held)
-			ggufFile(t, filepath.Join(d, name), map[string]uint32{"block_count": 4})
+			ggufFile(t, filepath.Join(d, name), map[string]uint32{"block_count": 4, "nextn_predict_layers": 1})
 			return nil
 		},
 		Hold: func() func() { held++; return func() { held-- } },
@@ -167,11 +167,11 @@ func TestInstallJobRefusedModelIsMarked(t *testing.T) { // CAL-22, CAL-25
 	t.Setenv("GOLOOM_FAKE_LOAD", "ok")
 	j = &Job{ID: "ok", Repo: "org/ok", Dir: ok, Files: []string{"ok.gguf"}, TotalMB: 1, ServerBin: self,
 		Fetch: func(ctx context.Context, repo, name, d string) error {
-			ggufFile(t, filepath.Join(d, name), map[string]uint32{"block_count": 4})
+			ggufFile(t, filepath.Join(d, name), map[string]uint32{"block_count": 4, "nextn_predict_layers": 1})
 			return nil
 		}}
 	j.Run(context.Background())
-	if !j.Mounted || !strings.Contains(j.Message, "« ok » installé (4 couches)") {
+	if !j.Mounted || !strings.Contains(j.Message, "« ok » installé (4 couches, tête MTP -> /rebench mesure si elle accélère la génération)") {
 		t.Fatalf("installé : %+v", j)
 	}
 	j = &Job{ID: "ko", Dir: ok, Files: []string{"x.gguf"}, Fetch: func(context.Context, string, string, string) error { return errors.New("réseau coupé") }}

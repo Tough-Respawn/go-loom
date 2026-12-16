@@ -266,6 +266,7 @@ func (f *fakePlacementSonde) Run(ctx, depth int) (Point, error) {
 	return p, nil
 }
 func (f *fakePlacementSonde) Isolation() (int, int, error) { return 721, 6, nil }
+func (f *fakePlacementSonde) Usage(int) ([]Usage, error)   { return nil, errors.New("inattendu") }
 func (f *fakePlacementSonde) VerifyCache(int) (CacheCheck, error) {
 	r := true
 	return CacheCheck{721, 6, 0, 1, &r}, nil

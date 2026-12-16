@@ -230,6 +230,9 @@ func (j *Job) Run(ctx context.Context) {
 	if meta.ExpertCount > 0 {
 		extras = append(extras, "MoE détecté -> cpu_moe = true")
 	}
+	if meta.NextN > 0 {
+		extras = append(extras, "tête MTP -> /rebench mesure si elle accélère la génération")
+	}
 	det := ""
 	if len(extras) > 0 {
 		det = " (" + strings.Join(extras, ", ") + ")"

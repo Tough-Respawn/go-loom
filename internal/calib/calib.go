@@ -403,7 +403,7 @@ func UsageVerdict(tg, pp float64) []string {
 
 // schema : clés communes de l'archive d'un bench (CAL-45).
 var schema = []string{"source", "etape", "gguf", "server_bin", "build", "materiel", "flags", "profil", "contexte_utile",
-	"kv_estime_mb", "llama_bench", "isolation", "plan", "placement", "placement_avant", "calibration", "ubatch",
+	"kv_estime_mb", "llama_bench", "isolation", "plan", "placement", "placement_avant", "mtp", "calibration", "ubatch",
 	"final", "cache", "ecrit", "verdict_texte", "verdict", "echec"}
 
 var safeID = regexp.MustCompile(`[^A-Za-z0-9._-]+`)

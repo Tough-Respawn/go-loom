@@ -22,6 +22,7 @@ type Sonde interface {
 	Prober
 	Isolation() (first, back int, err error)
 	VerifyCache(ctx int) (CacheCheck, error)
+	Usage(ctx int) ([]Usage, error) // génération sur des tâches réelles (mtp.go)
 }
 
 // Options d'une calibration (installeur et /rebench).
@@ -64,6 +65,7 @@ type Outcome struct {
 	Isolation     *bool
 	IsolationText string
 	Placement     *PlacementResult
+	MTP           *MTPResult // nil : modèle sans tête MTP
 	Calib         Result
 	Cache         *CacheCheck
 	Changes       []Change
@@ -180,7 +182,8 @@ func (o Options) sonde(m config.Local) Sonde {
 }
 
 // Run calibre le modèle tel qu'il est configuré : précontrôle, llama-bench (installeur),
-// isolation, placement x batchs x threads, pente et vitesse sur le placement élu,
+// isolation, placement x batchs x threads, tête MTP si le modèle en a une, pente et
+// vitesse sur le placement élu,
 // réglage final, cache ; archive le compte rendu, réussi ou non. Rien n'est écrit dans
 // la configuration :
 // Apply le fait après confirmation (CAL-50).
@@ -234,6 +237,9 @@ func Run(o Options) Outcome {
 	f, _ := gguf.Open(model)
 	if f != nil {
 		meta = f.Meta()
+	}
+	if meta.NextN > 0 { // placements comparés sans la tête, jugée ensuite sur l'élu
+		m.MTPDraft, m.MTPPMin = 0, 0
 	}
 	// Mode rapide : llama-bench mesure chaque placement candidat plus loin (comparePlacements),
 	// threads compris ; pas de passage préalable.
@@ -290,6 +296,16 @@ func Run(o Options) Outcome {
 	} else {
 		say("aucun placement validé : repli sur les flags actuels")
 	}
+	// Avant le contexte : la mémoire de la tête compte dans la pente mesurée.
+	if meta.NextN > 0 {
+		pl, _ := executant(o, m, cmp.Or(meta.Layers, m.NLayers))
+		r := compareMTP(o, m, f, pl, out.Precheck == "incertain", say)
+		if r.Elected {
+			m.MTPDraft, m.MTPPMin = r.Draft, r.PMin
+		}
+		out.MTP, payload["mtp"] = &r, r
+		say("tête MTP " + r.Mechanism)
+	}
 
 	topo := Topology(meta.ExpertCount, o.HW.GPU, o.HW.TotalMB)
 	budget := Budget(topo, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, o.HW.GPU && !o.HW.Discrete)
@@ -318,8 +334,8 @@ func Run(o Options) Outcome {
 	if o.Quick {
 		reps = quickReps
 	}
-	if pr.Bench {
-		ref = 0 // génération de llama-bench à contexte vide : pas une référence en profondeur
+	if pr.Bench || m.MTPDraft > 0 {
+		ref = 0 // llama-bench à contexte vide, ou placement mesuré sans la tête MTP : pas une référence
 	}
 	s := "s"
 	if reps == 1 {
@@ -372,8 +388,14 @@ func Run(o Options) Outcome {
 		out.Changes = append(out.Changes, Change{"threads", 0, lb.Threads,
 			fmt.Sprintf("threads machine → %d (llama-bench : meilleure génération parmi -t %s)", lb.Threads, joinInts(lb.ThreadsTried))})
 	}
+	if out.MTP != nil && (m.MTPDraft != o.Model.MTPDraft || m.MTPPMin != o.Model.MTPPMin) {
+		out.Changes = append(out.Changes, Change{"mtp", o.Model.MTPDraft, m.MTPDraft, fmt.Sprintf("mtp_draft %d → %d", o.Model.MTPDraft, m.MTPDraft)})
+	}
 	for _, c := range out.Changes {
 		out.Verdict = append(out.Verdict, c.Text)
+	}
+	if out.MTP != nil {
+		out.Verdict = append(out.Verdict, "tête MTP "+out.MTP.Mechanism+".")
 	}
 	if pr.Elected != nil {
 		out.Verdict = append(out.Verdict, "sonde de placement : "+pr.Mechanism+".")
@@ -409,10 +431,14 @@ func Run(o Options) Outcome {
 		}
 	}
 	if n := len(res.Speeds); n > 0 {
-		out.Verdict = append(out.Verdict, UsageVerdict(res.Speeds[0].TG, res.Speeds[0].PP)...)
-		if o.Model.MTPDraft > 0 {
-			out.Verdict = append(out.Verdict, "génération mesurée avec la tête MTP sur une phrase répétée, qu'elle devine presque toujours : un maximum, moins en code et en prose.")
+		tg := res.Speeds[0].TG
+		if m.MTPDraft > 0 {
+			out.Verdict = append(out.Verdict, "les autres débits sont relevés avec la tête MTP sur une phrase répétée, qu'elle devine presque toujours : un maximum.")
+			if out.MTP != nil && out.MTP.WithTG > 0 {
+				tg = min(tg, out.MTP.WithTG)
+			}
 		}
+		out.Verdict = append(out.Verdict, UsageVerdict(tg, res.Speeds[0].PP)...)
 	}
 	payload["verdict"] = out.Changes
 	return finish("calibration", "")
@@ -573,10 +599,11 @@ var stampMarkers = map[string][]string{
 	"placement":       {"placement élu par la sonde", "placement NON mesuré : experts en RAM par défaut (sûr)", "— /rebench compare avec tout-GPU et écrit l'élu."},
 	"batchs":          {"ubatch/batch élus par la sonde"},
 	"threads":         {"threads élus par la sonde"},
+	"mtp":             {"tête MTP mesurée par go-loom"},
 }
 
 // Apply écrit dans le model.toml le contexte calibré (toujours), puis isolation,
-// placement, batchs et threads s'ils changent, chaque groupe sous un seul commentaire,
+// placement, batchs, threads et tête MTP s'ils changent, chaque groupe sous un seul commentaire,
 // et note l'application dans l'archive ; effet au prochain chargement (CAL-44, CAL-50).
 func Apply(o Options, out Outcome) error {
 	if out.Err != "" {
@@ -606,6 +633,13 @@ func Apply(o Options, out Outcome) error {
 		case "threads":
 			d.SetGroup(fmt.Sprintf("threads élus par la sonde (go-loom) : %d", c.New), stampMarkers["threads"], config.Field{Key: "threads", Value: c.New})
 			applied["threads"] = c.New
+		case "mtp":
+			var pmin any // tête non retenue : seuil retiré
+			if out.MTP.Elected {
+				pmin = out.MTP.PMin
+			}
+			d.SetGroup("tête MTP mesurée par go-loom : "+out.MTP.Mechanism, stampMarkers["mtp"], config.Field{Key: "mtp_draft", Value: c.New}, config.Field{Key: "mtp_p_min", Value: pmin})
+			applied["mtp_draft"] = c.New
 		}
 	}
 	if err := d.WriteFile(path); err != nil {
