@@ -167,13 +167,23 @@ l'installeur et `/add-model` proposent jusqu'à trois dépôts de la même famil
 les placements des poids et écrit l'élu dans le `model.toml` ; contraintes facultatives
 dans `config/local.toml` : `[placement] prefill_new_tokens`, `prefill_max_s`,
 `prefill_floor_ratio`. Par défaut (installeur et `/rebench <id>`), elle est rapide :
-placement et threads par `llama-bench`, contexte calculé par la pente puis vitesse
-vérifiée à un seul barreau (16 384 tokens), contexte plafonné à 65 536. `/rebench <id>
-complet` garde la calibration complète, qui échelonne la vitesse jusqu'au contexte
-retenu.
-Si le modèle a une tête MTP, la calibration compare la génération sans puis avec elle, sur
-du code, une réécriture de fichier et de la prose : elle n'est retenue qu'à partir de 10 %
-de gain, si la mémoire le permet, et le verdict dit pourquoi dans les deux cas.
+placements et threads triés par `llama-bench`, contexte calculé par la pente puis vitesse
+vérifiée à un seul barreau (16 384 tokens), contexte plafonné à 65 536 (un contexte déjà
+plus grand qui tient en mémoire est gardé). `/rebench <id> complet` garde la calibration
+complète, qui échelonne la vitesse jusqu'au contexte retenu.
+
+En mode rapide, un placement ou des threads ne remplacent les réglages actuels que s'ils
+les battent en usage réel : écrire du code, réécrire un fichier, expliquer en prose, par le
+vrai serveur, chaque configuration complète. Sous 20 % de gain, les deux sont remesurés, et
+le nouveau doit gagner à chaque passage ; au moindre doute, l'actuel reste. `llama-bench`
+seul ne suffit pas : sur Qwen4-35B, le 2026-12-16, la même configuration y donnait de 9,3 à
+13,1 t/s selon le lancement, et il a préféré deux fois sur quatre un placement plus lent à
+l'usage. Calibration rapide complète d'un modèle neuf ce jour-là : 9 min 15 s, de 7,6 à
+16,8 t/s en usage réel (placement puis tête MTP).
+
+Si le modèle a une tête MTP, les deux modes la jugent sur les mêmes tâches : elle est
+activée à partir de 10 % de gain si la mémoire le permet, et une tête déjà active n'est
+retirée que si elle ralentit. Le verdict dit pourquoi dans tous les cas.
 
 go-loom lit ses fichiers dans le dossier courant. Pour reprendre les modèles de Loom,
 pointe `config/local.toml` vers ses dossiers (`[storage] models_root = ["C:/loom-models"]`).

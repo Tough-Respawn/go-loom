@@ -791,7 +791,7 @@ func (s *Setup) stepCalibration(hw runtime.Hardware) {
 		s.add("calibration", "ignore", "binaire llama-server introuvable")
 		return
 	}
-	if !s.confirm(fmt.Sprintf("Calibrer « %s » (mode rapide, 5 à 10 min, GPU et RAM occupés ; /rebench %s complet dans l'interface pour la calibration complète) ?", target.ID, target.ID), true) {
+	if !s.confirm(fmt.Sprintf("Calibrer « %s » (mode rapide, 8 à 12 min, GPU et RAM occupés ; /rebench %s complet dans l'interface pour la calibration complète) ?", target.ID, target.ID), true) {
 		s.add("calibration", "ignore", "refusée")
 		return
 	}

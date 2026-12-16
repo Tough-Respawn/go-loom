@@ -3,7 +3,6 @@ package calib
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +12,10 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
-// Mode rapide : quelques minutes au lieu de quarante. Placement et threads viennent de
-// llama-bench (un chargement par placement, threads croisés dedans) ; la sonde d'isolation
+// Mode rapide : quelques minutes au lieu de quarante. Placements et threads sont
+// présélectionnés par llama-bench (un chargement par placement, threads croisés dedans)
+// puis départagés en usage réel (usage.go) : llama-bench seul s'est trompé de gagnant le
+// 2026-12-16, la même configuration y donnait de 9,3 à 13,1 t/s selon le lancement. La sonde d'isolation
 // n'est pas lancée quand l'en-tête impose déjà la réponse (mémoire récurrente) ; le
 // contexte est la capacité calculée par la pente, vitesse vérifiée à un seul barreau ;
 // une seule mesure finale. Les couples de batchs ne sont pas comparés : l'actuel est
@@ -23,6 +24,8 @@ const (
 	quickRung = 16384 // seul barreau de vitesse
 	quickCap  = 65536 // contexte accordé au plus sans échelle de vitesse au-delà du barreau
 	quickReps = 1     // mesures du réglage final
+	// Placement écarté sans usage réel : à plus de 30 % du meilleur de llama-bench.
+	benchKeepPct = 30.0
 )
 
 // calibrateQuick : pente et capacité comme Calibrate, puis un seul barreau de vitesse au
@@ -88,9 +91,8 @@ func benchPlace(p Placement, layers int) (int, int) {
 
 // benchCompare : chaque placement candidat mesuré par une invocation de llama-bench
 // (couple de batchs actuel), threads croisés dans la même invocation sauf tout-GPU (pas de
-// calcul CPU attendu) ; même règle de décision que la sonde, threads d'abord, placement
-// ensuite, la base en premier. false : aucune mesure exploitable, à l'appelant de mesurer
-// autrement.
+// calcul CPU attendu) ; puis la configuration actuelle et les meilleurs départagés en
+// usage réel (playoff). false : aucune mesure exploitable, à l'appelant de mesurer autrement.
 func (o Options) benchCompare(in compareIn, m config.Local, layers int) (PlacementResult, bool) {
 	say := in.Say
 	if say == nil {
@@ -164,15 +166,55 @@ func (o Options) benchCompare(in compareIn, m config.Local, layers int) (Placeme
 	if nValid(r.Measures) == 0 {
 		return r, false
 	}
-	k, why := pick(r.Measures, keys, in.Constraint)
-	e := cfgs[slices.Index(keys, k)]
-	r.Elected, r.TG, r.PP = &e, r.Measures[k].TG, r.Measures[k].PP
-	if b := r.Measures[keys[0]]; k != keys[0] && b.TG > 0 {
-		g := math.Round((r.Measures[k].TG/b.TG-1)*1000) / 10
-		r.GainPct = &g
+	// Finalistes : la base telle qu'elle tourne, avec les threads de llama-bench s'ils
+	// diffèrent, puis les autres placements, meilleurs d'abord.
+	valid, notes := eligible(r.Measures, keys, in.Constraint)
+	best := 0.0
+	for _, k := range valid {
+		best = max(best, r.Measures[k].TG)
+	}
+	var finals, others []Placement
+	for i, p := range cfgs {
+		a := r.Measures[keys[i]]
+		switch {
+		case i == 0 && (a.TG <= 0 || slices.Contains(valid, keys[0])):
+			base := p
+			base.Threads = in.Threads[0]
+			if finals = append(finals, base); a.TG > 0 && p.Threads != base.Threads {
+				finals = append(finals, p)
+			}
+		case !slices.Contains(valid, keys[i]):
+		case a.TG < best*(1-benchKeepPct/100):
+			notes = append(notes, fmt.Sprintf("%s écarté : %s t/s, à plus de %g %% du meilleur", keys[i], num(a.TG), benchKeepPct))
+		default:
+			others = append(others, p)
+		}
+	}
+	slices.SortStableFunc(others, func(a, b Placement) int { return cmp.Compare(r.Measures[b.Key()].TG, r.Measures[a.Key()].TG) })
+	finals = append(finals, others[:min(len(others), maxFinalists-1)]...)
+	var bench []string
+	for _, k := range keys {
+		bench = append(bench, fmt.Sprintf("%s %s t/s", k, num(r.Measures[k].TG)))
+	}
+	why := finals[0].Key() + " : seul finaliste"
+	r.Elected = &finals[0]
+	if len(finals) > 1 {
+		var ok bool
+		if why, ok = o.playoff(&r, m, finals, in.Useful, say); !ok {
+			return r, false
+		}
+	}
+	e := r.Elected
+	r.TG, r.PP = r.Measures[e.Key()].TG, r.Measures[e.Key()].PP
+	if th := r.Threads[e.place()]; th.Compared && th.Threads != e.Threads {
+		th.Threads, th.Mechanism = e.Threads, fmt.Sprintf("t%d gardé : t%d de llama-bench non confirmé en usage réel", e.Threads, th.Threads)
+		r.Threads[e.place()] = th
 	}
 	r.Compared = nValid(r.Measures) >= 2
-	r.Mechanism = fmt.Sprintf("mode rapide, llama-bench (prompt %d, génération %d tokens, contexte vide) : %s ; threads : %s%s",
-		benchPrompt, benchGen, why, strings.Join(thNotes, ", "), skippedText(in.Skipped))
+	if len(notes) > 0 {
+		why += " ; " + strings.Join(notes, " ; ")
+	}
+	r.Mechanism = fmt.Sprintf("mode rapide, %s ; présélection llama-bench (prompt %d, génération %d tokens, contexte vide) : %s ; threads : %s%s",
+		why, benchPrompt, benchGen, strings.Join(bench, ", "), strings.Join(thNotes, ", "), skippedText(in.Skipped))
 	return r, true
 }

@@ -299,7 +299,7 @@ func Run(o Options) Outcome {
 	// Avant le contexte : la mémoire de la tête compte dans la pente mesurée.
 	if meta.NextN > 0 {
 		pl, _ := executant(o, m, cmp.Or(meta.Layers, m.NLayers))
-		r := compareMTP(o, m, f, pl, out.Precheck == "incertain", say)
+		r := compareMTP(o, m, f, pl, pr.real, out.Precheck == "incertain", say)
 		if r.Elected {
 			m.MTPDraft, m.MTPPMin = r.Draft, r.PMin
 		}
@@ -321,6 +321,12 @@ func Run(o Options) Outcome {
 		res, err = calibrateQuick(sonde, meta.ContextLength, topo, budget, header, say)
 	} else {
 		res, err = Calibrate(sonde, meta.ContextLength, topo, budget, header, o.TimeBudget, say)
+	}
+	// Le plafond du mode rapide borne ce qu'il propose, pas un contexte déjà plus grand
+	// qui tient dans la capacité ; le réglage final le vérifie.
+	if cur := o.Model.Context; o.Quick && res.Valid && cur > res.Context && cur <= res.CapacityCtx {
+		res.Mechanism += fmt.Sprintf(" ; contexte actuel %d gardé : il tient dans la capacité", cur)
+		res.Context = cur
 	}
 	out.Calib = res
 	payload["calibration"] = res

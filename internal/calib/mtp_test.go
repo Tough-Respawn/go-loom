@@ -60,9 +60,10 @@ func TestRunMTP(t *testing.T) {
 		usages  int
 	}{
 		{"gain net", "", 1, 12.8, 32768, int64(3), 0.6, "10 → 12.8 t/s", 2},
-		{"gain trop faible", "", 1, 10.5, 32768, nil, nil, "sous les 10 %", 2},
+		{"gain trop faible", "", 1, 10.5, 32768, nil, nil, "sous les 10 %", 4},
 		{"serveur qui refuse la tête", "", 1, 0, 32768, nil, nil, "sorti, code 1", 2},
-		{"active et inutile", "mtp_draft = 3\nmtp_p_min = 0.6\n", 1, 10.5, 32768, int64(0), nil, "sous les 10 %", 2},
+		{"active, petit gain : gardée", "mtp_draft = 3\nmtp_p_min = 0.6\n", 1, 10.5, 32768, int64(3), 0.6, "conservée", 2},
+		{"active et plus lente", "mtp_draft = 3\nmtp_p_min = 0.6\n", 1, 8, 32768, int64(0), nil, "retirée", 2},
 		{"réglage du model.toml gardé", "mtp_draft = 2\nmtp_p_min = 0.5\n", 1, 12.8, 32768, int64(2), 0.5, "10 → 12.8 t/s", 2},
 		{"sans tête", "", 0, 12.8, 32768, nil, nil, "", 0},
 	} {
@@ -99,13 +100,12 @@ func TestRunMTP(t *testing.T) {
 				t.Fatalf("%d mesures, verdict :\n%s", n, text)
 			}
 			// Placement comparé sans la tête ; contexte et réglage final avec, si elle est retenue.
-			if before, after, ok := strings.Cut(trace, "usage usage+mtp"); ok {
+			if c.usages > 0 {
+				before, after := trace[:strings.Index(trace, "usage")], trace[strings.LastIndex(trace, "usage"):]
 				kept := c.draft != nil && c.draft != int64(0)
 				if strings.Contains(before, "+mtp") || strings.Contains(after, "run+mtp") != kept || strings.Contains(after, "run ") == kept {
 					t.Fatalf("ordre des mesures : %s", trace)
 				}
-			} else if c.usages > 0 {
-				t.Fatalf("ordre des mesures : %s", trace)
 			}
 			if err := Apply(o, out); err != nil {
 				t.Fatal(err)
@@ -134,18 +134,18 @@ func TestCompareMTPDoesNotFit(t *testing.T) {
 	var log []string
 	o := Options{HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 500}, RAMTotalMB: 32768, Server: config.Server{Context: 4096},
 		Sonde: func(m config.Local) Sonde { return &mtpSonde{m: m, with: 20, log: &log} }}
-	r := compareMTP(o, config.Local{}, f, Placement{Label: "gpu_total", NGL: 999}, false, func(string) {})
+	r := compareMTP(o, config.Local{}, f, Placement{Label: "gpu_total", NGL: 999}, nil, false, func(string) {})
 	if r.Elected || len(log) != 0 || !strings.Contains(r.Mechanism, "ne tient pas") {
 		t.Fatalf("%+v, mesures %v", r, log)
 	}
-	if r = compareMTP(o, config.Local{}, f, Placement{Label: "gpu_total", NGL: 999}, true, func(string) {}); !r.Elected {
+	if r = compareMTP(o, config.Local{}, f, Placement{Label: "gpu_total", NGL: 999}, nil, true, func(string) {}); !r.Elected {
 		t.Fatalf("estimation incertaine : le serveur tranche : %+v", r)
 	}
 	// Mesure de base en échec : rien n'est comparé, le réglage du model.toml reste.
 	o.Sonde = func(config.Local) Sonde { return &fakeSonde{} }
 	for _, draft := range []int{0, 2} {
 		o.Model = config.Local{MTPDraft: draft, MTPPMin: 0.5}
-		if r = compareMTP(o, config.Local{}, f, Placement{Label: "gpu_total", NGL: 999}, true, func(string) {}); r.Elected != (draft > 0) || !strings.Contains(r.Mechanism, "réglage inchangé") {
+		if r = compareMTP(o, config.Local{}, f, Placement{Label: "gpu_total", NGL: 999}, nil, true, func(string) {}); r.Elected != (draft > 0) || !strings.Contains(r.Mechanism, "réglage inchangé") {
 			t.Fatalf("base en échec, mtp_draft %d : %+v", draft, r)
 		}
 	}

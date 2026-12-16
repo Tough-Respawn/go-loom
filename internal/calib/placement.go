@@ -585,11 +585,8 @@ type Constraint struct {
 
 func num(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
-// pick : la génération tranche ; la base (keys[0]) n'est quittée que si une alternative
-// la bat de plus de 5 % hors de leur dispersion ; à génération équivalente, le prefill
-// départage. Rend la clé retenue et le mécanisme en clair (CAL-36).
-func pick(mes map[string]Agg, keys []string, c Constraint) (string, string) {
-	var valid, notes []string
+// eligible : clés mesurées qui respectent les contraintes de prefill, et ce qui est écarté.
+func eligible(mes map[string]Agg, keys []string, c Constraint) (valid, notes []string) {
 	for _, k := range keys {
 		a, ok := mes[k]
 		switch {
@@ -643,6 +640,14 @@ func pick(mes map[string]Agg, keys []string, c Constraint) (string, string) {
 			without(bad)
 		}
 	}
+	return valid, notes
+}
+
+// pick : la génération tranche ; la base (keys[0]) n'est quittée que si une alternative
+// la bat de plus de 5 % hors de leur dispersion ; à génération équivalente, le prefill
+// départage. Rend la clé retenue et le mécanisme en clair (CAL-36).
+func pick(mes map[string]Agg, keys []string, c Constraint) (string, string) {
+	valid, notes := eligible(mes, keys, c)
 	suffix := ""
 	if len(notes) > 0 {
 		suffix = " ; " + strings.Join(notes, " ; ")
@@ -762,6 +767,9 @@ type PlacementResult struct {
 	// Bench : mesuré par llama-bench (mode rapide), contexte vide : sa génération n'est pas
 	// une référence pour le réglage final, mesuré par llama-server en profondeur.
 	Bench bool `json:"llama_bench,omitempty"`
+	// Usage : finalistes jugés en usage réel (usage.go), la base d'abord ; real : l'élu.
+	Usage []*realRun `json:"usage_reel,omitempty"`
+	real  *realRun
 }
 
 type compareIn struct {
@@ -1020,6 +1028,15 @@ func comparePlacements(o Options, m config.Local, incertain bool, payload map[st
 	if !benched {
 		r = compare(ci)
 		r.Mechanism = note + r.Mechanism
+		// Comparés sans la tête MTP alors que la configuration actuelle tourne avec : un
+		// changement de placement doit aussi la battre telle qu'elle est.
+		if base := pl.Cands[0]; o.Model.MTPDraft > 0 && m.MTPDraft == 0 && r.Elected != nil && r.Elected.place() != base.place() {
+			base = withCouple(base, ci.Couples[0])
+			base.Threads = threads
+			if why, ok := o.playoff(&r, m, []Placement{base, *r.Elected}, useful, say); ok {
+				r.Mechanism += " ; " + why
+			}
+		}
 	}
 	r.Before = cur.Key()
 	if r.Elected == nil && incertain {

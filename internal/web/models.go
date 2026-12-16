@@ -79,7 +79,7 @@ type rebenchPanel struct {
 // Durées annoncées, relevées sur Qwen4-35B-A3B (Radeon 860M, mémoire unifiée) : ~40 min
 // en complet ; un petit modèle va plus vite.
 const (
-	rebenchQuick = "mode rapide, 5 à 10 min (placement et threads par llama-bench, contexte calculé, vitesse vérifiée à un barreau)"
+	rebenchQuick = "mode rapide, 8 à 12 min (placements triés par llama-bench puis départagés en usage réel, contexte calculé, vitesse vérifiée à un barreau)"
 	rebenchFull  = "calibration complète, 15 à 45 min (placements, threads et batchs par le serveur, échelle de vitesse jusqu'au contexte maximal)"
 )
 
