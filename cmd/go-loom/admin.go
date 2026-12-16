@@ -32,7 +32,8 @@ func newAdmin(root string, cfg *config.Config, mgr *runtime.Manager, catalogue f
 	}, filepath.Join(root, "var", "cache", "llama_update.json"))
 	hfc := &hf.Client{}
 	return &web.Admin{
-		Root: root, Manager: mgr, Watch: watch, Monitor: sysmon.New(), Config: cfg, Load: load, Catalogue: catalogue,
+		Monitor: sysmon.New(func() int { return runtime.Detect(current().Server.Bin).TotalMB }),
+		Root:    root, Manager: mgr, Watch: watch, Config: cfg, Load: load, Catalogue: catalogue,
 		Calibrate: func(m config.Local, full bool, say func(string)) ([]string, func() error, error) {
 			c := current()
 			bin := m.ServerBin

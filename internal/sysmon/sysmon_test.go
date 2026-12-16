@@ -20,8 +20,8 @@ func TestParseGPU(t *testing.T) {
 }
 
 func TestSnapshotShape(t *testing.T) { // WEB-52
-	m := New()
-	m.gpu = func() string { return "" } // pas de nvidia-smi
+	m := New(nil)
+	m.gpu = func(int) *GPU { return nil } // aucune carte lisible
 	s := m.Snapshot(nil)
 	time.Sleep(1200 * time.Millisecond)
 	s = m.Snapshot(nil)

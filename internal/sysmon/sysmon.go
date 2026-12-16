@@ -16,12 +16,15 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
-// GPU : nvidia-smi ; Temp et Power nil si non rapportés.
+// GPU : nvidia-smi, sinon les compteurs de Windows (gpu.go) ; mémoire en Mo. Temp, Power
+// et MemFree nil si non rapportés. Shared : puce intégrée, sa mémoire est prise sur la RAM.
 type GPU struct {
 	Name     string   `json:"name"`
 	Util     float64  `json:"util"`
 	MemUsed  int      `json:"mem_used"`
 	MemTotal int      `json:"mem_total"`
+	MemFree  *int     `json:"mem_free"`
+	Shared   bool     `json:"shared"`
 	Temp     *float64 `json:"temp"`
 	Power    *float64 `json:"power"`
 }
@@ -51,7 +54,7 @@ type Local struct {
 // Monitor échantillonne le CPU en continu sur 1 s dès le premier appel et garde la
 // lecture GPU 0,8 s (une sonde coûte 50 à 500 ms).
 type Monitor struct {
-	gpu func() string // sortie de nvidia-smi, "" si absent
+	gpu func(ramFreeMB int) *GPU // nil : aucune carte lisible
 
 	mu      sync.Mutex
 	started bool
@@ -60,8 +63,17 @@ type Monitor struct {
 	gpuLast *GPU
 }
 
-// New prépare un moniteur.
-func New() *Monitor { return &Monitor{gpu: nvidiaSMI} }
+// New prépare un moniteur ; llamaMB rend la mémoire du GPU vue par llama.cpp, en Mo
+// (0 = inconnue).
+func New(llamaMB func() int) *Monitor {
+	r := &gpuReader{llamaMB: llamaMB}
+	return &Monitor{gpu: func(ramFreeMB int) *GPU {
+		if g := parseGPU(nvidiaSMI()); g != nil {
+			return g
+		}
+		return r.read(ramFreeMB)
+	}}
+}
 
 func nvidiaSMI() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -78,9 +90,7 @@ func num(s string) (float64, bool) {
 	return v, err == nil
 }
 
-// parseGPU lit la première ligne ; VRAM totale inconnue : nil.
-//
-// ponytail: pas de repli par compteurs de performance Windows (GPU non NVIDIA) : null.
+// parseGPU lit la première ligne de nvidia-smi ; VRAM totale inconnue : nil.
 func parseGPU(out string) *GPU {
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	f := strings.Split(line, ",")
@@ -95,6 +105,8 @@ func parseGPU(out string) *GPU {
 	g.Util, _ = num(f[1])
 	used, _ := num(f[2])
 	g.MemUsed = int(used)
+	free := g.MemTotal - g.MemUsed
+	g.MemFree = &free
 	if v, ok := num(f[4]); ok {
 		g.Temp = &v
 	}
@@ -127,12 +139,13 @@ func (m *Monitor) Snapshot(locals []Local) Snapshot {
 		go m.sample()
 	}
 	s := Snapshot{CPU: m.cpu, Available: true, Downloads: []hf.Download{}}
+	total, avail := runtime.RAMTotalMB(), runtime.RAMAvailableMB()
 	if time.Since(m.gpuAt) > 800*time.Millisecond {
-		m.gpuAt, m.gpuLast = time.Now(), parseGPU(m.gpu())
+		m.gpuAt, m.gpuLast = time.Now(), m.gpu(avail)
 	}
 	s.GPU = m.gpuLast
 	m.mu.Unlock()
-	if total, avail := runtime.RAMTotalMB(), runtime.RAMAvailableMB(); total > 0 {
+	if total > 0 {
 		used := uint64(total-avail) << 20
 		s.RAM = &RAM{Used: used, Total: uint64(total) << 20, Percent: math.Round(float64(total-avail)/float64(total)*1000) / 10}
 	}

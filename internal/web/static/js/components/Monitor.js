@@ -16,7 +16,7 @@ function Bar({ used, total, per }) {
   return html`<span class="mbar"><span style=${{ width: pct + '%' }} /></span><span class="mono">${(used / per).toFixed(1)}/${(total / per).toFixed(1)} Go</span>`;
 }
 
-const gpuName = (n) => (n || '').replace(/^(NVIDIA GeForce|AMD Radeon|Intel\(R\))\s*/i, '');
+const gpuName = (n) => (n || '').replace(/\((TM|R)\)/gi, '').replace(/^(NVIDIA GeForce|AMD|Intel)\s*/i, '').replace(/\s+Graphics$/i, '');
 
 export function Monitor({ visible }) {
   const [d, setD] = useState(null);
@@ -50,6 +50,7 @@ export function Monitor({ visible }) {
     ${g.util != null ? html`<div class="mon-row"><span>GPU</span><${Spark} values=${hist.gpu} /><span>${Math.round(g.util)}%</span></div>` : null}
     <div class="mon-row"><span>RAM</span><${Bar} used=${d.ram?.used} total=${d.ram?.total} per=${2 ** 30} /></div>
     ${g.mem_total ? html`<div class="mon-row"><span>VRAM</span><${Bar} used=${g.mem_used} total=${g.mem_total} per=${1024} /></div>` : null}
+    ${g.mem_free != null ? html`<div class="muted small" title=${g.shared ? 'Puce intégrée : elle prend sa mémoire sur la RAM ; compté selon la RAM libre.' : null}>${(g.mem_free / 1024).toFixed(1)} Go libres${g.shared ? ', RAM comprise' : ''}</div>` : null}
     ${dl.length ? html`<div class="mon-row"><span>DDL</span><span class="mbar"><span style=${{ width: (dl[0].pct || 0) + '%' }} /></span>
       <span>${dl[0].pct != null ? Math.round(dl[0].pct) + '%' : `${Math.round(dl[0].done_mb)} Mo`}</span></div>
       <div class="muted small">téléchargement · ${dl[0].id}${dl.length > 1 ? ` (+${dl.length - 1})` : ''}</div>` : null}

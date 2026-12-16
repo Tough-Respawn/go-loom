@@ -47,7 +47,7 @@ func adminServer(t *testing.T, calibrate func(config.Local, bool, func(string)) 
 	}
 	o.Models = catalogue(cfg)
 	mgr := runtime.New(root, cfg.Server, cfg.Locals)
-	o.Admin = &Admin{Root: root, Manager: mgr, Monitor: sysmon.New(), Config: cfg, Load: load, Catalogue: catalogue, Calibrate: calibrate, Add: add}
+	o.Admin = &Admin{Root: root, Manager: mgr, Monitor: sysmon.New(func() int { return 0 }), Config: cfg, Load: load, Catalogue: catalogue, Calibrate: calibrate, Add: add}
 	return New(o), root
 }
 
