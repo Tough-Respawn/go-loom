@@ -47,7 +47,7 @@ func catalogFile(layers int, moe bool, recurrent int) *gguf.File {
 }
 
 func TestLayoutSplit(t *testing.T) { // CAL-34 : règle des couches de llama.cpp
-	l := newLayout(catalogFile(4, false, 0), 4096, 1, 2) // KV : 512 éléments x 4096 x 2 o = 4 Mio par couche
+	l := newLayout(catalogFile(4, false, 0), 4096, 1, 2, false) // KV : 512 éléments x 4096 x 2 o = 4 Mio par couche
 	for _, c := range []struct {
 		p         Placement
 		dev, host int
@@ -61,7 +61,7 @@ func TestLayoutSplit(t *testing.T) { // CAL-34 : règle des couches de llama.cpp
 			t.Errorf("%s : device %d hôte %d, attendu %d et %d", c.p.Key(), int(dev/mib), int(host/mib), c.dev, c.host)
 		}
 	}
-	m := newLayout(catalogFile(4, true, 0), 4096, 1, 2)
+	m := newLayout(catalogFile(4, true, 0), 4096, 1, 2, false)
 	if dev, host := m.split(Placement{Label: "experts_cpu", NGL: 999}); int(dev/mib) != 160+50+16 || int(host/mib) != 240+50 {
 		t.Errorf("experts_cpu : %d / %d", int(dev/mib), int(host/mib))
 	}
@@ -84,6 +84,23 @@ func TestLayoutLazyTable(t *testing.T) {
 		in := o.planInput(f, m, 4096, 1, 2, 0, nil)
 		if dev, host := in.Lay.split(Placement{Label: "gpu_total", NGL: 999}); int(dev/mib) != 400+50+16 || int(host/mib) != c.host {
 			t.Errorf("load-mode %v : device %d hôte %d, attendu 466 et %d", c.loadMode, int(dev/mib), int(host/mib), c.host)
+		}
+	}
+}
+
+// TestLayoutMTP : la tête MTP (bloc nextn, dernière couche) n'est chargée que si le
+// model.toml l'active ; elle pèse alors ses poids et son cache KV, que llama.cpp laisse
+// en f16 même quand celui du modèle est en q8_0.
+func TestLayoutMTP(t *testing.T) {
+	f := catalogFile(5, false, 0)
+	f.Tensors = append(f.Tensors, gguf.Tensor{Name: "blk.4.nextn.eh_proj.weight", Elems: 1, Size: 7 * mib})
+	for _, c := range []struct {
+		draft, dev, host, kv int
+	}{{0, 400 + 50 + 8, 50, 8}, {3, 400 + 50 + 8 + 107 + 4, 50, 12}} {
+		o := Options{HW: runtime.Hardware{GPU: true, Discrete: true, TotalMB: 1000}, RAMTotalMB: 32768}
+		in := o.planInput(f, config.Local{MTPDraft: c.draft}, 4096, 1, 1, 0, nil)
+		if dev, host := in.Lay.split(Placement{Label: "gpu_total", NGL: 999}); int(dev/mib) != c.dev || int(host/mib) != c.host || in.KVMB != c.kv {
+			t.Errorf("mtp_draft %d : device %d hôte %d contexte %d, attendu %d, %d et %d", c.draft, int(dev/mib), int(host/mib), in.KVMB, c.dev, c.host, c.kv)
 		}
 	}
 }

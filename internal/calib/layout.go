@@ -16,13 +16,15 @@ type layout struct {
 	n    int       // block_count : n_layer_all de llama.cpp
 	ctxB []float64 // octets de contexte par couche (KV au contexte, état vivant), x slots
 	lazy bool      // famille lazy lue sur le disque (runtime.LazyOn) : ni device ni hôte
+	mtp  bool      // tête MTP (blocs nextn) chargée : `mtp_draft` du model.toml
 }
 
 var kvTensorRe = regexp.MustCompile(`^blk\.(\d+)\.attn_[kv]\.weight$`)
 
 // newLayout : ventilation au contexte ctx par slot, cache KV à bpe octets par élément ;
-// nil sans catalogue (faisabilité par proportion de la taille du fichier).
-func newLayout(f *gguf.File, ctx, slots int, bpe float64) *layout {
+// nil sans catalogue (faisabilité par proportion de la taille du fichier). mtp : la tête
+// MTP est chargée, avec son propre cache KV, en f16 quel que soit bpe (-ctkd, -ctvd).
+func newLayout(f *gguf.File, ctx, slots int, bpe float64, mtp bool) *layout {
 	if f == nil {
 		return nil
 	}
@@ -31,7 +33,7 @@ func newLayout(f *gguf.File, ctx, slots int, bpe float64) *layout {
 		return nil
 	}
 	m := f.Meta()
-	l := &layout{w: w, n: cmp.Or(m.Layers, len(w.PerLayer))}
+	l := &layout{w: w, n: cmp.Or(m.Layers, len(w.PerLayer)), mtp: mtp}
 	l.ctxB = make([]float64, max(l.n, len(w.PerLayer)))
 	// Lignes K et V par token de chaque couche (attn_k, attn_v : n_embd x lignes).
 	rows := map[int]int{}
@@ -64,6 +66,11 @@ func newLayout(f *gguf.File, ctx, slots int, bpe float64) *layout {
 			toks = min(ctx, m.SlidingWindow)
 		}
 		l.ctxB[i] += float64(rows[i]*toks) * bpe * float64(slots)
+	}
+	if mtp {
+		for _, i := range w.NextNLayers {
+			l.ctxB[i] += float64(rows[i]*ctx) * 2 * float64(slots)
+		}
 	}
 	if rec := recurrentStateBytes(m, len(w.RecurrentLayers)); rec > 0 {
 		for _, i := range w.RecurrentLayers {
@@ -108,8 +115,8 @@ func recurrentStateBytes(m gguf.Meta, n int) int {
 // split : (device, hôte) en octets pour ce placement. Device : couches
 // [n+1-ngl, n) (la sortie passe en premier, la couche 0 en dernier), sans les experts
 // gardés sur CPU, sortie dès ngl >= 1 (token_embd dupliqué si elle est liée), KV et état
-// vivant de ces couches ; hôte : le reste des poids chargés (blocs nextn jamais
-// alloués) et du contexte.
+// vivant de ces couches ; hôte : le reste des poids chargés (blocs nextn alloués
+// seulement avec mtp) et du contexte.
 func (l *layout) split(p Placement) (dev, host float64) {
 	ngl, ncm := p.NGL, -1
 	switch p.Label {
@@ -124,7 +131,7 @@ func (l *layout) split(p Placement) (dev, host float64) {
 	}
 	nextn := map[int]bool{}
 	for _, i := range l.w.NextNLayers {
-		nextn[i] = true
+		nextn[i] = !l.mtp
 	}
 	var devW, skip, dup float64
 	for i, b := range l.w.PerLayer {

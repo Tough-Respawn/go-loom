@@ -214,6 +214,23 @@ func TestArgsMoEVisionCheckpointsLogs(t *testing.T) { // MOD-16, MOD-18, MOD-17,
 	}
 }
 
+// TestArgsMTP : décodage spéculatif par la tête MTP, sur demande du model.toml seulement.
+func TestArgsMTP(t *testing.T) {
+	m := model()
+	if a := Args(m, server(), gpu, true, "R"); has(a, "--spec-type") {
+		t.Fatalf("sans mtp_draft : %v", a)
+	}
+	m.MTPDraft = 3
+	a := Args(m, server(), gpu, true, "R")
+	if value(a, "--spec-type") != "draft-mtp" || value(a, "--spec-draft-n-max") != "3" || has(a, "--spec-draft-p-min") {
+		t.Fatalf("mtp_draft seul : %v", a)
+	}
+	m.MTPPMin = 0.6
+	if a = Args(m, server(), gpu, true, "R"); value(a, "--spec-draft-p-min") != "0.6" {
+		t.Fatalf("mtp_p_min : %v", a)
+	}
+}
+
 // ggufTensors écrit un en-tête GGUF v3 sans clé ; tenseur i à l'offset offs[i], tailles
 // par écart d'offsets (rien n'est écrit derrière : le dernier vaut 0).
 func ggufTensors(t *testing.T, path string, names []string, offs []uint64) {

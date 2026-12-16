@@ -310,7 +310,7 @@ func (o Options) planInput(f *gguf.File, m config.Local, ctx, slots int, bpe flo
 	}
 	in := planIn{MoE: meta.ExpertCount > 0, Layers: layers, SizeMB: weightsMB(o),
 		KVMB: kvMB(sum, ctx, slots, bpe) + int(rec*float64(slots)/(1<<20)), HostExtraMB: int(rec * float64(checkpoints*slots) / (1 << 20)),
-		ExpertShare: sum.FExp, Lay: newLayout(f, ctx, slots, bpe), GPU: gpu, UMA: gpu && !o.HW.Discrete,
+		ExpertShare: sum.FExp, Lay: newLayout(f, ctx, slots, bpe, m.MTPDraft > 0), GPU: gpu, UMA: gpu && !o.HW.Discrete,
 		DeviceMB: Budget(TopoGPU, o.HW.TotalMB, o.RAMTotalMB, o.Server.HeadroomMB, gpu && !o.HW.Discrete), HostMB: host, MmprojMB: mmproj, Current: cur}
 	if in.Lay != nil {
 		in.KVMB = in.Lay.ctxMB()

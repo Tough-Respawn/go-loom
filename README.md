@@ -113,6 +113,22 @@ par d'autres tâches) :
   de conversation y recalcule 843 tokens de plus (6 s environ). Le `ctx_checkpoints` du `model.toml` prime ; 32 rend le comportement de
   llama.cpp.
 
+Vérifié en exécution réelle les 2026-12-15 et 2026-12-16 (même machine, Qwen4-35B-A3B
+UD-Q4_K_XL, llama.cpp b12977) :
+
+- **décodage spéculatif par la tête MTP** (`mtp_draft = 3` et `mtp_p_min = 0.6` dans le
+  `model.toml`, absents par défaut) : la tête livrée avec le modèle propose des tokens, le
+  modèle les vérifie par lot. Génération de 11,5 à 14,7 t/s en moyenne aux réglages de
+  go-loom : x1,9 en réécriture de fichier, x1,24 en code, x1,13 à 1,21 ailleurs. Prefill
+  12 % plus lent, 2 à 3 Go de mémoire en plus. Dans go-loom (créer un fichier Go, le
+  réécrire, l'expliquer, décrire une image) : 17,0 t/s contre 11,7 à l'écriture du
+  fichier, aucun gain sur l'explication ;
+- **il faut la tête du 2026-12-07** : celle des GGUF Unsloth téléchargés avant n'apporte
+  presque rien. Leur script `MTP/graft_mtp.py` ne remplace que cette couche (0,6 Go) ;
+- **textes différents à température 0** : avec ou sans MTP, calculer par lots de 4 tokens
+  au lieu d'un par un déplace les probabilités sur ce GPU (0,10 en moyenne sans MTP, 0,06 à
+  0,07 entre sans et avec), et le texte bifurque là où le modèle hésitait.
+
 `web_search` passe par DuckDuckGo sans configuration ; son anti-robot peut bloquer sous
 un usage soutenu. Plus robuste : SearXNG (`[web_search] searxng_url`), sous Docker, ou
 sous WSL 2 là où Docker est interdit ; ou Tavily (`[web_search] tavily_api_key`).

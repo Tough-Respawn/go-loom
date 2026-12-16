@@ -26,6 +26,8 @@ type Local struct {
 	CacheIsolation    bool // 2 slots au moins (MOD-17)
 	CheckpointMinStep int  // 0 = absent
 	CtxCheckpoints    *int
+	MTPDraft          int     // tokens proposés par la tête MTP du modèle ; 0 = sans
+	MTPPMin           float64 // confiance sous laquelle la tête cesse de proposer ; 0 = jamais
 	ServerBin         string
 	Description       string
 	// LazyMB : tables lisibles sur le disque à la demande (engram), lues dans les
@@ -50,6 +52,8 @@ type modelTOML struct {
 	CacheIsolation    bool    `toml:"cache_isolation"`
 	CheckpointMinStep int     `toml:"checkpoint_min_step"`
 	CtxCheckpoints    *int    `toml:"ctx_checkpoints"`
+	MTPDraft          int     `toml:"mtp_draft"`
+	MTPPMin           float64 `toml:"mtp_p_min"`
 	ServerBin         string  `toml:"server_bin"`
 	Description       string  `toml:"description"`
 	Unloadable        string  `toml:"unloadable"`
@@ -93,7 +97,7 @@ func discoverLocals(roots []string) (out []Local, ignored []string) {
 				NLayers: *m.NLayers, SizeMB: *m.SizeMB, NGPULayers: m.NGPULayers, CPUMoE: m.CPUMoE, NCPUMoE: m.NCPUMoE,
 				Context: m.Context, Threads: m.Threads, UBatch: m.UBatch, Batch: m.Batch,
 				CacheIsolation: m.CacheIsolation, CheckpointMinStep: m.CheckpointMinStep, CtxCheckpoints: m.CtxCheckpoints,
-				ServerBin: m.ServerBin, Description: m.Description,
+				MTPDraft: m.MTPDraft, MTPPMin: m.MTPPMin, ServerBin: m.ServerBin, Description: m.Description,
 			})
 		}
 	}

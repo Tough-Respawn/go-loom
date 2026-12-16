@@ -87,6 +87,14 @@ func Args(m config.Local, s config.Server, hw Hardware, loadMode bool, root stri
 	if n := cmp.Or(m.CtxCheckpoints, s.CtxCheckpoints); n != nil {
 		a = append(a, "--ctx-checkpoints", itoa(*n))
 	}
+	// Décodage spéculatif par la tête MTP du modèle : elle propose, le modèle vérifie.
+	// Réglé au lancement : le serveur ignore `speculative.*` par requête (b12977).
+	if m.MTPDraft > 0 {
+		a = append(a, "--spec-type", "draft-mtp", "--spec-draft-n-max", itoa(m.MTPDraft))
+		if m.MTPPMin > 0 {
+			a = append(a, "--spec-draft-p-min", strconv.FormatFloat(m.MTPPMin, 'g', -1, 64))
+		}
+	}
 	if s.LogVerbosity != 0 {
 		a = append(a, "--log-file", logFile(root, m.ID), "-lv", itoa(s.LogVerbosity))
 	}

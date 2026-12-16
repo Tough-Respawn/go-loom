@@ -53,7 +53,7 @@ func TestLocalModelsDiscovered(t *testing.T) {
 	writeFile(t, filepath.Join(text, "casse", "model.toml"), "repo = \n")
 	writeFile(t, filepath.Join(text, "_TEMPLATE", "model.toml"), bonsaiTOML)
 	writeFile(t, filepath.Join(text, "vide", "README.md"), "pas de model.toml")
-	writeFile(t, filepath.Join(text, "renomme", "model.toml"), "id = \"autre\"\nrepo = \"r\"\nfilename = \"f.gguf\"\nsize_mb = 10\nn_layers = 4\ndescription = \"d\"\nserver_bin = \"C:/b/llama-server.exe\"\nn_cpu_moe = 12\nctx_checkpoints = 8\ncheckpoint_min_step = 256\n")
+	writeFile(t, filepath.Join(text, "renomme", "model.toml"), "id = \"autre\"\nrepo = \"r\"\nfilename = \"f.gguf\"\nsize_mb = 10\nn_layers = 4\ndescription = \"d\"\nserver_bin = \"C:/b/llama-server.exe\"\nn_cpu_moe = 12\nctx_checkpoints = 8\ncheckpoint_min_step = 256\nmtp_draft = 3\nmtp_p_min = 0.6\n")
 
 	c, err := Load(root)
 	if err != nil {
@@ -80,7 +80,7 @@ func TestLocalModelsDiscovered(t *testing.T) {
 	if moe.Dir != filepath.Join(text, "moe") || moe.Filename != "MoE-35B-A3B-Q8_0.gguf" ||
 		moe.Mmproj != "mmproj-MoE-35B-A3B-f16.gguf" || moe.NLayers != 41 || moe.SizeMB != 36050 ||
 		!moe.CPUMoE || !moe.CacheIsolation || moe.Context != 65536 || moe.UBatch != 2048 ||
-		moe.Batch != 4096 || moe.Threads != 6 || moe.NGPULayers != nil || moe.NCPUMoE != nil {
+		moe.Batch != 4096 || moe.Threads != 6 || moe.NGPULayers != nil || moe.NCPUMoE != nil || moe.MTPDraft != 0 {
 		t.Fatalf("moe : %+v", moe)
 	}
 	if bonsai.NGPULayers == nil || *bonsai.NGPULayers != 999 || bonsai.CPUMoE {
@@ -88,7 +88,7 @@ func TestLocalModelsDiscovered(t *testing.T) {
 	}
 	if ren.ID != "renomme" || ren.Description != "d" || ren.ServerBin != "C:/b/llama-server.exe" ||
 		ren.NCPUMoE == nil || *ren.NCPUMoE != 12 || ren.CtxCheckpoints == nil || *ren.CtxCheckpoints != 8 ||
-		ren.CheckpointMinStep != 256 {
+		ren.CheckpointMinStep != 256 || ren.MTPDraft != 3 || ren.MTPPMin != 0.6 {
 		t.Fatalf("renomme : %+v", ren)
 	}
 	if c.DefaultModel != "bonsai" {

@@ -410,6 +410,9 @@ func Run(o Options) Outcome {
 	}
 	if n := len(res.Speeds); n > 0 {
 		out.Verdict = append(out.Verdict, UsageVerdict(res.Speeds[0].TG, res.Speeds[0].PP)...)
+		if o.Model.MTPDraft > 0 {
+			out.Verdict = append(out.Verdict, "génération mesurée avec la tête MTP sur une phrase répétée, qu'elle devine presque toujours : un maximum, moins en code et en prose.")
+		}
 	}
 	payload["verdict"] = out.Changes
 	return finish("calibration", "")
