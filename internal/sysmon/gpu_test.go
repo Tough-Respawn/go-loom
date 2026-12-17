@@ -17,7 +17,7 @@ func TestAdapterGPU(t *testing.T) {
 		},
 	}
 	g := a.gpu(use, 36000, 48789)
-	if g.Name != a.Name || g.MemUsed != 3396 || g.MemTotal != 48789 || g.Util != 61 || !g.Shared {
+	if g.Name != a.Name || g.MemUsed != 3084 || g.MemTotal != 8192 || g.Util != 61 || !g.Shared {
 		t.Fatalf("%+v", g)
 	}
 	// Libre : la part réservée, plus la part partagée que la RAM peut vraiment fournir.

@@ -17,7 +17,8 @@ import (
 )
 
 // GPU : nvidia-smi, sinon les compteurs de Windows (gpu.go) ; mémoire en Mo. Temp, Power
-// et MemFree nil si non rapportés. Shared : puce intégrée, sa mémoire est prise sur la RAM.
+// et MemFree nil si non rapportés. Shared : puce intégrée, MemFree compte aussi la RAM
+// qu'elle peut emprunter.
 type GPU struct {
 	Name     string   `json:"name"`
 	Util     float64  `json:"util"`

@@ -30,8 +30,9 @@ func pickAdapter(as []adapter) *adapter {
 // déborder dans la RAM effondrerait ; 0 = inconnu, seule la mémoire réservée est comptée.
 func (a adapter) unified(llamaMB int) bool { return llamaMB-a.DedicatedMB > a.SharedMB/2 }
 
-// gpu : l'état affiché. Puce intégrée : la mémoire partagée compte, mais n'est libre que
-// dans la limite de la RAM disponible (ramFreeMB).
+// gpu : l'état affiché. Utilisé et total sont ceux de la mémoire réservée à la carte. Puce
+// intégrée : la place libre y ajoute la mémoire partagée, dans la limite de la RAM
+// disponible (ramFreeMB) ; hors du total, qui la compterait en plus de la RAM.
 func (a adapter) gpu(c counters, ramFreeMB, llamaMB int) *GPU {
 	sum := func(m map[string]float64) (v float64) {
 		for k, x := range m {
@@ -46,8 +47,6 @@ func (a adapter) gpu(c counters, ramFreeMB, llamaMB int) *GPU {
 	free := max(0, a.DedicatedMB-ded)
 	if a.unified(llamaMB) {
 		g.Shared = true
-		g.MemUsed += shared
-		g.MemTotal += a.SharedMB
 		free += max(0, min(a.SharedMB-shared, ramFreeMB))
 	}
 	g.MemFree = &free

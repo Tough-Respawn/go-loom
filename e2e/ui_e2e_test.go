@@ -264,6 +264,17 @@ func TestMonitorShowsGigabytes(t *testing.T) {
 	ctx := browse(t, base)
 	waitJS(t, ctx, `(() => { const rows = [...document.querySelectorAll('.mon-row')].filter((r) => ['RAM', 'VRAM'].includes(r.firstElementChild.textContent));
 		return rows.length > 0 && rows.every((r) => /^\d+\.\d\/\d+\.\d Go$/.test(r.lastElementChild.textContent)); })()`, "RAM et VRAM en Go")
+	// Dessous, la place libre : une puce intégrée y ajoute la RAM qu'elle peut emprunter.
+	gpu := func(shared bool, free int, under string) {
+		waitJS(t, ctx, fmt.Sprintf(`(() => { const orig = window.__fetch ??= window.fetch; window.fetch = (u, i) => String(u).includes('/sysmon')
+			? Promise.resolve(new Response(JSON.stringify({ cpu: 1, ram: { used: 2 ** 34, total: 2 ** 35 }, downloads: [],
+				gpu: { name: 'X', util: 0, mem_used: 4096, mem_total: 8192, mem_free: %d, shared: %t } }), { status: 200 }))
+			: orig(u, i); return true; })()`, free, shared), "moniteur simulé")
+		waitJS(t, ctx, fmt.Sprintf(`(() => { const r = [...document.querySelectorAll('.mon-row')].find((r) => r.firstElementChild.textContent === 'VRAM');
+			return r?.lastElementChild.textContent === '4.0/8.0 Go' && r.nextElementSibling.textContent === %q; })()`, under), under)
+	}
+	gpu(true, 40960, "40.0 Go libres avec la RAM")
+	gpu(false, 4096, "4.0 Go libres")
 }
 
 // UI-26 : une réponse transférée s'affiche en Markdown rendu, CRLF compris ; un message
