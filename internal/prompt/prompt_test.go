@@ -182,3 +182,12 @@ func TestInitScratch(t *testing.T) {
 		t.Fatal("pyproject écrasé")
 	}
 }
+
+// Le bac à sable présente run_python comme la voie pour exécuter du Python dans
+// l'environnement de la session, et garde les commandes uv pour qui n'a pas l'outil.
+func TestScratchTextPointsToRunPython(t *testing.T) {
+	text := ScratchText("C:/s")
+	order(t, text, "propre à cette session", "utilise l'outil run_python", "`packages`",
+		"relance run_python avec le paquet dans `packages`", "`uv --directory C:/s add <paquet>`", "`uv --directory C:/s run python <script.py>`",
+		"run_python avec packages=[\"matplotlib\"]", "read_image")
+}

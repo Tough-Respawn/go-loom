@@ -138,7 +138,7 @@ var loomTools = set("find_files", "search_text", "list_dir", "read_file", "read_
 	"code_diagnostics", "calculate", "current_date", "web_search", "fetch_url", "watch_video", "check_page",
 	"serve_and_check", "dispatch_agent", "run_workflow", "manage_todos", "write_note", "read_note", "recall",
 	"remember", "use_skill", "list_plugins", "add_marketplace", "install_plugin", "write_file", "append_file",
-	"edit_file", "format_code", "run_shell", "monitor")
+	"edit_file", "format_code", "run_shell", "run_python", "monitor")
 
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))
@@ -449,10 +449,54 @@ func runShell(workspace string, timeout time.Duration, sh Shell, o ShellOptions,
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workspace
 	cmd.Env = childEnv(o.Offline)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := startTree(cmd); err != nil {
+	stdout, stderr, end, err := runTree(cmd, timeout, o.Cancel)
+	if err != nil {
 		return "", Errorf("impossible de lancer le shell : %v", err)
+	}
+	switch end {
+	case treeTimedOut:
+		return fmt.Sprintf("erreur: « %s » n'a pas rendu la main après %ss et a été "+
+			"ARRÊTÉE (process et descendance tués). Une commande qui ne se termine jamais "+
+			"est presque toujours une appli à FENÊTRE (Tkinter/PyQt/jeu/GUI) ou un SERVEUR "+
+			"qui tourne en boucle. run_shell ne peut NI afficher NI piloter une fenêtre : "+
+			"NE RELANCE PAS cette commande à l'identique. Pour vérifier un programme à "+
+			"interface, teste-le SANS lancer sa boucle d'événements (ex. "+
+			"`python -c \"import minesweeper\"` pour confirmer qu'il se construit sans "+
+			"erreur, ou un test des fonctions de logique), ou laisse l'utilisateur "+
+			"l'ouvrir lui-même. Pour une page web servie par un SERVEUR (Next.js/Vite/Flask), utilise serve_and_check "+
+			"(il demarre le serveur, verifie, puis l'arrete). Pour une page .html statique, utilise check_page.",
+			trunc(command, 80), seconds(timeout)), nil
+	case treeCancelled:
+		return "erreur: commande interrompue \u2014 annulation de l'ouvrier demandée par l'utilisateur " +
+			"(processus et descendance tués).", nil
+	}
+	out, errs := redact(stdout, workspace), redact(stderr, workspace)
+	body := outputBody(out, errs)
+	if code := cmd.ProcessState.ExitCode(); code != 0 {
+		head := errs
+		if head == "" {
+			head = out
+		}
+		return fmt.Sprintf("erreur: exit %d \u2014 %s%s\n%s", code, errorHead(head), unixHint(sh.Kind, command, errs), body), nil
+	}
+	return body, nil
+}
+
+// Fin d'un processus lancé par runTree.
+const (
+	treeExited    = iota // sorti de lui-même : son code de sortie fait foi
+	treeTimedOut         // délai dépassé, arbre tué
+	treeCancelled        // annulation demandée, arbre tué
+)
+
+// runTree lance cmd dans son propre arbre de processus et attend sa fin, le délai ou
+// l'annulation ; hors fin normale, toute la descendance est tuée (OUT-30). Rend les
+// sorties décodées, sans leurs sauts de ligne de bord.
+func runTree(cmd *exec.Cmd, timeout time.Duration, cancel <-chan struct{}) (stdout, stderr string, end int, err error) {
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := startTree(cmd); err != nil {
+		return "", "", treeExited, err
 	}
 	done := make(chan struct{})
 	go func() { waitTree(cmd); close(done) }()
@@ -469,24 +513,16 @@ func runShell(workspace string, timeout time.Duration, sh Shell, o ShellOptions,
 	case <-done:
 	case <-timer.C:
 		stop()
-		return fmt.Sprintf("erreur: « %s » n'a pas rendu la main après %ss et a été "+
-			"ARRÊTÉE (process et descendance tués). Une commande qui ne se termine jamais "+
-			"est presque toujours une appli à FENÊTRE (Tkinter/PyQt/jeu/GUI) ou un SERVEUR "+
-			"qui tourne en boucle. run_shell ne peut NI afficher NI piloter une fenêtre : "+
-			"NE RELANCE PAS cette commande à l'identique. Pour vérifier un programme à "+
-			"interface, teste-le SANS lancer sa boucle d'événements (ex. "+
-			"`python -c \"import minesweeper\"` pour confirmer qu'il se construit sans "+
-			"erreur, ou un test des fonctions de logique), ou laisse l'utilisateur "+
-			"l'ouvrir lui-même. Pour une page web servie par un SERVEUR (Next.js/Vite/Flask), utilise serve_and_check "+
-			"(il demarre le serveur, verifie, puis l'arrete). Pour une page .html statique, utilise check_page.",
-			trunc(command, 80), strconv.FormatFloat(timeout.Seconds(), 'f', -1, 64)), nil
-	case <-o.Cancel:
+		return "", "", treeTimedOut, nil
+	case <-cancel:
 		stop()
-		return "erreur: commande interrompue \u2014 annulation de l'ouvrier demandée par l'utilisateur " +
-			"(processus et descendance tués).", nil
+		return "", "", treeCancelled, nil
 	}
-	out := redact(strings.Trim(textOut(stdout.Bytes()), "\r\n"), workspace)
-	errs := redact(strings.Trim(textOut(stderr.Bytes()), "\r\n"), workspace)
+	return strings.Trim(textOut(out.Bytes()), "\r\n"), strings.Trim(textOut(errb.Bytes()), "\r\n"), treeExited, nil
+}
+
+// outputBody réunit stdout et stderr en un résultat d'outil, borné à 8000 caractères.
+func outputBody(out, errs string) string {
 	body := out
 	switch {
 	case out != "" && errs != "":
@@ -499,12 +535,8 @@ func runShell(workspace string, timeout time.Duration, sh Shell, o ShellOptions,
 	if len([]rune(body)) > 8000 {
 		body = trunc(body, 8000) + "\n...[tronqué]"
 	}
-	if code := cmd.ProcessState.ExitCode(); code != 0 {
-		head := errs
-		if head == "" {
-			head = out
-		}
-		return fmt.Sprintf("erreur: exit %d \u2014 %s%s\n%s", code, errorHead(head), unixHint(sh.Kind, command, errs), body), nil
-	}
-	return body, nil
+	return body
 }
+
+// seconds écrit un délai en secondes, sans zéro inutile.
+func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', -1, 64) }

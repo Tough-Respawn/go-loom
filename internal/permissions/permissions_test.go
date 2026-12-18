@@ -54,6 +54,7 @@ func TestDecisionByCategoryAndMode(t *testing.T) {
 		{"tool_search", nil, "allow", "allow", "allow", "allow"},
 		{"remember", nil, "allow", "allow", "allow", "allow"},
 		{"run_shell", map[string]any{"command": "echo a"}, "allow", "ask", "ask", "deny"},
+		{"run_python", map[string]any{"code": "print(1)"}, "allow", "ask", "ask", "deny"},
 		{"serve_and_check", map[string]any{"command": "npm run dev"}, "allow", "ask", "ask", "deny"},
 		{"monitor", map[string]any{"action": "start", "command": "tail -f x"}, "allow", "ask", "ask", "deny"},
 		{"monitor", map[string]any{"action": "list"}, "allow", "allow", "allow", "allow"},

@@ -82,6 +82,9 @@ func TestSetupOfflineReportsFailure(t *testing.T) { // CAL-02
 	if !strings.Contains(out.String(), "[manuel]") || !strings.Contains(out.String(), "rg (ripgrep) absent") {
 		t.Fatalf("outillage :\n%s", out)
 	}
+	if !strings.Contains(out.String(), "uv (Python des sessions, run_python) absent : installe uv (https://docs.astral.sh/uv/)") {
+		t.Fatalf("uv absent non signalé :\n%s", out)
+	}
 	if !strings.Contains(out.String(), "[échec] transcription : ") { // DEP-07
 		t.Fatalf("transcription :\n%s", out)
 	}

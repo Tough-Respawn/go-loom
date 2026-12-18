@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,7 @@ func TestDefaultsWithoutLocalFile(t *testing.T) {
 		c.ReadFileMax != 40000 || c.Workspace != "." || c.RequestTimeout != 120 || c.MaxRetries != 6 {
 		t.Fatalf("défauts : %+v", c)
 	}
-	if len(c.Enabled) != 28 || c.Enabled[0] != "find_files" || c.Enabled[27] != "use_skill" {
+	if len(c.Enabled) != 29 || c.Enabled[0] != "find_files" || c.Enabled[28] != "use_skill" || !slices.Contains(c.Enabled, "run_python") {
 		t.Fatalf("outils : %v", c.Enabled)
 	}
 	if c.MaxTokens != 8192 || c.DeferredTools || c.ShellTimeout != 180 || c.Permissions.Mode != "allow" || len(c.Permissions.AllowPaths) != 0 || c.Rg != "" {

@@ -13,7 +13,7 @@ import (
 // `loom/tools/__init__.py:369-379`).
 var coreTools = map[string]bool{
 	"find_files": true, "search_text": true, "list_dir": true, "read_file": true, "write_file": true,
-	"append_file": true, "edit_file": true, "run_shell": true, "manage_todos": true,
+	"append_file": true, "edit_file": true, "run_shell": true, "run_python": true, "manage_todos": true,
 }
 
 // oneLine résume une description pour le catalogue de tool_search : première phrase,

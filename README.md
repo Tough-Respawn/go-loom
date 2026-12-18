@@ -23,7 +23,9 @@ Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, nav
   appels avec divergence de préfixe ;
 - **boucle et outils** : gardes de Loom, compaction, notes en vol, STOP, permissions et
   confirmation ; fichiers, shell, documents, web, calcul, mémoire ; plan et notes gardés
-  d'un tour à l'autre et après redémarrage ;
+  d'un tour à l'autre et après redémarrage ; `run_python` exécute du Python dans un
+  environnement uv propre à chaque session (son bac à sable) : les paquets demandés s'y
+  installent, pas sur la machine, et disparaissent avec la session ;
 - **interface** (Preact + htm sans étape de build, hors ligne) : fil Markdown avec code,
   tableaux et formules, cartes d'outils et de sous-agents, bloc terminal du chargement,
   onglets, console de configuration (réglages et permissions appliqués à chaud), CSP sans
@@ -135,7 +137,9 @@ sous WSL 2 là où Docker est interdit ; ou Tavily (`[web_search] tavily_api_key
 
 ## Démarrer
 
-Prérequis : Go 1.27 pour compiler.
+Prérequis : Go 1.27 pour compiler. À l'usage, [uv](https://docs.astral.sh/uv/) sur le PATH
+pour `run_python` et l'environnement Python des sessions ; sans lui, l'outil le dit au
+modèle, qui passe par le shell.
 
 ```sh
 go build -o go-loom.exe ./cmd/go-loom

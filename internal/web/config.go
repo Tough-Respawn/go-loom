@@ -63,7 +63,7 @@ var configParams = []param{
 	{"chat", "deferred_tools", "Schémas d'outils différés", "commun", "bool", "restart", "Expose les outils longue traîne via tool_search pour alléger le préfixe.", nil, false},
 	{"tools", "workspace_dir", "Racine des projets", "systeme", "str", "restart", "Dossier de travail par défaut des sessions neuves.", nil, false},
 	{"tools", "read_file_max_bytes", "read_file max (car.)", "commun", "int", "restart", "Plafond par appel read_file ; au-delà, lecture par tranches.", nil, true},
-	{"tools", "shell_timeout", "Timeout run_shell (s)", "commun", "int", "restart", "Délai max d'une commande shell.", nil, false},
+	{"tools", "shell_timeout", "Timeout run_shell (s)", "commun", "int", "restart", "Délai max d'une commande shell ou d'un script run_python.", nil, false},
 	{"memory", "recall_summarize", "Résumer le recall", "commun", "bool", "restart", "Condense les souvenirs rappelés en une note dense.", nil, true},
 	{"memory", "recall_summarize_threshold", "Seuil de résumé recall", "commun", "int", "restart", "Nombre de résultats au-delà duquel recall condense.", nil, true},
 	{"web_search", "backend", "Backend", "commun", "select", "restart", "auto : SearXNG si URL, sinon Tavily si clé, sinon ddgs.", []string{"auto", "searxng", "tavily", "ddgs"}, true},

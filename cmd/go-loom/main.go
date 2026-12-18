@@ -287,6 +287,9 @@ func run() error {
 		"run_shell": func(env web.ToolEnv) tools.Spec {
 			return tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private})
 		},
+		"run_python": func(env web.ToolEnv) tools.Spec { // l'environnement Python du bac à sable de la session
+			return tools.RunPython(env.Workspace, env.Scratch, shellTimeout, tools.PythonOptions{Offline: env.Private})
+		},
 		"calculate":    func(env web.ToolEnv) tools.Spec { return tools.Calculate(env.Workspace) },
 		"current_date": func(web.ToolEnv) tools.Spec { return tools.CurrentDate(time.Now) },
 		"web_search":   func(web.ToolEnv) tools.Spec { return tools.WebSearch(webCfg) },
@@ -397,6 +400,8 @@ func run() error {
 						blind = true
 					case name == "run_shell": // EXT-44 : l'annulation de l'ouvrier tue sa commande
 						specs = append(specs, tools.RunShell(env.Workspace, shellTimeout, tools.ShellOptions{Offline: env.Private, Cancel: cancel}))
+					case name == "run_python":
+						specs = append(specs, tools.RunPython(env.Workspace, env.Scratch, shellTimeout, tools.PythonOptions{Offline: env.Private, Cancel: cancel}))
 					case makers[name] != nil:
 						specs = append(specs, makers[name](env))
 					case work[name] != nil && env.Work != nil: // notes de la session, sous son verrou (MEM-06)

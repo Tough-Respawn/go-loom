@@ -59,19 +59,22 @@ func ScratchText(scratch string) string {
 		"elle. Tout ce qui n'est pas un livrable demandé va là : scripts d'essai, fichiers " +
 		"temporaires, sorties intermédiaires, images que tu produis pour les montrer. " +
 		"Jamais dans le dossier de travail sans qu'on te l'ait demandé.\n" +
-		"C'est aussi un projet Python (uv) avec son propre environnement, vide au départ. " +
+		"C'est aussi un projet Python (uv) avec son propre environnement, vide au départ et " +
+		"propre à cette session. Pour exécuter du Python (calcul, lecture ou conversion de " +
+		"fichier, appel d'API, graphique), utilise l'outil run_python : il lance ton `code`, " +
+		"ou un script existant (`path`), dans cet environnement et y installe d'abord les " +
+		"`packages` que tu listes ; ils y restent pour toute la session, rien à activer. " +
 		"Bibliothèque manquante (ModuleNotFoundError) : n'installe rien sur la machine et " +
-		"n'abandonne pas. Ajoute-la au projet, une fois : `uv --directory " + scratch + " add " +
-		"<paquet>` (plusieurs : `add a b` ; version : `add \"matplotlib==3.9\"`), puis " +
-		"exécute tes scripts avec `uv --directory " + scratch + " run python <script.py>` : " +
-		"l'environnement du bac à sable sert, les dépendances ajoutées y restent pour toute " +
-		"la session, rien à activer. Ces commandes marchent depuis n'importe quel dossier. " +
-		"Pour un essai unique sans garder le paquet : `uv run --with <paquet> python " +
+		"n'abandonne pas, relance run_python avec le paquet dans `packages`. Sans cet outil, " +
+		"la même chose depuis run_shell : `uv --directory " + scratch + " add <paquet>` " +
+		"(plusieurs : `add a b` ; version : `add \"matplotlib==3.9\"`), puis `uv --directory " +
+		scratch + " run python <script.py>` ; ces commandes marchent depuis n'importe quel " +
+		"dossier. Pour un essai unique sans garder le paquet : `uv run --with <paquet> python " +
 		"<script.py>`. La première installation demande le réseau.\n" +
 		"Figure, schéma, graphique demandé : écris un SVG ou une page HTML dans le bac à " +
-		"sable et vérifie-la avec check_page, ou produis un PNG (`uv --directory " +
-		scratch + " add matplotlib` puis `uv --directory " + scratch + " run python " +
-		"<script.py>`) et relis-le avec read_image ; donne ensuite le chemin du fichier. " +
+		"sable et vérifie-la avec check_page, ou produis un PNG (run_python avec " +
+		"packages=[\"matplotlib\"], la figure enregistrée dans un fichier) et relis-le avec " +
+		"read_image ; donne ensuite le chemin du fichier. " +
 		"Une image que tu produis n'est vérifiée QUE par read_image (ou check_page pour " +
 		"un SVG/HTML) : ne décris jamais le contenu d'une image que tu n'as pas regardée, " +
 		"une taille de fichier ou un `Image.open` ne prouvent rien. Les sorties de tes " +

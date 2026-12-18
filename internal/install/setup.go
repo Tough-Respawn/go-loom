@@ -408,6 +408,12 @@ func (s *Setup) stepTooling() {
 	} else {
 		note("ok", "npx présent")
 	}
+	if _, err := s.LookPath("uv"); err != nil {
+		s.say("  [attention] uv (Python des sessions, run_python) absent : installe uv (https://docs.astral.sh/uv/)")
+		note("manuel", "uv absent")
+	} else {
+		note("ok", "uv présent")
+	}
 	if _, err := s.LookPath("docker"); err != nil {
 		s.say("  docker (SearXNG auto-hébergé) absent : facultatif, web_search passe par DuckDuckGo sans lui.")
 		note("ok", "docker absent (facultatif)")

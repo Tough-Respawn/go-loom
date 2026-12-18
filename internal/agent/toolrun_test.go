@@ -280,3 +280,48 @@ func TestOverVerificationNote(t *testing.T) {
 		})
 	}
 }
+
+// run_python est une exécution au même titre que run_shell : un résultat annoncé après
+// lui n'est pas une invention (AGT-20), le relancer à l'identique est une preuve et non
+// une boucle (AGT-15), deux échecs appellent la méthode de debug (AGT-22), et la
+// demande de confirmation montre le code (SEC-03).
+func TestRunPythonIsARealExecution(t *testing.T) {
+	const args = `{"code":"print(6*7)","packages":["pandas","openpyxl"]}`
+	turn := func(t *testing.T, tool tools.Spec, ask bool, replies ...fakellm.Reply) []Event {
+		fake := fakellm.Start(replies...)
+		defer fake.Close()
+		a, root := newAgent(t, fake)
+		withTools(a, root, tool)
+		if ask {
+			a.Permission = func(string, map[string]any) Decision { return Decision{Action: "ask"} }
+			a.Confirm = func(context.Context, string, string, map[string]any) bool { return true }
+		}
+		var events []Event
+		a.Turn(context.Background(), nil, "calcule", collect(&events))
+		return events
+	}
+	first := func(events []Event, typ string) map[string]any {
+		return events[indexOf(events, func(e Event) bool { return e.Type == typ })].Fields
+	}
+
+	runs := 0
+	events := turn(t, counter("run_python", "42", &runs), false, call("c1", "run_python", args), call("c2", "run_python", args),
+		call("c3", "run_python", args), text("Résultat : 42, le test passe"))
+	if runs != 3 || harness(events, "CLAIM_AUDIT(exécution)") != 0 {
+		t.Fatalf("exécutions=%d, résultat pris pour une invention=%d", runs, harness(events, "CLAIM_AUDIT(exécution)"))
+	}
+	if in := first(events, "tool_result")["in_full"]; in != "# packages : pandas, openpyxl\nprint(6*7)" {
+		t.Fatalf("entrée affichée : %q", in)
+	}
+
+	events = turn(t, counter("run_python", "42", &runs), true, call("c1", "run_python", args), text("fini"))
+	if s := first(events, "tool_request")["summary"]; s != "print(6*7)" {
+		t.Fatalf("résumé de la demande de confirmation : %q", s)
+	}
+
+	failing := fakeTool("run_python", func(map[string]any) (string, error) { return "erreur: exit 1", nil })
+	fail := call("c", "run_python", args)
+	if events = turn(t, failing, false, fail, fail, fail, text("fini")); harness(events, "debug") != 1 {
+		t.Fatalf("relances debug : %d", harness(events, "debug"))
+	}
+}

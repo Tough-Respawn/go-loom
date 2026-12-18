@@ -1193,7 +1193,7 @@ func handoffPrompt(content string, prov []session.Provenance) string {
 }
 
 var traceVerb = map[string]string{"read_file": "lu", "read_image": "vu", "write_file": "créé", "append_file": "complété",
-	"edit_file": "modifié", "run_shell": "exécuté", "dispatch_agent": "délégué"}
+	"edit_file": "modifié", "run_shell": "exécuté", "run_python": "exécuté", "dispatch_agent": "délégué"}
 
 // traceLine rend un résultat d'outil en ligne de trace, ou "" (AGT-32).
 func traceLine(f map[string]any) string {
@@ -1211,10 +1211,10 @@ func traceLine(f map[string]any) string {
 		mark = "✗ "
 	}
 	switch name {
-	case "run_shell":
+	case "run_shell", "run_python":
 		preview, _ := f["preview"].(string)
 		head, _, _ := strings.Cut(preview, "\n")
-		return strings.TrimSpace(mark + verb + " shell: " + truncRunes(head, 60))
+		return strings.TrimSpace(mark + verb + " " + strings.TrimPrefix(name, "run_") + ": " + truncRunes(head, 60))
 	case "dispatch_agent":
 		return mark + verb + " une sous-tâche"
 	}

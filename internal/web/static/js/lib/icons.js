@@ -40,7 +40,7 @@ export function Icon({ name, cls }) {
 }
 
 const BY_TOOL = {
-  run_shell: 'terminal', read_file: 'file', read_image: 'file', list_dir: 'file', code_outline: 'file',
+  run_shell: 'terminal', run_python: 'terminal', read_file: 'file', read_image: 'file', list_dir: 'file', code_outline: 'file',
   code_diagnostics: 'file', find_files: 'search', search_text: 'search', tool_search: 'search',
   write_file: 'edit', append_file: 'edit', edit_file: 'edit', format_code: 'edit', web_search: 'globe',
   fetch_url: 'globe', check_page: 'globe', serve_and_check: 'globe', watch_video: 'globe',
@@ -54,4 +54,4 @@ export const toolIcon = (name) => BY_TOOL[name] || 'wrench';
 
 // Outils qui modifient le système, gardés par le mode de permission (UI-70).
 export const DANGER = new Set(['serve_and_check', 'run_workflow', 'add_marketplace', 'install_plugin',
-  'write_file', 'append_file', 'edit_file', 'format_code', 'run_shell', 'monitor']);
+  'write_file', 'append_file', 'edit_file', 'format_code', 'run_shell', 'run_python', 'monitor']);

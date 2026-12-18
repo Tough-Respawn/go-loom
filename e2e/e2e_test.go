@@ -28,7 +28,7 @@ import (
 // aux outils déjà portés ; code_outline et code_diagnostics sont différés (tool_search).
 const armedTools = "find_files,search_text,list_dir,read_file,calculate,current_date," +
 	"web_search,fetch_url,watch_video,dispatch_agent,run_workflow,manage_todos,write_note,read_note,recall,remember," +
-	"write_file,append_file,edit_file,format_code,run_shell,monitor,check_page,serve_and_check,use_skill,tool_search"
+	"write_file,append_file,edit_file,format_code,run_shell,run_python,monitor,check_page,serve_and_check,use_skill,tool_search"
 
 func buildBinary(t *testing.T) string {
 	t.Helper()
@@ -291,6 +291,68 @@ func TestBinaryFileAndShellTools(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(workspace, "src", "hello.py")); string(got) != "print('salut')\n" {
 		t.Fatalf("disque : %q", got)
+	}
+}
+
+// TestBinaryRunPython : du Python joué par le faux modèle à travers le vrai binaire,
+// dans l'environnement uv du bac à sable de la session ; un script du dossier de travail
+// tourne dans ce même environnement.
+func TestBinaryRunPython(t *testing.T) {
+	if _, err := exec.LookPath("uv"); err != nil {
+		t.Skip("uv absent")
+	}
+	t.Setenv("UV_OFFLINE", "1") // aucun paquet demandé : rien ne doit toucher le réseau
+	calls := []fakellm.Call{
+		{ID: "c1", Name: "run_python", Args: []string{`{"code":"import os, sys\nprint(os.path.basename(os.getcwd()), os.path.basename(sys.prefix))\n"}`}},
+		{ID: "c2", Name: "run_python", Args: []string{`{"path":"outil.py"}`}},
+		{ID: "c3", Name: "run_python", Args: []string{`{"code":"import paquet_absent_xyz\n"}`}},
+	}
+	var replies []fakellm.Reply
+	for _, c := range calls {
+		replies = append(replies, fakellm.Reply{Calls: []fakellm.Call{c}})
+	}
+	fake := fakellm.Start(append(replies, fakellm.Reply{Text: []string{"fini"}})...)
+	defer fake.Close()
+	root, workspace := t.TempDir(), t.TempDir()
+	port := freePort(t)
+	writeFile(t, filepath.Join(root, "config", "local.toml"), fmt.Sprintf(
+		"[chat]\nweb_port = %d\n[tools]\nworkspace_dir = '%s'\n", port, filepath.ToSlash(workspace)))
+	writeFile(t, filepath.Join(root, "models", "remote", "fake", "model.toml"),
+		fmt.Sprintf("base_url = %q\nmodel = \"fake-model\"\n", fake.URL))
+	writeFile(t, filepath.Join(workspace, "outil.py"), "import os\nprint('outil', os.path.basename(os.getcwd()))\n")
+	base := start(t, buildBinary(t), root)
+
+	resp, err := http.PostForm(base+"chat", url.Values{"message": {"calcule"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	reqs := turnRequests(fake)
+	if len(reqs) != len(calls)+1 {
+		t.Fatalf("%d requêtes du tour au modèle", len(reqs))
+	}
+	results := map[string]string{}
+	for _, m := range reqs[len(reqs)-1].Body["messages"].([]any) {
+		if msg := m.(map[string]any); msg["role"] == "tool" {
+			results[msg["tool_call_id"].(string)] = msg["content"].(string)
+		}
+	}
+	if results["c1"] != "scratch .venv" || results["c2"] != "outil scratch" {
+		t.Errorf("c1=%q c2=%q", results["c1"], results["c2"])
+	}
+	if !strings.HasPrefix(results["c3"], "erreur: exit 1 \u2014 ModuleNotFoundError") || !strings.Contains(results["c3"], `packages=["paquet_absent_xyz"]`) {
+		t.Errorf("c3=%q", results["c3"])
+	}
+	system := reqs[0].Body["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if !strings.Contains(system, "utilise l'outil run_python") {
+		t.Error("le prompt de session ne présente pas run_python")
+	}
+	envs, _ := filepath.Glob(filepath.Join(root, "var", "sessions", "*", "scratch", ".venv"))
+	scripts, _ := filepath.Glob(filepath.Join(root, "var", "sessions", "*", "scratch", "run_*.py"))
+	if len(envs) != 1 || len(scripts) != 2 {
+		t.Fatalf("environnement de session %v, scripts %v", envs, scripts)
 	}
 }
 

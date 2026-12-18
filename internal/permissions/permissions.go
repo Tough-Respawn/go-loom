@@ -39,7 +39,7 @@ var (
 		"search_text", "list_dir", "code_outline", "code_diagnostics", "web_search", "fetch_url",
 		"watch_video", "check_page", "manage_todos", "use_skill", "list_plugins", "write_note",
 		"read_note", "recall", "remember", "submit_result", "tool_search")
-	shellTools  = set("run_shell", "serve_and_check", "monitor")
+	shellTools  = set("run_shell", "run_python", "serve_and_check", "monitor")
 	pluginTools = set("add_marketplace", "install_plugin")
 	writeTools  = set("write_file", "append_file", "edit_file", "format_code")
 	delegTools  = set("dispatch_agent", "run_workflow")

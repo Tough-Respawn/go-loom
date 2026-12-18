@@ -12,12 +12,13 @@ import (
 
 // Familles d'outils (`loom/agent/toolsets.py:9-42`).
 var (
-	serialWrite   = set("write_file", "append_file")                                          // AGT-09
-	verifyTools   = set("run_shell", "check_page", "serve_and_check")                         // hors signature (AGT-15)
-	browserChecks = set("check_page", "serve_and_check")                                      // AGT-23
-	stateChangers = set("write_file", "append_file", "edit_file", "run_shell", "format_code") // AGT-23
-	writeTools    = set("write_file", "append_file", "edit_file")                             // AGT-19
-	bugSignal     = set("run_shell", "check_page", "format_code")                             // AGT-22
+	serialWrite   = set("write_file", "append_file")                                                        // AGT-09
+	verifyTools   = set("run_shell", "run_python", "check_page", "serve_and_check")                         // hors signature (AGT-15)
+	browserChecks = set("check_page", "serve_and_check")                                                    // AGT-23
+	stateChangers = set("write_file", "append_file", "edit_file", "run_shell", "run_python", "format_code") // AGT-23
+	writeTools    = set("write_file", "append_file", "edit_file")                                           // AGT-19
+	bugSignal     = set("run_shell", "run_python", "check_page", "format_code")                             // AGT-22
+	execTools     = set("run_shell", "run_python", "dispatch_agent")                                        // AGT-20
 	parallelSafe  = set("dispatch_agent", "find_files", "search_text", "list_dir", "read_file",
 		"web_search", "fetch_url", "recall", "read_note", "list_plugins") // AGT-08
 )
@@ -149,6 +150,9 @@ func (t *turn) runSequential(calls []llm.ToolCall) {
 			if summary == "" {
 				summary = str(args["path"])
 			}
+			if summary == "" { // run_python : le code à approuver
+				summary = trunc(str(args["code"]), 400)
+			}
 			t.emit(Event{"tool_request", map[string]any{"id": tc.ID, "name": name, "summary": summary}})
 			if t.a.Confirm != nil && t.a.Confirm(t.ctx, tc.ID, name, args) {
 				result = t.exec(tc.ID, name, raw)
@@ -184,7 +188,7 @@ func (t *turn) runSequential(calls []llm.ToolCall) {
 		if serialWrite[name] {
 			wrote = true
 		}
-		if (name == "run_shell" || name == "dispatch_agent") && !strings.HasPrefix(result, "refusé") {
+		if execTools[name] && !strings.HasPrefix(result, "refusé") {
 			t.executed = true // un refus n'est pas une exécution (AGT-20)
 		}
 		if p := str(args["path"]); ok && writeTools[name] && p != "" {
@@ -272,6 +276,17 @@ func resultPayload(id, name string, ok bool, out string, args map[string]any) ma
 	switch name {
 	case "run_shell":
 		in = str(args["command"])
+	case "run_python":
+		if in = str(args["code"]); in == "" {
+			in = str(args["path"])
+		}
+		if pkgs, _ := args["packages"].([]any); len(pkgs) > 0 {
+			names := make([]string, len(pkgs))
+			for i, p := range pkgs {
+				names[i] = fmt.Sprint(p)
+			}
+			in = "# packages : " + strings.Join(names, ", ") + "\n" + in
+		}
 	case "write_file", "append_file":
 		in = str(args["path"]) + "\n" + str(args["content"])
 	case "edit_file":

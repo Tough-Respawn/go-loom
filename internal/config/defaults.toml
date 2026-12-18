@@ -112,7 +112,7 @@ enabled = [
     "dispatch_agent", "run_workflow", "manage_todos", "write_note", "read_note",
     "recall", "remember",
     "write_file", "append_file", "edit_file",
-    "format_code", "run_shell", "monitor",
+    "format_code", "run_shell", "run_python", "monitor",
     "check_page", "serve_and_check",
     "use_skill",
 ]
