@@ -438,7 +438,7 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) setTools(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
+	r.ParseMultipartForm(1 << 20) // la page envoie du multipart (FormData), que ParseForm seul ignore
 	l := s.focused(true)
 	names := append([]string{}, r.PostForm["tool"]...)
 	s.update(l, func(ss *session.Session) { ss.Conv.ActiveTools = names })
@@ -581,7 +581,7 @@ func (s *server) modelsFragment(current string) string {
 
 // setSkills désactive pour la session focus les skills absents du formulaire (WEB-34).
 func (s *server) setSkills(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
+	r.ParseMultipartForm(1 << 20) // multipart, comme setTools
 	enabled := r.PostForm["skill"]
 	var all []string
 	if s.o.SkillNames != nil {
