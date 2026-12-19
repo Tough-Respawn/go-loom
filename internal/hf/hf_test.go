@@ -22,6 +22,7 @@ import (
 type fakeHub struct {
 	files    map[string][]byte // "org/repo/fichier" -> contenu
 	cutAfter atomic.Int64      // coupe le prochain téléchargement après n octets (0 = jamais)
+	onCut    func()            // appelé juste avant de fermer la connexion coupée
 	served   atomic.Int64
 	badSHA   atomic.Bool // X-Linked-Etag faux (fichier corrompu en route)
 	mu       sync.Mutex
@@ -89,6 +90,9 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.served.Add(cut)
 			if hj, ok := w.(http.Hijacker); ok {
 				w.(http.Flusher).Flush()
+				if h.onCut != nil {
+					h.onCut()
+				}
 				c, _, _ := hj.Hijack()
 				c.Close()
 			}
@@ -271,6 +275,68 @@ func TestDownloadChecksSHA256(t *testing.T) {
 	// Comme sur huggingface.co : l'empreinte est portée par la redirection vers le CDN.
 	if err := c.Fetch(context.Background(), "org/m", "redir.gguf", dir); err == nil || !strings.Contains(err.Error(), "empreinte SHA-256") {
 		t.Fatalf("empreinte de la redirection : %v", err)
+	}
+}
+
+// spoilOnRange abîme le partiel sur disque au moment où la requête de reprise part.
+type spoilOnRange struct {
+	next http.RoundTripper
+	part string
+}
+
+func (s spoilOnRange) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header.Get("Range") != "" {
+		if f, err := os.OpenFile(s.part, os.O_WRONLY, 0); err == nil {
+			f.WriteAt([]byte("ABIME"), 0)
+			f.Close()
+		}
+	}
+	return s.next.RoundTrip(r)
+}
+
+// CAL-23 : le partiel est haché avant l'ouverture de la requête de reprise. Haché après,
+// un gros partiel laisse le corps en attente et le CDN annule le flux (4 Mio par minute
+// sur 16,8 Go). Sonde d'ordre : le transport abîme le partiel quand la requête part ; un
+// hachage fait après verrait les octets abîmés et l'empreinte serait refusée.
+func TestDownloadHashesPartialBeforeRequest(t *testing.T) {
+	h, c := newHub(t)
+	body := bytes.Repeat([]byte("0123456789"), 10_000)
+	h.files["org/m/m.gguf"] = body
+	dir := t.TempDir()
+	h.cutAfter.Store(40_000)
+	if err := c.Fetch(context.Background(), "org/m", "m.gguf", dir); err == nil {
+		t.Fatal("téléchargement coupé sans erreur")
+	}
+	c.HTTP = &http.Client{Transport: spoilOnRange{c.HTTP.Transport, partial(dir, "m.gguf")}}
+	if err := c.Fetch(context.Background(), "org/m", "m.gguf", dir); err != nil {
+		t.Fatalf("partiel haché après l'envoi de la requête : %v", err)
+	}
+}
+
+// CAL-23 : entre deux tentatives d'un même Ensure, l'état du hachage est gardé : le
+// partiel n'est pas relu (105 s pour 10 Go à chaque coupure sinon). Sonde : le serveur
+// abîme le début du partiel au moment où il coupe ; une relecture verrait les octets
+// abîmés et l'empreinte serait refusée.
+func TestEnsureKeepsHashBetweenAttempts(t *testing.T) {
+	h, c := newHub(t)
+	c.RetryPause = time.Millisecond
+	h.files["org/m/m.gguf"] = bytes.Repeat([]byte("0123456789"), 10_000)
+	dir := t.TempDir()
+	part := partial(dir, "m.gguf")
+	h.onCut = func() {
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if fi, err := os.Stat(part); err == nil && fi.Size() == 40_000 {
+				break
+			}
+		}
+		if f, err := os.OpenFile(part, os.O_WRONLY, 0); err == nil {
+			f.WriteAt([]byte("ABIME"), 0)
+			f.Close()
+		}
+	}
+	h.cutAfter.Store(40_000)
+	if err := c.Ensure(context.Background(), "org/m", "m.gguf", dir); err != nil {
+		t.Fatalf("partiel relu entre deux tentatives : %v", err)
 	}
 }
 

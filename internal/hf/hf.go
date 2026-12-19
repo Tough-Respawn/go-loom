@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"math"
@@ -366,6 +367,17 @@ func lfsSHA256(resp *http.Response) string {
 // supprimé, erreur. Partiel déjà complet (416) : vérifié puis renommé. Fichier présent :
 // aucun accès réseau.
 func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
+	return c.fetch(ctx, repo, name, dir, &resume{})
+}
+
+// resume garde l'état du hachage entre deux tentatives d'un même Ensure : le partiel
+// n'est relu que si sa taille ne correspond plus (autre processus, écriture incomplète).
+type resume struct {
+	sum  hash.Hash
+	size int64 // octets du partiel couverts par sum
+}
+
+func (c *Client) fetch(ctx context.Context, repo, name, dir string, st *resume) error {
 	target := filepath.Join(dir, filepath.FromSlash(name))
 	if _, err := os.Stat(target); err == nil {
 		return nil
@@ -395,7 +407,17 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "loom")
+	sum := sha256.New()
 	if have > 0 {
+		// Partiel haché avant d'ouvrir la requête : après, un gros partiel (50 s pour
+		// 16,8 Go) laisse le corps en attente et le CDN annule le flux.
+		// ponytail: partiel relu en entier au premier passage d'un processus ; garder l'état
+		// du hachage à côté du partiel (encoding.BinaryMarshaler) si les relances pèsent.
+		if st.sum != nil && st.size == have {
+			sum = st.sum // tentative précédente du même Ensure : rien à relire
+		} else if _, err := io.Copy(sum, io.NewSectionReader(fh, 0, have)); err != nil {
+			return err
+		}
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 		if v, err := os.ReadFile(tag); err == nil && len(v) > 0 {
 			req.Header.Set("If-Range", string(v))
@@ -406,16 +428,15 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	want, sum := lfsSHA256(resp), sha256.New()
+	want := lfsSHA256(resp)
 	switch resp.StatusCode {
 	case http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
 		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && want == "" && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", have) {
 			return discard(fmt.Sprintf("fichier partiel de %s incohérent avec le serveur (HTTP 416)", name))
 		}
-		if _, err := io.Copy(sum, io.NewSectionReader(fh, 0, have)); err != nil {
-			return err
-		}
 	case http.StatusOK: // reprise refusée ou version changée (If-Range) : on repart de zéro
+		sum.Reset()
+		have = 0
 		if err := fh.Truncate(0); err != nil {
 			return err
 		}
@@ -439,6 +460,7 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 			os.WriteFile(tag, []byte(v), 0o644)
 		}
 		n, err := io.CopyBuffer(io.MultiWriter(fh, sum), resp.Body, make([]byte, 1<<20))
+		st.sum, st.size = sum, have+n // n : octets écrits ET hachés
 		if err != nil {
 			return err
 		}
@@ -490,9 +512,10 @@ func (c *Client) Ensure(ctx context.Context, repo, name, dir string) error {
 			}
 			return 0
 		}
+		st := &resume{}
 		for idle := 0; ; {
 			before := size()
-			if cause = c.Fetch(ctx, repo, name, dir); cause == nil {
+			if cause = c.fetch(ctx, repo, name, dir, st); cause == nil {
 				return nil
 			}
 			if ctx.Err() != nil {
