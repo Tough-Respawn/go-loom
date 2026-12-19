@@ -91,6 +91,7 @@ func TestRunPythonGuardsBeforeAnyProcess(t *testing.T) {
 		{map[string]any{"code": "  \n"}, "erreur: donne 'code' (le Python à exécuter) ou 'path' (un script .py existant)."},
 		{map[string]any{"code": "print(1)", "path": "a.py"}, "erreur: donne 'code' OU 'path', pas les deux"},
 		{map[string]any{"code": "print(1)", "packages": []any{"--index-url=http://x"}}, "erreur: paquet refusé « --index-url=http://x »"},
+		{map[string]any{"code": "import shutil\nshutil.rmtree('x')"}, "erreur: commande interdite par la politique de sécurité"},
 		{map[string]any{"code": "print(1)"}, "erreur: uv est introuvable"},
 	}
 	for _, c := range cases {
