@@ -9,7 +9,7 @@
   width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; z-index: 1;
   background: var(--bg-elev); border: 1px solid var(--border); color: var(--accent);
 }
-.rail-dot.pulse { animation: pulse 1.2s ease-in-out infinite; }
+.rail-dot.pulse { animation: pulse 1.2s steps(1) infinite; }
 .step.think .rail-dot { color: var(--think); }
 .step.subagent .rail-dot, .step.arena .rail-dot { color: var(--remote); }
 .step.voice .rail-dot, .step.request .rail-dot { color: var(--warn); }
@@ -41,7 +41,7 @@
 
 /* Réflexion */
 .reasoning { white-space: pre-wrap; font-style: italic; color: var(--text-dim); font-size: 12.5px; border-left: 2px solid var(--think); padding-left: 10px; }
-.reasoning.live { animation: border-pulse 1.4s ease-in-out infinite; }
+.reasoning.live { animation: border-pulse 1.4s steps(1) infinite; }
 @keyframes border-pulse { 50% { border-left-color: transparent; } }
 .reasoning.folded {
   max-height: 4.7em; overflow: hidden; cursor: pointer;

@@ -30,7 +30,8 @@ Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, nav
 - **interface** (Preact + htm sans étape de build, hors ligne) : fil Markdown avec code,
   tableaux et formules, cartes d'outils et de sous-agents, bloc terminal du chargement,
   onglets, console de configuration (réglages et permissions appliqués à chaud), CSP sans
-  erreur ; fenêtre d'application liée (`--app`) ;
+  erreur ; fenêtre d'application liée (`--app`) ; animations sans fin par paliers, pour ne
+  pas prendre la carte graphique au modèle local pendant un tour ;
 - **extensions** : skills, plugins (marketplace git, installation), serveur MCP stdio
   (appel confirmé puis exécuté), sous-agents, workflows Starlark, `check_page` ;
 - **Âme** : export chiffré (format vérifié par un déchiffrement indépendant), import dans

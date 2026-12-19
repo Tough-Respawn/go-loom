@@ -46,3 +46,28 @@ func TestStaticImportsResolve(t *testing.T) {
 		t.Fatal("aucun import trouvé")
 	}
 }
+
+// Une animation sans fin et lisse fait redessiner la page à chaque image : 14 à 15 % d'une
+// carte graphique à 180 Hz, pris au modèle local (génération de 9 à 5,5 t/s, 2026-12-19).
+// Par paliers (`steps`), le navigateur ne redessine qu'aux changements.
+func TestEndlessAnimationsAreStepped(t *testing.T) {
+	n := 0
+	fs.WalkDir(staticFS, "static/css", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, _ := staticFS.ReadFile(p)
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "infinite") {
+				n++
+				if !strings.Contains(line, "steps(") {
+					t.Errorf("%s:%d : animation sans fin non découpée en paliers : %s", p, i+1, strings.TrimSpace(line))
+				}
+			}
+		}
+		return nil
+	})
+	if n == 0 {
+		t.Fatal("aucune animation sans fin trouvée")
+	}
+}

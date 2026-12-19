@@ -108,7 +108,7 @@ kbd {
 .pulse-dot {
   display: inline-block; width: 7px; height: 7px; border-radius: 50%;
   background: var(--accent); margin-right: 6px; vertical-align: middle;
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 1.2s steps(1) infinite;
 }
 @keyframes pulse { 50% { opacity: .3; } }
 @keyframes blink { 50% { opacity: 0; } }
