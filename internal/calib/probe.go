@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
+	"github.com/Tough-Respawn/go-loom/internal/prompts"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
@@ -253,6 +254,19 @@ func (p *ServerProbe) tokens(text string) int {
 
 const phrase = "La pente mesurée vaut mieux que la formule du header. "
 
+// corpus : du vrai texte, les prompts système embarqués. Une phrase répétée (13 tokens
+// distincts) gonfle le prefill d'un MoE aux experts en RAM : 247 t/s contre 108 sur un
+// texte réel, même serveur, même profondeur.
+var corpus = prompts.Local() + "\n\n" + prompts.Subagent() + "\n\n" + prompts.Strong() + "\n\n"
+
+// probeText : le corpus mis bout à bout jusqu'à n tokens environ, comptés par le serveur.
+// ponytail: au-delà d'un passage (quelques milliers de tokens) le corpus revient en bloc ;
+// un texte plus long si la mesure à grande profondeur s'écarte de l'usage.
+func (p *ServerProbe) probeText(n int) string {
+	want := max(64, n) * len(corpus) / p.tokens(corpus)
+	return strings.ToValidUTF8(strings.Repeat(corpus, want/len(corpus)+1)[:want], "")
+}
+
 // Run : serveur neuf au contexte ctx, mémoire lue après /health ; depth > 0 : warmup
 // jetable puis mesure des débits à cette profondeur (2 requêtes /completion en tout).
 func (p *ServerProbe) Run(ctx, depth int) (pt Point, err error) {
@@ -271,9 +285,7 @@ func (p *ServerProbe) Run(ctx, depth int) (pt Point, err error) {
 	if _, err := p.completion(strings.Repeat(phrase, 40), 16, false, -1); err != nil {
 		return pt, err
 	}
-	perRep := p.tokens(phrase)
-	d := min(depth, ctx-96-256)
-	t, err := p.completion(strings.Repeat(phrase, max(4, d/max(1, perRep))), 96, false, -1)
+	t, err := p.completion(p.probeText(min(depth, ctx-96-256)), 96, false, -1)
 	if err != nil {
 		return pt, err
 	}
