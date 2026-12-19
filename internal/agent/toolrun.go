@@ -77,7 +77,7 @@ func (t *turn) runParallel(calls []llm.ToolCall) {
 	}
 	t.emit(Event{"parallel", map[string]any{"ids": ids, "names": names}})
 	for _, tc := range calls {
-		t.emit(Event{"tool_call", map[string]any{"id": tc.ID, "name": tc.Name}})
+		t.emit(t.callEvent(tc))
 	}
 	orig, mu := t.emit, sync.Mutex{} // l'activité des sous-agents arrive de plusieurs fils
 	t.emit = func(e Event) { mu.Lock(); orig(e); mu.Unlock() }
@@ -122,7 +122,7 @@ func (t *turn) runSequential(calls []llm.ToolCall) {
 	var images []map[string]any // après le dernier message tool, pour les garder contigus
 	for _, tc := range calls {
 		name := tc.Name
-		t.emit(Event{"tool_call", map[string]any{"id": tc.ID, "name": name}})
+		t.emit(t.callEvent(tc))
 		raw, valid := parseArgs(tc.Arguments)
 		if !valid { // AGT-10
 			t.truncStreak++

@@ -159,7 +159,7 @@ func TestMaintenanceReprimes(t *testing.T) {
 		t.Fatalf("ré-amorçage : %v", prime.Body)
 	}
 	ms := prime.Body["messages"].([]any)
-	if len(ms) != 3 || ms[2].(map[string]any)["content"] != "lu\n\n[Actions de ce tour : lu a.txt]" || system(prime) != system(reqs[0]) {
+	if roles(sent(prime)) != "system,user,assistant,tool,assistant" || ms[4].(map[string]any)["content"] != "lu" || system(prime) != system(reqs[0]) {
 		t.Fatalf("préfixe : %v", ms)
 	}
 	log := debugLog(t, o, id)

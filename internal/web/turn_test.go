@@ -56,7 +56,8 @@ func lastUser(r fakellm.Request) any {
 	return ms[len(ms)-1].(map[string]any)["content"]
 }
 
-// WEB-17, AGT-32 : message user persisté avant le flux, trace compacte des actions.
+// WEB-17 : message user persisté avant le flux ; l'appel, son résultat et la réponse
+// le suivent tels que le modèle les a vus.
 func TestTurnPersistence(t *testing.T) {
 	fake := fakellm.Start(
 		fakellm.Reply{Calls: []fakellm.Call{{ID: "c1", Name: "read_file", Args: []string{`{"path":"a.txt"}`}}}},
@@ -68,7 +69,7 @@ func TestTurnPersistence(t *testing.T) {
 	events(t, serve(h, chatReq(msg("lis a.txt"))))
 	id := focusID(h)
 	ms := messages(t, o, id)
-	if len(ms) != 2 || ms[0]["content"] != "lis a.txt" || ms[1]["content"] != "ok\n\n[Actions de ce tour : lu a.txt]" {
+	if roles(ms) != "user,assistant,tool,assistant" || ms[0]["content"] != "lis a.txt" || ms[3]["content"] != "ok" {
 		t.Fatalf("messages : %v", ms)
 	}
 	var kinds []string

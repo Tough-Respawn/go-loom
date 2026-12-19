@@ -402,9 +402,13 @@ func (t *turn) preTurnSummary() {
 		return
 	}
 	t.emit(Event{"status", map[string]any{"label": "compaction du contexte…"}})
-	if s := t.summarize(t.convo[:len(t.convo)-keep]); s != "" {
+	cut := len(t.convo) - keep
+	for cut < len(t.convo) && t.convo[cut]["role"] == "tool" {
+		cut++ // un résultat d'outil ne reste jamais sans son appel (400 du gabarit)
+	}
+	if s := t.summarize(t.convo[:cut]); s != "" {
 		t.convo = append([]map[string]any{{"role": "user", "content": "[Conversation summary so far: " + s + "]"}},
-			t.convo[len(t.convo)-keep:]...)
+			t.convo[cut:]...)
 		t.emit(Event{"tool_result", map[string]any{"name": "(compaction)", "ok": true, "preview": "Contexte résumé pour libérer de la place. Je reprends."}})
 		t.contextEstimate()
 	}

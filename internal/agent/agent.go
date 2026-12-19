@@ -126,6 +126,7 @@ type turn struct {
 	prevSig                                                      string
 	repeatStreak, actNudges, lengthContinues, loopBreaks         int
 	emptyRetries, failCount, truncStreak, verifyStreak, retried  int
+	respN                                                        int // réponses à outils gardées dans le tour (WEB-17)
 	executed, debugForced, refocusDone, reasoning, sawCompaction bool
 	filesWritten                                                 map[string]bool
 	metrics                                                      liveMetrics
@@ -225,14 +226,14 @@ func (t *turn) loop() (string, error) {
 		}
 		list := make([]any, len(calls))
 		for i, tc := range calls {
-			list[i] = map[string]any{"id": tc.ID, "type": "function",
-				"function": map[string]any{"name": tc.Name, "arguments": safeArgs(tc.Arguments)}}
+			list[i] = callMsg(tc)
 		}
 		asst["tool_calls"] = list
 		if res.Reasoning != "" {
 			asst["reasoning_content"] = res.Reasoning
 		}
 		t.convo = append(t.convo, asst)
+		t.respN++
 		if t.parallel(calls) {
 			t.runParallel(calls)
 		} else {
@@ -321,10 +322,13 @@ func (t *turn) fragment(e llm.Event) {
 	t.tick()
 }
 
+// HarnessPrefix ouvre un message user écrit par le harnais, pas par l'utilisateur (AGT-24).
+const HarnessPrefix = "[LOOM]\n"
+
 // nudge injecte une intervention du harnais : message user préfixé [LOOM] et événement
 // harness (AGT-24).
 func (t *turn) nudge(kind, text string) {
-	t.convo = append(t.convo, map[string]any{"role": "user", "content": "[LOOM]\n" + text})
+	t.convo = append(t.convo, map[string]any{"role": "user", "content": HarnessPrefix + text})
 	t.emit(Event{"harness", map[string]any{"kind": kind, "text": text}})
 }
 
@@ -333,6 +337,19 @@ func (t *turn) stop(text, reason string) string {
 	t.emit(Event{"text", map[string]any{"text": text}})
 	t.convo = append(t.convo, map[string]any{"role": "assistant", "content": text})
 	return reason
+}
+
+// callMsg rend un appel d'outil sous la forme gardée dans l'historique.
+func callMsg(tc llm.ToolCall) map[string]any {
+	return map[string]any{"id": tc.ID, "type": "function",
+		"function": map[string]any{"name": tc.Name, "arguments": safeArgs(tc.Arguments)}}
+}
+
+// callEvent annonce un appel d'outil. `_call` (l'appel tel que gardé dans l'historique)
+// et `_resp` (le rang de sa réponse dans le tour) : champs internes pour la persistance
+// (session.json), retirés avant diffusion (WEB-17).
+func (t *turn) callEvent(tc llm.ToolCall) Event {
+	return Event{"tool_call", map[string]any{"id": tc.ID, "name": tc.Name, "_call": callMsg(tc), "_resp": t.respN}}
 }
 
 func assistantMsg(res llm.Result) map[string]any {

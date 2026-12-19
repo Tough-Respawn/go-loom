@@ -188,11 +188,12 @@ export function applyEvent(tab, ev, live) {
 }
 
 // fromMessages reconstruit un fil sans journal : textes utilisateur et réponse (UI-42).
+// Appels d'outils, résultats et recadrages du harnais ([LOOM]) n'y figurent pas.
 export function fromMessages(tab, messages) {
   const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : '');
   for (const m of messages || []) {
     const t = text(m.content);
-    if (m.role === 'user' && t && !t.startsWith('[Interrupted')) tab.blocks.push({ kind: 'user', text: userText(t) });
+    if (m.role === 'user' && t && !t.startsWith('[Interrupted') && !t.startsWith('[LOOM]\n')) tab.blocks.push({ kind: 'user', text: userText(t) });
     if (m.role === 'assistant' && t) {
       const answer = t.replace(/\n*\[Actions de ce tour : [^\]]*\]\s*$/, '');
       if (answer) tab.blocks.push({ kind: 'answer', text: answer, model: '' });

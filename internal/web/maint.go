@@ -267,7 +267,7 @@ func runeLen(s string) int { return len([]rune(s)) }
 func (s *server) reflect(ctx context.Context, m Model, msgs []map[string]any, actions []string, answer string) {
 	last := ""
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if c, ok := msgs[i]["content"].(string); ok && msgs[i]["role"] == "user" {
+		if c, ok := msgs[i]["content"].(string); ok && msgs[i]["role"] == "user" && !fromHarness(msgs[i]) {
 			last = c
 			break
 		}

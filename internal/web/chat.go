@@ -260,7 +260,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		w.Write(frame(e))
 		rc.Flush()
 	}
-	t := &turn{s: s, l: l, m: m, write: write, idx: -1, started: time.Now(), seen: map[string]bool{},
+	t := &turn{s: s, l: l, m: m, write: write, group: -1, started: time.Now(), seen: map[string]bool{},
 		scratch: s.scratch(l.id)}
 	if handoff {
 		t.prov = note.Provenance
@@ -543,12 +543,15 @@ type turn struct {
 	l       *live
 	m       Model
 	write   func(agent.Event)
-	prov    []session.Provenance // provenance portée par les `text` (WEB-20)
-	notes   []session.Note       // notes rendues à la boucle, en attente de leur événement `note`
-	answer  string               // texte du segment de réponse courant
-	emoji   emojiFilter          // emojis retirés du texte affiché et enregistré (CTX-15)
-	actions []string             // trace compacte des outils du tour
-	a0, idx int                  // début des actions du segment ; index du message assistant
+	prov    []session.Provenance      // provenance portée par les `text` (WEB-20)
+	notes   []session.Note            // notes rendues à la boucle, en attente de leur événement `note`
+	answer  string                    // texte du segment de réponse courant
+	resp    string                    // texte reçu, pas encore rangé dans l'historique
+	calls   map[string]map[string]any // appels annoncés par la boucle, en attente de leur résultat
+	respN   any                       // rang de la réponse qui porte ces appels
+	group   int                       // message assistant qui porte les appels de la réponse ; -1 : aucun
+	emoji   emojiFilter               // emojis retirés du texte affiché et enregistré (CTX-15)
+	actions []string                  // trace compacte des outils du tour, pour la réflexion
 	saved   bool
 	scratch string
 	started time.Time
@@ -575,6 +578,7 @@ func (t *turn) on(e agent.Event) {
 			return
 		}
 		t.answer += text
+		t.resp += text
 		data := map[string]any{"text": text}
 		if t.prov != nil {
 			data["provenance"] = t.prov
@@ -587,6 +591,18 @@ func (t *turn) on(e agent.Event) {
 	case "tool_args":
 		t.write(e)
 		t.tick()
+	case "tool_call":
+		t.announce(e.Fields)
+		t.tl(e.Type, e.Fields)
+	case "harness":
+		// Le recadrage suit le texte qu'il reprend, comme pendant le tour (WEB-17).
+		t.persist()
+		text, _ := e.Fields["text"].(string)
+		t.s.update(t.l, func(s *session.Session) {
+			s.Conv.Messages = append(s.Conv.Messages, map[string]any{"role": "user", "content": agent.HarnessPrefix + text})
+		})
+		t.group = -1
+		t.tl(e.Type, e.Fields)
 	case "tool_result":
 		if line := traceLine(e.Fields); line != "" && !slices.Contains(t.actions, line) {
 			t.actions = append(t.actions, line)
@@ -595,7 +611,7 @@ func (t *turn) on(e agent.Event) {
 		for _, a := range t.artifacts() {
 			t.tl("artifact", a)
 		}
-		t.persist()
+		t.keepResult(e.Fields)
 	case "usage":
 		p, c, cached := num(e.Fields["prompt_tokens"]), num(e.Fields["completion_tokens"]), num(e.Fields["cached_tokens"])
 		t.sent += p
@@ -628,12 +644,12 @@ func (t *turn) on(e agent.Event) {
 			delete(e.Fields, "_pair")
 			t.persist()
 			t.s.update(t.l, func(s *session.Session) { s.Conv.Messages = append(s.Conv.Messages, pair...) })
-			t.answer, t.idx, t.a0 = "", -1, len(t.actions)
+			t.answer, t.group = "", -1
 		}
 		t.tl(e.Type, e.Fields)
 	case "user", "tool_request":
 		// Émis côté web : midNote persiste et diffuse la note, confirm diffuse la demande.
-	case "tool_call", "parallel", "harness", "artifact", "subagent_start", "subagent_tool_call",
+	case "parallel", "artifact", "subagent_start", "subagent_tool_call",
 		"subagent_tool_result", "subagent_usage", "subagent_end":
 		t.tl(e.Type, e.Fields)
 	default:
@@ -659,32 +675,118 @@ func (t *turn) tick() {
 	t.write(agent.Event{Type: "metrics", Fields: map[string]any{"sent": t.sent, "recv": t.recv + t.cur, "tok_s": t.rate}})
 }
 
-// persist réécrit le message assistant du segment : texte puis trace des actions
-// (WEB-17, AGT-32). Ni texte ni action : rien.
-func (t *turn) persist() {
-	body := t.answer
-	if seg := t.actions[t.a0:]; len(seg) > 0 {
-		trace := "[Actions de ce tour : " + strings.Join(seg[:min(len(seg), 20)], " · ") + "]"
-		if body != "" {
-			body += "\n\n" + trace
-		} else {
-			body = trace
-		}
-	}
-	if body == "" {
-		return
+// persist range dans l'historique le texte reçu depuis le dernier rangement et rend
+// l'index de son message assistant, -1 s'il n'y a rien à ranger (WEB-17).
+func (t *turn) persist() int {
+	if t.resp == "" {
+		return -1
 	}
 	t.l.mu.Lock()
 	defer t.l.mu.Unlock()
-	msgs := t.l.s.Conv.Messages
-	if t.idx < 0 || t.idx >= len(msgs) || msgs[t.idx]["role"] != "assistant" {
-		t.l.s.Conv.Messages = append(msgs, map[string]any{"role": "assistant", "content": body})
-		t.idx = len(t.l.s.Conv.Messages) - 1
-	} else {
-		msgs[t.idx]["content"] = body
-	}
+	t.l.s.Conv.Messages = append(t.l.s.Conv.Messages, map[string]any{"role": "assistant", "content": t.resp})
+	t.resp = ""
 	t.s.save(t.l)
 	t.saved = true
+	return len(t.l.s.Conv.Messages) - 1
+}
+
+// announce retient l'appel d'outil joint à un tool_call, pour le ranger avec son
+// résultat. `_call` et `_resp` sont des champs internes, retirés ici avant diffusion.
+// Au premier appel d'une réponse, le texte de cette réponse est rangé : c'est son
+// message qui portera les appels (WEB-17).
+func (t *turn) announce(f map[string]any) {
+	call, _ := f["_call"].(map[string]any)
+	resp := f["_resp"]
+	delete(f, "_call")
+	delete(f, "_resp")
+	if call == nil {
+		return
+	}
+	if t.calls == nil || resp != t.respN {
+		t.group, t.calls, t.respN = t.persist(), map[string]map[string]any{}, resp
+	}
+	if id, _ := call["id"].(string); id != "" {
+		t.calls[id] = cloneCall(call)
+	}
+}
+
+// keepResult range un appel d'outil et son résultat dans l'historique, le résultat tel
+// que le modèle l'a reçu mais abrégé (WEB-17). L'historique garde ainsi ce que le modèle
+// a fait : relire des textes collés lui apprend à écrire « c'est fait » sans appeler
+// d'outil. Un résultat sans appel annoncé (compaction) n'y entre pas.
+func (t *turn) keepResult(f map[string]any) {
+	id, _ := f["id"].(string)
+	call := t.calls[id]
+	if call == nil {
+		return
+	}
+	delete(t.calls, id)
+	out, full := f["out_full"].(string)
+	if !full {
+		out, _ = f["preview"].(string)
+	}
+	t.l.mu.Lock()
+	defer t.l.mu.Unlock()
+	t.l.s.Conv.Messages, t.group = storeResult(t.l.s.Conv.Messages, t.group, call, storedResult(out))
+	t.s.save(t.l)
+	t.saved = true
+}
+
+// storeResult ajoute à l'historique un appel d'outil et son résultat. L'appel rejoint le
+// message assistant de sa réponse (index group) tant que seuls des résultats l'en
+// séparent ; sinon il ouvre le sien. Un message tool n'est donc jamais sans son appel,
+// ce qu'un gabarit de chat refuse (400 de llama.cpp). Rend l'historique et l'index du
+// message qui porte l'appel.
+func storeResult(ms []map[string]any, group int, call map[string]any, content string) ([]map[string]any, int) {
+	j := len(ms) - 1
+	for j >= 0 && ms[j]["role"] == "tool" {
+		j--
+	}
+	if j >= 0 && j == group && ms[j]["role"] == "assistant" {
+		// Copie, jamais de modification en place : un clone de l'historique peut être lu
+		// ailleurs au même moment.
+		list, _ := ms[j]["tool_calls"].([]any)
+		m := maps.Clone(ms[j])
+		m["tool_calls"] = append(slices.Clone(list), call)
+		ms[j] = m
+	} else {
+		ms = append(ms, map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}})
+		group = len(ms) - 1
+	}
+	return append(ms, map[string]any{"role": "tool", "tool_call_id": call["id"], "content": content}), group
+}
+
+// storedResultRunes borne un résultat d'outil gardé dans l'historique : le seuil sous
+// lequel la microcompaction laisse un résultat intact (CTX-03).
+const storedResultRunes = 400
+
+const storedResultCut = "\n[… résultat abrégé dans l'historique : relance l'outil si tu as besoin du détail]"
+
+// storedResult abrège un résultat d'outil pour l'historique : son début, puis une ligne
+// qui dit la coupe. Le tour suivant a besoin de voir l'appel et son résultat, pas le
+// détail, que le modèle retrouve en relançant l'outil.
+func storedResult(s string) string {
+	r := []rune(s)
+	if len(r) <= storedResultRunes {
+		return s
+	}
+	return string(r[:storedResultRunes-utf8.RuneCountInString(storedResultCut)]) + storedResultCut
+}
+
+// cloneCall copie un appel d'outil annoncé par la boucle, qui garde le sien.
+func cloneCall(c map[string]any) map[string]any {
+	out := maps.Clone(c)
+	if fn, ok := c["function"].(map[string]any); ok {
+		out["function"] = maps.Clone(fn)
+	}
+	return out
+}
+
+// fromHarness dit si un message de rôle user vient du harnais (recadrage), pas de
+// l'utilisateur.
+func fromHarness(m map[string]any) bool {
+	s, _ := m["content"].(string)
+	return m["role"] == "user" && strings.HasPrefix(s, agent.HarnessPrefix)
 }
 
 // interrupted persiste la réponse partielle puis le marqueur qui la qualifie (le
@@ -713,7 +815,8 @@ func (t *turn) replay(notes []session.Note) {
 		t.s.store.Append(t.l.id, "user", data)
 		t.write(agent.Event{Type: "note", Fields: map[string]any{"text": n.Shown(), "provenance": prov, "handoff_id": n.HandoffID}})
 	}
-	t.answer, t.idx, t.a0 = "", -1, len(t.actions)
+	// La boucle repart : le rang de ses réponses recommence, les appels en attente sont oubliés.
+	t.answer, t.group, t.calls = "", -1, nil
 }
 
 // midNote persiste une note injectée par la boucle à un point d'arrêt (AGT-27) :
@@ -734,7 +837,7 @@ func (t *turn) midNote(e agent.Event) {
 	})
 	t.tl("user", data)
 	t.write(agent.Event{Type: "note", Fields: map[string]any{"text": data["content"], "provenance": prov, "handoff_id": n.HandoffID}})
-	t.answer, t.idx, t.a0 = "", -1, len(t.actions) // la suite ouvre un nouveau segment
+	t.answer, t.group = "", -1 // la suite ouvre un nouveau segment
 }
 
 var artifactExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".svg": true}

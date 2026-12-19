@@ -378,7 +378,7 @@ func (s *server) fork(w http.ResponseWriter, r *http.Request) {
 	}
 	var users []int
 	for i, m := range msgs {
-		if m["role"] == "user" {
+		if m["role"] == "user" && !fromHarness(m) { // un recadrage n'est pas un message affiché
 			users = append(users, i)
 		}
 	}
