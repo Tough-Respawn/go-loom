@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Tough-Respawn/go-loom/internal/permissions"
 )
 
 // scratchProject est le projet uv d'un bac à sable neuf, celui qu'écrit l'ouverture
@@ -70,6 +72,9 @@ func runPython(workspace, scratch string, timeout time.Duration, o PythonOptions
 		return "", Errorf("donne 'code' (le Python à exécuter) ou 'path' (un script .py existant).")
 	case hasCode && path != "":
 		return "", Errorf("donne 'code' OU 'path', pas les deux : 'path' exécute un script existant tel quel.")
+	}
+	if permissions.PythonDenied(code, nil) {
+		return "", Errorf("commande interdite par la politique de sécurité")
 	}
 	pkgs, err := packageList(args["packages"])
 	if err != nil {

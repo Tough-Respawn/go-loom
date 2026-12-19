@@ -67,10 +67,21 @@ var denyList = compileAll(
 	`(^|[;&|(]\s*)format(\.com|\.exe)?\s+[a-z]:`,
 	`\bmkfs`,
 	`\bdd\s+if=`,
-	`\bshutdown\b`,
 	`:\(\)\{`,
 	`git\s+reset\s+--hard\b`,
 	`git\s+clean\s+-[a-z]*f[a-z]*d|git\s+clean\s+-[a-z]*d[a-z]*f`,
+)
+
+// shellDeny : `shutdown` nu ne vaut que pour une commande ; en Python c'est un nom de
+// méthode courant (exécuteur, socket, serveur).
+var shellDeny = compileAll(`\bshutdown\b`)
+
+// pythonDeny : ce que denyList ne peut pas lire dans du code Python.
+// ponytail: détection par motif, contournable (arguments en liste, script passé par
+// `path`, code généré) ; un vrai confinement demanderait un bac à sable.
+var pythonDeny = compileAll(
+	`\bshutdown(\.exe)?\s+[/-][a-z]`,
+	`\brmtree\s*\(`,
 )
 
 // protectedPaths : dossiers système et secrets interdits en écriture (SEC-08).
@@ -115,7 +126,17 @@ func slashes(s string) string { return strings.ReplaceAll(s, `\`, "/") }
 // HardDenied dit si une commande tombe sous la deny-list dure ou un fragment de
 // `extra` (deny_commands), sous-chaîne insensible à la casse (SEC-07).
 func HardDenied(command string, extra []string) bool {
-	return anyMatch(denyList, command) || containsFold(command, extra, func(s string) string { return s })
+	return anyMatch(shellDeny, command) || denied(command, extra)
+}
+
+// PythonDenied applique la même barrière au code de `run_python`, qui n'a pas
+// d'argument `command` (SEC-07).
+func PythonDenied(code string, extra []string) bool {
+	return anyMatch(pythonDeny, code) || denied(code, extra)
+}
+
+func denied(s string, extra []string) bool {
+	return anyMatch(denyList, s) || containsFold(s, extra, func(s string) string { return s })
 }
 
 // ProtectedPath dit si l'écriture vers `p` est interdite : motif dur (SEC-08) ou
@@ -217,7 +238,11 @@ func Evaluate(cfg Config, tool string, args map[string]any) Decision {
 			return Decision{Action: "allow"}
 		}
 		cmd := text(args["command"])
-		if HardDenied(cmd, cfg.DenyCommands) {
+		hard := HardDenied(cmd, cfg.DenyCommands)
+		if tool == "run_python" {
+			hard = PythonDenied(text(args["code"]), cfg.DenyCommands)
+		}
+		if hard {
 			return Decision{"deny", reasonCommand}
 		}
 		return byMode(cfg, func() (bool, string) {

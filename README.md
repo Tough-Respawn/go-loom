@@ -25,7 +25,8 @@ Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, nav
   confirmation ; fichiers, shell, documents, web, calcul, mémoire ; plan et notes gardés
   d'un tour à l'autre et après redémarrage ; `run_python` exécute du Python dans un
   environnement uv propre à chaque session (son bac à sable) : les paquets demandés s'y
-  installent, pas sur la machine, et disparaissent avec la session ;
+  installent, pas sur la machine, et disparaissent avec la session ; son code passe la
+  même deny-list que le shell (`shutil.rmtree` refusé comme `rm -rf`) ;
 - **interface** (Preact + htm sans étape de build, hors ligne) : fil Markdown avec code,
   tableaux et formules, cartes d'outils et de sous-agents, bloc terminal du chargement,
   onglets, console de configuration (réglages et permissions appliqués à chaud), CSP sans

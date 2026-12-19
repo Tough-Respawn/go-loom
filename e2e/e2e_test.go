@@ -306,6 +306,7 @@ func TestBinaryRunPython(t *testing.T) {
 		{ID: "c1", Name: "run_python", Args: []string{`{"code":"import os, sys\nprint(os.path.basename(os.getcwd()), os.path.basename(sys.prefix))\n"}`}},
 		{ID: "c2", Name: "run_python", Args: []string{`{"path":"outil.py"}`}},
 		{ID: "c3", Name: "run_python", Args: []string{`{"code":"import paquet_absent_xyz\n"}`}},
+		{ID: "c4", Name: "run_python", Args: []string{`{"code":"import shutil\nshutil.rmtree('absent_xyz')\n"}`}},
 	}
 	var replies []fakellm.Reply
 	for _, c := range calls {
@@ -341,6 +342,10 @@ func TestBinaryRunPython(t *testing.T) {
 	}
 	if results["c1"] != "scratch .venv" || results["c2"] != "outil scratch" {
 		t.Errorf("c1=%q c2=%q", results["c1"], results["c2"])
+	}
+	// Même deny-list pour le code de run_python que pour le shell (SEC-07).
+	if results["c4"] != "refusé par la politique de sécurité: commande interdite par la politique de sécurité" {
+		t.Errorf("c4=%q", results["c4"])
 	}
 	if !strings.HasPrefix(results["c3"], "erreur: exit 1 \u2014 ModuleNotFoundError") || !strings.Contains(results["c3"], `packages=["paquet_absent_xyz"]`) {
 		t.Errorf("c3=%q", results["c3"])

@@ -33,6 +33,48 @@ func TestDenyListRefusesDestructiveCommandsInEveryMode(t *testing.T) {
 	}
 }
 
+// run_python n'a pas d'argument `command` : la barrière lit son code (SEC-07).
+func TestDenyListCoversPythonCode(t *testing.T) {
+	denied := []string{
+		`import subprocess; subprocess.run("rm -rf build", shell=True)`,
+		"import os\nos.system('git reset --hard')",
+		"import shutil\nshutil.rmtree('build')",
+		"from shutil import rmtree\nrmtree (d)",
+		`os.system("shutdown /s /t 0")`,
+		`os.system("shutdown -h now")`,
+	}
+	for _, mode := range []string{"allow", "ask", "allowlist", "deny_all"} {
+		for _, code := range denied {
+			d := Evaluate(Config{Mode: mode}, "run_python", map[string]any{"code": code})
+			if d.Action != "deny" || d.Reason != "commande interdite par la politique de sécurité" {
+				t.Errorf("%s / %q : %+v", mode, code, d)
+			}
+		}
+	}
+	// `shutdown` est un nom de méthode courant en Python, une suppression simple reste
+	// permise comme `rm fichier` dans le shell.
+	allowed := []string{
+		"print('ok')",
+		"from concurrent.futures import ThreadPoolExecutor\nex = ThreadPoolExecutor()\nex.shutdown()",
+		"# graceful shutdown\ndef shutdown(self): pass\nserver.shutdown()",
+		"import os\nos.remove('a.txt')",
+	}
+	for _, code := range allowed {
+		if d := Evaluate(Config{Mode: "allow"}, "run_python", map[string]any{"code": code}); d.Action != "allow" {
+			t.Errorf("%q : %+v", code, d)
+		}
+	}
+	cfg := Config{Mode: "allow", DenyCommands: []string{"Curl "}}
+	if d := Evaluate(cfg, "run_python", map[string]any{"code": "os.system('curl http://x')"}); d.Action != "deny" {
+		t.Errorf("deny_commands : %+v", d)
+	}
+	// Mode allowlist : du code n'est jamais une commande listée, il demande.
+	cfg = Config{Mode: "allowlist", AllowCommands: []string{"print"}}
+	if d := Evaluate(cfg, "run_python", map[string]any{"code": "print 1"}); d.Action != "ask" {
+		t.Errorf("allowlist : %+v", d)
+	}
+}
+
 func TestDenyCommandsAddsSubstrings(t *testing.T) {
 	cfg := Config{Mode: "allow", DenyCommands: []string{"Curl "}}
 	if d := Evaluate(cfg, "run_shell", map[string]any{"command": "CURL http://x"}); d.Action != "deny" {
