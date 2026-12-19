@@ -137,6 +137,9 @@ func (w *Wizard) Step(msg string) (reply string, choices []string, secret, done,
 		if !strings.EqualFold(msg, "ok") {
 			w.id = msg
 		}
+		if root, ok := w.interrupted(); ok { // même dépôt, même quant, même id : reprise (CAL-23)
+			return w.download(root), nil, false, false, false
+		}
 		if err := w.freeID(w.id); err != "" {
 			return err, []string{"ok"}, false, false, false
 		}
@@ -289,10 +292,34 @@ func (w *Wizard) freeID(id string) string {
 	return ""
 }
 
+// interrupted : racine où un téléchargement du même dépôt et du même quant est resté en
+// plan sous cet id (model.toml tel que /add-model l'a écrit, jamais finalisé).
+func (w *Wizard) interrupted() (string, bool) {
+	if !idRe.MatchString(w.id) {
+		return "", false
+	}
+	want := modelDoc(w.repo, w.pick.Filename, w.pick.SizeMB, w.mmproj).String()
+	for _, root := range w.d.Config().ModelsRoots {
+		b, err := os.ReadFile(filepath.Join(root, "local", "text", w.id, "model.toml"))
+		if err == nil && strings.ReplaceAll(string(b), "\r\n", "\n") == want {
+			return root, true
+		}
+	}
+	return "", false
+}
+
+// downloading : dossiers dont un téléchargement tourne, toutes sessions confondues ; deux
+// téléchargements du même partiel le corrompraient.
+var downloading sync.Map
+
 func (w *Wizard) download(root string) string {
 	dir := filepath.Join(root, "local", "text", w.id)
+	if _, busy := downloading.LoadOrStore(dir, true); busy {
+		return "Un téléchargement est déjà en cours dans " + dir + " : attends sa fin."
+	}
 	if err := WriteModelTOML(dir, w.repo, w.pick.Filename, w.pick.SizeMB, w.mmproj); err != nil {
 		w.state = ""
+		downloading.Delete(dir)
 		return "Écriture du model.toml impossible : " + err.Error()
 	}
 	files := append([]string{}, w.pick.Parts...)
@@ -309,6 +336,7 @@ func (w *Wizard) download(root string) string {
 	w.mu.Unlock()
 	go func() {
 		j.Run(context.Background())
+		downloading.Delete(dir)
 		w.mu.Lock()
 		w.finished, w.mounted = true, j.Mounted
 		w.mu.Unlock()

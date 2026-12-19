@@ -23,13 +23,22 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Client interroge Hugging Face ; Base vide = https://huggingface.co.
 type Client struct {
-	Base string
-	HTTP *http.Client
+	Base       string
+	HTTP       *http.Client
+	RetryPause time.Duration // attente de base entre deux tentatives d'Ensure ; 0 = 5 s
 }
+
+// finalError : échec qu'une nouvelle tentative ne changera pas (refus du serveur,
+// partiel rejeté).
+type finalError struct{ error }
+
+// fetchIdleTries : tentatives de suite sans un octet de plus avant d'abandonner.
+const fetchIdleTries = 6
 
 func (c *Client) base() string {
 	if c.Base == "" {
@@ -375,7 +384,7 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 		fh.Close()
 		os.Remove(part)
 		os.Remove(tag)
-		return fmt.Errorf("%s : fichier partiel supprimé, relance le téléchargement", why)
+		return finalError{fmt.Errorf("%s : fichier partiel supprimé, relance le téléchargement", why)}
 	}
 	have, err := fh.Seek(0, io.SeekEnd)
 	if err != nil {
@@ -414,7 +423,11 @@ func (c *Client) Fetch(ctx context.Context, repo, name, dir string) error {
 			return err
 		}
 	default:
-		return fmt.Errorf("HTTP %d sur %s", resp.StatusCode, req.URL)
+		err := fmt.Errorf("HTTP %d sur %s", resp.StatusCode, req.URL)
+		if resp.StatusCode < 500 { // 5xx : panne passagère du serveur, à retenter
+			return finalError{err}
+		}
+		return err
 	}
 	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		// Validateur fort de la version servie : ETag, sinon Last-Modified.
@@ -464,11 +477,40 @@ func (c *Client) Ensure(ctx context.Context, repo, name, dir string) error {
 	case repo == "":
 		lines = append(lines, "Aucun 'repo' n'est renseigné dans le model.toml : impossible de télécharger. Renseigne-le, ou pose le fichier à la main.")
 	default:
-		if cause = c.Fetch(ctx, repo, name, dir); cause == nil {
-			return nil
+		// Une coupure en cours de transfert (CDN qui ferme le flux, réseau qui tombe) n'est
+		// pas un échec : Fetch reprend le partiel. Une tentative qui avance remet le compteur
+		// à zéro ; abandon après fetchIdleTries tentatives de suite sans un octet de plus.
+		pause := c.RetryPause
+		if pause == 0 {
+			pause = 5 * time.Second
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		size := func() int64 {
+			if fi, err := os.Stat(partial(dir, name)); err == nil {
+				return fi.Size()
+			}
+			return 0
+		}
+		for idle := 0; ; {
+			before := size()
+			if cause = c.Fetch(ctx, repo, name, dir); cause == nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.As(cause, new(finalError)) {
+				break
+			}
+			if size() > before {
+				idle = 0
+			} else if idle++; idle >= fetchIdleTries {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pause * time.Duration(idle+1)):
+			}
 		}
 		lines = append(lines, fmt.Sprintf("Le téléchargement depuis Hugging Face a échoué (repo « %s » : privé, introuvable, ou pas de connexion).", repo))
 	}
@@ -484,12 +526,13 @@ func (c *Client) Ensure(ctx context.Context, repo, name, dir string) error {
 }
 
 // ProgressMB : somme des `.gguf` et `*.incomplete` sous le dossier du modèle
-// (récursif), en Mio entiers (CAL-22).
+// (récursif), en Mio entiers (CAL-22). Taille par os.Stat, jamais par l'entrée de
+// répertoire : NTFS ne la met à jour qu'à la fermeture du fichier en cours d'écriture.
 func ProgressMB(dir string) int {
 	var total int64
 	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".gguf") || strings.HasSuffix(p, ".incomplete")) {
-			if fi, err := d.Info(); err == nil {
+			if fi, err := os.Stat(p); err == nil {
 				total += fi.Size()
 			}
 		}
@@ -516,7 +559,7 @@ func InProgress(dir, filename string, sizeMB int) (Download, bool) {
 	var biggest int64
 	filepath.WalkDir(filepath.Join(dir, ".cache", "huggingface", "download"), func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".incomplete") {
-			if fi, err := d.Info(); err == nil {
+			if fi, err := os.Stat(p); err == nil { // taille réelle, comme ProgressMB
 				biggest = max(biggest, fi.Size())
 			}
 		}

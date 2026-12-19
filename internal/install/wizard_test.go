@@ -115,6 +115,54 @@ func TestWizardLocalDownloadsAndMounts(t *testing.T) { // CAL-52, CAL-22
 	}
 }
 
+// CAL-23 : /add-model relancé sur un téléchargement resté en plan (même dépôt, même
+// quant, même id) le reprend au lieu de refuser l'id ; dossier d'un autre quant : refus ;
+// téléchargement déjà en cours dans ce dossier : refus.
+func TestWizardResumesInterrupted(t *testing.T) {
+	srv := httptest.NewServer(&fakeHF{})
+	defer srv.Close()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "config"), 0o755)
+	w := NewWizard(WizardDeps{Config: wizardConfig(t, root), HF: &hf.Client{Base: srv.URL, HTTP: srv.Client()},
+		Machine: func() Machine {
+			return Machine{VRAMMB: 6144, RAMMB: 32768, Margin: 6144, Context: 16384, Slots: 1, GPU: true}
+		}})
+	w.Step("/add-model local qwen 4b")
+	w.Step("1")
+	w.Step("1")
+	dir := filepath.Join(root, "models", "local", "text", "qwen-4b")
+	WriteModelTOML(dir, "org/Qwen-4B-GGUF", "q-Q8_0.gguf", 1, "")
+	if r, _, _, _, _ := w.Step("ok"); !strings.Contains(r, "existe déjà") {
+		t.Fatalf("dossier d'un autre quant : %q", r)
+	}
+	WriteModelTOML(dir, w.repo, w.pick.Filename, w.pick.SizeMB, w.mmproj)
+	downloading.Store(dir, true)
+	if r, _, _, _, _ := w.Step("ok"); !strings.Contains(r, "déjà en cours") {
+		t.Fatalf("téléchargement en cours ailleurs : %q", r)
+	}
+	downloading.Delete(dir)
+	if r, _, _, _, _ := w.Step("ok"); !strings.Contains(r, "Téléchargement de q-Q4_K_M.gguf") {
+		t.Fatalf("reprise : %q", r)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		busy, status, mounted := w.Status()
+		if !busy {
+			if !mounted {
+				t.Fatalf("fin : %q", status)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("téléchargement bloqué : %q", status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, ok := downloading.Load(dir); ok {
+		t.Fatal("dossier resté marqué en cours")
+	}
+}
+
 // fakeHF : recherche, inventaire, fichiers.
 type fakeHF struct{}
 

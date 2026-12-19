@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeHub sert l'API et les fichiers d'un faux Hugging Face.
@@ -331,12 +332,65 @@ func TestEnsureMessages(t *testing.T) { // MOD-05, CAL-23
 	}
 }
 
+// CAL-23 : une coupure en cours de transfert n'est pas un échec, Ensure reprend le
+// partiel sans rien retransférer ; serveur injoignable : abandon borné, message de CAL-23.
+func TestEnsureResumesAfterCut(t *testing.T) {
+	h, c := newHub(t)
+	c.RetryPause = time.Millisecond
+	body := bytes.Repeat([]byte("0123456789"), 100_000) // 1 Mo
+	h.files["org/m/m.gguf"] = body
+	dir := t.TempDir()
+	h.cutAfter.Store(int64(len(body) * 4 / 10))
+	if err := c.Ensure(context.Background(), "org/m", "m.gguf", dir); err != nil {
+		t.Fatalf("coupure à 40 %% : %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "m.gguf")); !bytes.Equal(got, body) {
+		t.Fatalf("contenu : %d octets", len(got))
+	}
+	if n := h.served.Load(); n != int64(len(body)) {
+		t.Fatalf("reprise : %d octets transférés pour %d", n, len(body))
+	}
+	// Refus du serveur : pas de nouvelle tentative.
+	n := len(h.paths)
+	if err := c.Ensure(context.Background(), "org/absent", "x.gguf", dir); err == nil || len(h.paths) != n+1 {
+		t.Fatalf("404 : %v, %d requêtes", err, len(h.paths)-n)
+	}
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	gone := &Client{Base: dead.URL, RetryPause: time.Millisecond}
+	if err := gone.Ensure(context.Background(), "org/m", "m.gguf", t.TempDir()); err == nil || !strings.Contains(err.Error(), "cause : ") {
+		t.Fatalf("serveur injoignable : %v", err)
+	}
+}
+
 func TestParts(t *testing.T) {
 	if got := Parts("d/m-Q8_0-00001-of-00003.gguf"); strings.Join(got, ",") != "d/m-Q8_0-00001-of-00003.gguf,d/m-Q8_0-00002-of-00003.gguf,d/m-Q8_0-00003-of-00003.gguf" {
 		t.Fatalf("parties : %v", got)
 	}
 	if got := Parts("m.gguf"); len(got) != 1 || got[0] != "m.gguf" {
 		t.Fatalf("une partie : %v", got)
+	}
+}
+
+// Fichier encore ouvert en écriture : NTFS ne met la taille de l'entrée de répertoire à
+// jour qu'à la fermeture, la progression doit lire la taille réelle (CAL-22, MOD-05).
+func TestProgressWhileFileIsOpen(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, ".cache", "huggingface", "download")
+	os.MkdirAll(cache, 0o755)
+	f, err := os.Create(filepath.Join(cache, "a.gguf.incomplete"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(make([]byte, 3<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProgressMB(dir); got != 3 {
+		t.Fatalf("somme, fichier ouvert : %d Mo", got)
+	}
+	if d, ok := InProgress(dir, "a.gguf", 10); !ok || d.DoneMB != 3 {
+		t.Fatalf("en cours, fichier ouvert : %+v %v", d, ok)
 	}
 }
 
