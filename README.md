@@ -165,7 +165,10 @@ dépôts trouvés sont listés (trop gros pour la machine masqués) et se choisi
 numéro, comme dans `/add-model`. Relancé, il ne refait que ce qui manque (journal
 `var/logs/setup.log`). Sans binaire ni modèle local et sans distant, go-loom le propose au
 premier lancement dans un terminal. Dans l'interface, `/add-model` et `/rebench` ajoutent
-et recalibrent un modèle. Quand aucun quant d'un dépôt ne convient à la machine,
+et recalibrent un modèle. Un téléchargement coupé en route (flux fermé par le CDN, réseau
+qui tombe) reprend seul où il s'est arrêté, et n'abandonne qu'après six tentatives de suite
+sans un octet de plus ; s'il échoue quand même, relancer `/add-model` avec le même dépôt,
+le même quant et le même id le reprend au lieu de repartir de zéro. Quand aucun quant d'un dépôt ne convient à la machine,
 l'installeur et `/add-model` proposent jusqu'à trois dépôts de la même famille (réponse
 `a`, `b` ou `c`), en signalant une variante publiée par un tiers. La calibration compare
 les placements des poids et écrit l'élu dans le `model.toml` ; contraintes facultatives

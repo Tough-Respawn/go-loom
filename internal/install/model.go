@@ -39,10 +39,8 @@ func DeriveID(repo string) string {
 
 // WriteModelTOML écrit le model.toml minimal AVANT le téléchargement (une coupure se
 // reprend au premier lancement) et un profile.md vide (CAL-22).
-func WriteModelTOML(dir, repo, filename string, sizeMB int, mmproj string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
+// modelDoc : model.toml minimal d'avant téléchargement (CAL-22).
+func modelDoc(repo, filename string, sizeMB int, mmproj string) *config.Doc {
 	d := config.ParseDoc("# Généré par /add-model — ajuste librement (schéma : MOD-03 de la spec).")
 	d.Set("repo", repo)
 	d.Set("filename", filename)
@@ -50,7 +48,14 @@ func WriteModelTOML(dir, repo, filename string, sizeMB int, mmproj string) error
 	if mmproj != "" {
 		d.Set("mmproj_filename", mmproj)
 	}
-	if err := d.WriteFile(filepath.Join(dir, "model.toml")); err != nil {
+	return d
+}
+
+func WriteModelTOML(dir, repo, filename string, sizeMB int, mmproj string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := modelDoc(repo, filename, sizeMB, mmproj).WriteFile(filepath.Join(dir, "model.toml")); err != nil {
 		return err
 	}
 	stub := filepath.Join(dir, "profile.md")
@@ -208,7 +213,7 @@ func (j *Job) Run(ctx context.Context) {
 		}
 	}()
 	if err != nil {
-		j.Message = fmt.Sprintf("Échec du téléchargement de « %s » :\n%v\nRelance /add-model, ou pose le fichier à la main — la reprise est automatique au premier lancement du modèle.", j.ID, err)
+		j.Message = fmt.Sprintf("Échec du téléchargement de « %s » :\n%v\nRelance /add-model avec le même dépôt, le même quant et le même id : le téléchargement reprend où il s'est arrêté. Ou pose le fichier à la main.", j.ID, err)
 		return
 	}
 	model := weightsPath(j.Dir, j.Files[0])
