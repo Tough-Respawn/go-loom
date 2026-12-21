@@ -2,6 +2,7 @@
 import { html, useState } from '../../../vendor/preact-htm.js';
 import { call, errorOf } from '../../lib/api.js';
 import { loadModels } from '../../state/sessions.js';
+import { ProviderModels, sendKey, slug } from '../ProviderModels.js';
 import { Gate, useFlash, useLoad } from './common.js';
 
 function LocalCard({ m }) {
@@ -36,8 +37,11 @@ function RemoteForm({ initial, editing, done }) {
   const [f, setF] = useState(initial);
   const [status, setStatus] = useState('');
   const field = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  // id déduit du modèle choisi, tant que l'utilisateur ne l'a pas écrit lui-même
+  const pick = (model, info, provider) => setF({ ...f, model, provider, id: editing || (f.id && f.id !== slug(f.model)) ? f.id : slug(model),
+    ...(info ? { context: info.context || '', vision: !!info.vision } : {}) });
   const body = () => {
-    const b = { id: f.id.trim(), base_url: f.base_url.trim(), model: f.model.trim(), vision: f.vision };
+    const b = { id: f.id.trim(), base_url: f.base_url.trim(), model: f.model.trim(), vision: f.vision, provider: f.provider };
     if (f.api_key) b.api_key = f.api_key;
     if (f.context) b.context = Number(f.context);
     return b;
@@ -45,23 +49,23 @@ function RemoteForm({ initial, editing, done }) {
   const test = async () => {
     if (!f.base_url.trim() || !f.model.trim()) return setStatus('base_url et modèle requis');
     setStatus('test en cours…');
-    const r = await call('/models/remote/test', { method: 'POST', json: body() });
+    const r = await sendKey('/models/remote/test', body());
     return setStatus(r.data?.ok ? 'connexion OK' : 'échec : ' + (r.data?.message || errorOf(r)));
   };
   const save = async () => {
     if (!f.id.trim() || !f.base_url.trim() || !f.model.trim()) return setStatus('id, base_url et modèle requis');
     setStatus('enregistrement…');
-    const r = await call('/models/remote', { method: 'POST', json: body() });
+    const r = await sendKey('/models/remote', body());
     if (!r.ok) return setStatus(errorOf(r));
     loadModels();
     return done();
   };
   return html`<div class="card form">
-    <label class="field"><span>Nom affiché (id)</span><input value=${f.id} disabled=${editing} onInput=${field('id')} /></label>
-    <label class="field"><span>base_url</span><input value=${f.base_url} placeholder="https://…/v1" onInput=${field('base_url')} /></label>
+    <${ProviderModels} base=${f.base_url} apiKey=${f.api_key} id=${editing ? f.id : ''} current=${f.model}
+      keyHint=${editing && initial.key_hint ? `clé actuelle ${initial.key_hint}, vide = inchangée` : ''}
+      onChange=${(x) => setF({ ...f, ...x })} onPick=${pick} />
     <label class="field"><span>Modèle côté provider</span><input value=${f.model} onInput=${field('model')} /></label>
-    <label class="field"><span>Clé API</span><input type="password" value=${f.api_key} autocomplete="off"
-      placeholder=${editing && initial.key_hint ? `clé actuelle ${initial.key_hint}, vide = inchangée` : ''} onInput=${field('api_key')} /></label>
+    <label class="field"><span>Nom affiché (id)</span><input value=${f.id} disabled=${editing} onInput=${field('id')} /></label>
     <label class="field"><span>Contexte (doc officielle)</span><input type="number" value=${f.context} onInput=${field('context')} /></label>
     <label class="check"><input type="checkbox" checked=${f.vision} onChange=${field('vision')} /> vision</label>
     <div class="row-actions"><button type="button" class="btn ghost" onClick=${test}>Tester</button>

@@ -237,6 +237,7 @@ func TestBinaryPluginStore(t *testing.T) {
 // Le binaire de test sert aussi de faux serveur MCP (mcptest).
 func TestMain(m *testing.M) {
 	mcptest.Main()
+	os.Setenv("LOOM_CATALOG_URL", "off") // aucun test ne dépend de models.dev
 	os.Exit(m.Run())
 }
 

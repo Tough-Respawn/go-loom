@@ -1,6 +1,7 @@
 // Onglets « Commun à tous les systèmes » et « Propre à cette machine » (UI-65, CFG-13).
 import { html, useState } from '../../../vendor/preact-htm.js';
 import { call, errorOf } from '../../lib/api.js';
+import { secret } from '../../lib/secret.js';
 import { Gate, useFlash, useLoad } from './common.js';
 
 function Control({ p, save }) {
@@ -11,8 +12,8 @@ function Control({ p, save }) {
     return html`<select value=${v ?? ''} onChange=${(e) => save(e.target.value)} ...${common}>
       ${(p.options || []).map((o) => html`<option value=${o}>${o}</option>`)}</select>`;
   }
-  const type = p.type === 'int' ? 'number' : p.type === 'secret' ? 'password' : 'text';
-  return html`<input type=${type} value=${p.type === 'secret' ? '' : v ?? ''} placeholder=${v == null ? 'auto' : p.type === 'secret' && v ? '••••' : ''}
+  const kind = p.type === 'secret' ? secret() : { type: p.type === 'int' ? 'number' : 'text' };
+  return html`<input ...${kind} value=${p.type === 'secret' ? '' : v ?? ''} placeholder=${v == null ? 'auto' : p.type === 'secret' && v ? '••••' : ''}
     onChange=${(e) => save(e.target.value)} ...${common} />`;
 }
 

@@ -209,6 +209,29 @@ api_key_env = "MA_CLE"                 # facultatif : variable qui porte la clé
 strong = false                         # petit modèle : prompt complet de Loom
 ```
 
+Plus simple : dans l'interface, « + modèle d'un fournisseur… » en bas du sélecteur de
+modèle (ou Configuration > Modèles distants). La liste des fournisseurs et de leurs
+modèles vient de [models.dev](https://models.dev), téléchargée à l'ouverture de cette
+fenêtre (seulement si elle a changé) et gardée dans `var/cache/` pour le hors-ligne. Un
+clic sur un modèle l'essaie par un court message, puis crée le distant avec son contexte,
+sa vision et ses prix. Dès que la clé est utilisable, la liste vient du fournisseur
+lui-même, et ce qu'il publie prime sur models.dev. Une adresse libre reste possible.
+
+- Clé : collée, ou lue dans la variable du fournisseur (`OPENAI_API_KEY`...) au lancement de
+  go-loom.
+- Destinataire : l'adresse vient d'un catalogue tenu par des tiers, donc go-loom demande un
+  accord avant d'y envoyer une clé, une fois par clé et par adresse
+  (`var/key-approvals.json`). Il montre le domaine, le certificat (et l'entreprise si elle y
+  figure) et la date de création du domaine (registre public, via `rdap.org`). Ce sont des
+  indices : la vraie vérification est que ce domaine soit celui du site où la clé a été
+  créée. Une redirection vers un autre hôte n'est jamais suivie.
+- L'adresse est figée dans `model.toml` : un changement du catalogue n'y touche pas.
+- Quelques fournisseurs n'ont pas d'adresse compatible OpenAI au catalogue (Azure, Bedrock,
+  Cerebras...) : elle est à saisir d'après leur documentation. go-loom ne parle que l'API
+  OpenAI Chat Completions.
+- `LOOM_CATALOG_URL` : autre source au même format, ou `off` pour ne rien télécharger
+  (restent OpenAI, Anthropic, Google, Mistral, xAI, Groq et l'adresse libre).
+
 Un modèle local se déclare dans `models/local/text/<id>/model.toml` (schéma complet :
 spec MOD-03) ; il est servi par `llama-server` sur
 `127.0.0.1:<[server] port>`, que go-loom lance au premier message et arrête avec lui

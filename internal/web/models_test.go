@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -138,6 +139,225 @@ func TestRemoteTestKeepsKeyOnItsBaseURL(t *testing.T) {
 	postJSON(h, "/models/remote/test", `{"id": "t1", "base_url": "`+own.URL+`", "model": "m"}`)
 	if *ownAuth != "Bearer sk-abcd1234" {
 		t.Fatalf("clé non reprise vers son base_url : %q", *ownAuth)
+	}
+}
+
+// UI-61, WEB-49 : la clé d'un fournisseur du catalogue vient de sa variable, et ne part que
+// vers son adresse, sur demande ; la variable, le contexte, la vision et les prix suivent le
+// modèle à l'enregistrement, sans écraser un réglage.
+func TestRemoteProviderCatalogue(t *testing.T) {
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api.json" {
+			fmt.Fprintf(w, `{"t": {"name": "Test", "api": "http://%s/v1", "env": ["LOOM_TEST_PROVIDER_API_KEY"], "models": {
+				"alpha": {"tool_call": true, "modalities": {"input": ["text", "image"], "output": ["text"]}, "limit": {"context": 64000}, "cost": {"input": 1.5, "output": 6}}}}}`, r.Host)
+			return
+		}
+		auth = append(auth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		w.Write([]byte(`{"data":[{"id":"zeta"},{"id":"alpha"}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("LOOM_CATALOG_URL", srv.URL+"/api.json")
+	t.Setenv("LOOM_TEST_PROVIDER_API_KEY", "sk-env-5678")
+	h, root := adminServer(t, nil, nil)
+
+	rec := get(h, "/models/providers")
+	if strings.Contains(rec.Body.String(), "sk-env-5678") {
+		t.Fatalf("valeur de la variable exposée : %s", rec.Body)
+	}
+	var got struct {
+		Providers []map[string]any
+		Warning   string
+	}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	last := got.Providers[len(got.Providers)-1]
+	if got.Warning != "" || last["id"] != "t" || last["key_env"] != "LOOM_TEST_PROVIDER_API_KEY" || last["key_set"] != true || last["approved"] != false || last["models"] != 1.0 {
+		t.Fatalf("catalogue : %q %v", got.Warning, last)
+	}
+	if b := get(h, "/models/providers/t").Body.String(); !strings.Contains(b, `"id":"alpha","context":64000`) {
+		t.Fatalf("modèles du catalogue : %s", b)
+	}
+	if rec := get(h, "/models/providers/inconnu"); rec.Code != http.StatusNotFound {
+		t.Fatalf("fournisseur inconnu : %d", rec.Code)
+	}
+	if len(auth) != 0 {
+		t.Fatalf("fournisseur appelé sans demande : %q", auth)
+	}
+
+	// Adresse donnée par un tiers : ni liste, ni essai, ni distant avant l'accord.
+	for route, body := range map[string]string{
+		"/models/remote/list": `{"base_url": "` + srv.URL + `/v1/"}`,
+		"/models/remote/test": `{"base_url": "` + srv.URL + `/v1", "model": "alpha", "api_key": "sk-collee"}`,
+		"/models/remote":      `{"id": "p1", "base_url": "` + srv.URL + `/v1", "model": "alpha"}`,
+	} {
+		rec := postJSON(h, route, body)
+		c, _ := decodeJSON(t, rec)["confirm"].(map[string]any)
+		if rec.Code != http.StatusConflict || c["provider"] != "t" || c["base_url"] != srv.URL+"/v1" || c["domain"] != "127.0.0.1" {
+			t.Fatalf("%s sans accord : %d %s", route, rec.Code, rec.Body)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "remote", "p1")); err == nil || len(auth) != 0 {
+		t.Fatalf("clé ou distant parti sans accord : %q", auth)
+	}
+	approve := func(base, env string) int {
+		return postJSON(h, "/models/providers/approve", `{"provider": "t", "base_url": "`+base+`", "key_env": "`+env+`"}`).Code
+	}
+	if approve("https://autre.example/v1", "LOOM_TEST_PROVIDER_API_KEY") != http.StatusConflict || approve(srv.URL+"/v1", "PATH_KEY") != http.StatusConflict {
+		t.Fatal("accord enregistré pour un couple absent du catalogue")
+	}
+	if approve(srv.URL+"/v1", "LOOM_TEST_PROVIDER_API_KEY") != 200 {
+		t.Fatal("accord refusé")
+	}
+	// L'accord vaut pour la variable, pas pour une clé collée.
+	if rec := postJSON(h, "/models/remote/list", `{"base_url": "`+srv.URL+`/v1", "api_key": "sk-collee"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("clé collée sans accord : %d", rec.Code)
+	}
+
+	list := decodeJSON(t, postJSON(h, "/models/remote/list", `{"base_url": "`+srv.URL+`/v1/"}`))
+	if list["ok"] != true || strings.Join(toStrings(list["models"]), ",") != "alpha,zeta" {
+		t.Fatalf("liste : %v", list)
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, "AUTRE "+r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer other.Close()
+	if l := decodeJSON(t, postJSON(h, "/models/remote/list", `{"base_url": "`+other.URL+`/v1", "provider": "t", "api_key_env": "LOOM_TEST_PROVIDER_API_KEY"}`)); l["ok"] != false {
+		t.Fatalf("liste en échec : %v", l)
+	}
+	if want := []string{"GET /v1/models Bearer sk-env-5678", "AUTRE "}; strings.Join(auth, "|") != strings.Join(want, "|") {
+		t.Fatalf("en-têtes : %q, attendu %q", auth, want)
+	}
+
+	save := func(body string) string {
+		t.Helper()
+		if rec := postJSON(h, "/models/remote", body); rec.Code != 200 {
+			t.Fatalf("enregistrement : %d %s", rec.Code, rec.Body)
+		}
+		b, _ := os.ReadFile(filepath.Join(root, "models", "remote", "p1", "model.toml"))
+		return string(b)
+	}
+	has := func(toml string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(toml, w) {
+				t.Fatalf("model.toml sans %q :\n%s", w, toml)
+			}
+		}
+	}
+	toml := save(`{"id": "p1", "base_url": "` + srv.URL + `/v1", "model": "alpha"}`)
+	has(toml, `api_key_env = "LOOM_TEST_PROVIDER_API_KEY"`, "context = 64000", "vision = true", "price_in = 1.5", "price_out = 6.0")
+	if strings.Contains(toml, "sk-env") || strings.Contains(toml, "price_cached") {
+		t.Fatalf("model.toml : %s", toml)
+	}
+	if m, _ := h.(*server).remoteDef("p1"); m.APIKey != "sk-env-5678" {
+		t.Fatalf("clé du distant monté : %q", m.APIKey)
+	}
+	// Réglage à la main gardé quand ni le modèle ni l'adresse ne changent.
+	has(save(`{"id": "p1", "base_url": "`+srv.URL+`/v1", "model": "alpha", "context": 32000}`), "context = 32000", "price_in = 1.5")
+	if approve(srv.URL+"/v1", "") != 200 {
+		t.Fatal("accord refusé")
+	}
+	// Clé collée puis autre hôte : ni la clé, ni la variable, ni les prix ne suivent.
+	has(save(`{"id": "p1", "base_url": "`+srv.URL+`/v1", "model": "alpha", "api_key": "sk-collee"}`), "sk-collee")
+	toml = save(`{"id": "p1", "base_url": "` + other.URL + `/v1", "model": "alpha"}`)
+	if m, _ := h.(*server).remoteDef("p1"); m.APIKey != "" || strings.Contains(toml, "sk-collee") || strings.Contains(toml, "price_in") {
+		t.Fatalf("la clé ou le prix suit vers une autre adresse : %q\n%s", m.APIKey, toml)
+	}
+	// Adresse saisie : la fiche vient du fournisseur nommé, jamais sa clé.
+	toml = save(`{"id": "p1", "base_url": "` + other.URL + `/v2", "model": "alpha", "provider": "t"}`)
+	has(toml, "price_in = 1.5")
+	if strings.Contains(toml, "api_key") {
+		t.Fatalf("clé rattachée à une adresse saisie :\n%s", toml)
+	}
+}
+
+// UI-61 : ce que le fournisseur publie prime sur le catalogue ; l'essai d'un modèle qui
+// refuse max_tokens est repris avec max_completion_tokens.
+func TestRemoteLiveFactsAndTrial(t *testing.T) {
+	var limits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api.json":
+			fmt.Fprintf(w, `{"t": {"name": "Test", "api": "http://%s/v1", "env": [], "models": {
+				"m": {"modalities": {"input": ["text"], "output": ["text"]}, "limit": {"context": 1000}, "cost": {"input": 9, "output": 9, "cache_read": 9}}}}}`, r.Host)
+		case "/v1/models":
+			w.Write([]byte(`{"data":[{"id":"m","context_length":64000,"architecture":{"input_modalities":["text","image"]},"pricing":{"prompt":"0.0000006","completion":"0.000003"}}]}`))
+		default:
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), `"max_tokens"`) {
+				limits = append(limits, "max_tokens")
+				http.Error(w, `{"error":"Unsupported parameter: 'max_tokens'"}`, http.StatusBadRequest)
+				return
+			}
+			limits = append(limits, "max_completion_tokens")
+			w.Write([]byte(`{"choices":[]}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LOOM_CATALOG_URL", srv.URL+"/api.json")
+	h, root := adminServer(t, nil, nil)
+	get(h, "/models/providers")
+	if r := decodeJSON(t, postJSON(h, "/models/remote/test", `{"base_url": "`+srv.URL+`/v1", "model": "m"}`)); r["ok"] != true || strings.Join(limits, ",") != "max_tokens,max_completion_tokens" {
+		t.Fatalf("essai : %v %v", r, limits)
+	}
+	if rec := postJSON(h, "/models/remote", `{"id": "p1", "base_url": "`+srv.URL+`/v1", "model": "m"}`); rec.Code != 200 {
+		t.Fatalf("création : %d %s", rec.Code, rec.Body)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "models", "remote", "p1", "model.toml"))
+	for _, want := range []string{"context = 64000", "vision = true", "price_in = 0.6", "price_out = 3.0"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("model.toml sans %q :\n%s", want, b)
+		}
+	}
+	if strings.Contains(string(b), "price_cached") {
+		t.Errorf("prix du cache repris d'une autre source :\n%s", b)
+	}
+}
+
+// UI-61 : l'identité du destinataire vient de son certificat et du registre des domaines,
+// sans qu'aucune clé ne parte.
+func TestProviderIdentity(t *testing.T) {
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/deepseek.com" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"events":[{"eventAction":"expiration","eventDate":"2030-01-01T00:00:00Z"},{"eventAction":"registration","eventDate":"2000-08-13T10:00:00Z"}]}`))
+	}))
+	defer reg.Close()
+	saved := rdapURL
+	t.Cleanup(func() { rdapURL = saved })
+	rdapURL = reg.URL + "/"
+	if d := domainOf("https://api.deepseek.com/v1"); d != "deepseek.com" || createdOn(t.Context(), d) != "2000-08-13" {
+		t.Fatalf("domaine %q", d)
+	}
+	if domainOf("https://deepseek.com.evil.co.uk/v1") != "evil.co.uk" || domainOf("http://127.0.0.1:1/v1") != "127.0.0.1" {
+		t.Fatal("domaine enregistré mal lu")
+	}
+	if createdOn(t.Context(), "inconnu.example") != "" {
+		t.Fatal("date inventée")
+	}
+	fake := httptest.NewTLSServer(http.NotFoundHandler()) // certificat signé par personne
+	defer fake.Close()
+	if ok, _, fail := certOf(t.Context(), fake.URL); ok || fail == "" {
+		t.Fatal("certificat non reconnu accepté")
+	}
+}
+
+// WEB-49 : une adresse à trous ou sans hôte est refusée avant tout appel ou écriture.
+func TestRemoteRejectsBadURL(t *testing.T) {
+	h, root := adminServer(t, nil, nil)
+	for _, u := range []string{"https://${COMPTE}.example/v1", "api.example/v1", "ftp://x/v1", "https://a b/v1"} {
+		body := `{"id": "p1", "model": "m", "base_url": "` + u + `"}`
+		for _, route := range []string{"/models/remote/test", "/models/remote/list", "/models/remote"} {
+			if rec := postJSON(h, route, body); rec.Code != http.StatusBadRequest {
+				t.Errorf("%s %s : %d %s", route, u, rec.Code, rec.Body)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "remote", "p1")); err == nil {
+		t.Error("distant écrit malgré l'adresse refusée")
 	}
 }
 
