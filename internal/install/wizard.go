@@ -2,9 +2,7 @@ package install
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 )
 
@@ -381,7 +380,8 @@ func (w *Wizard) remoteKey(answer string) (string, []string, bool) {
 	default:
 		w.key = answer
 	}
-	w.state, w.models = "model", listModels(w.url, w.key)
+	w.state = "model"
+	w.models, _ = llm.ListModels(w.url, w.key)
 	if len(w.models) == 0 {
 		return "Liste des modèles indisponible : tape le nom du modèle chez le fournisseur.", nil, false
 	}
@@ -390,36 +390,6 @@ func (w *Wizard) remoteKey(answer string) (string, []string, bool) {
 		shown = shown[:30]
 	}
 	return "Modèle chez le fournisseur (numéro ou nom) :", shown, false
-}
-
-// listModels : GET <base>/models, clé en Bearer, 10 s ; ids triés (CAL-51).
-func listModels(base, key string) []string {
-	req, err := http.NewRequest(http.MethodGet, base+"/models", nil)
-	if err != nil {
-		return nil
-	}
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	var body struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&body) != nil {
-		return nil
-	}
-	var ids []string
-	for _, d := range body.Data {
-		ids = append(ids, d.ID)
-	}
-	sort.Strings(ids)
-	return ids
 }
 
 func (w *Wizard) remoteSave(answer string) (string, []string, bool, bool, bool) {

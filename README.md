@@ -209,6 +209,13 @@ api_key_env = "MA_CLE"                 # facultatif : variable qui porte la clé
 strong = false                         # petit modèle : prompt complet de Loom
 ```
 
+Plus simple : dans l'interface, « + modèle d'un fournisseur… » en bas du sélecteur de
+modèle (ou Configuration > Modèles distants). On choisit un fournisseur du catalogue
+intégré (OpenAI, Anthropic, Google Gemini, Mistral, DeepSeek, Qwen Token Plan, Kimi, xAI,
+Groq, OpenRouter) ou une adresse libre ; go-loom lit sa liste de modèles, et un clic crée
+le distant. Sans clé collée, celle du fournisseur vient de sa variable d'environnement
+(`OPENAI_API_KEY`...), lue au lancement de go-loom et envoyée à sa seule adresse.
+
 Un modèle local se déclare dans `models/local/text/<id>/model.toml` (schéma complet :
 spec MOD-03) ; il est servi par `llama-server` sur
 `127.0.0.1:<[server] port>`, que go-loom lance au premier message et arrête avec lui

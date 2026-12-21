@@ -19,6 +19,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
+	"github.com/Tough-Respawn/go-loom/internal/llm"
 	"github.com/Tough-Respawn/go-loom/internal/runtime"
 	"github.com/Tough-Respawn/go-loom/internal/sysmon"
 )
@@ -116,9 +117,10 @@ func (s *server) adminRoutes() {
 	m.HandleFunc("GET /models/local", s.localModels)
 	m.HandleFunc("POST /models/local/set", s.localSet)
 	m.HandleFunc("GET /models/config", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"remotes": s.remotesJSON(), "models": s.modelsJSON()})
+		writeJSON(w, http.StatusOK, map[string]any{"remotes": s.remotesJSON(), "models": s.modelsJSON(), "providers": providersJSON()})
 	})
 	m.HandleFunc("POST /models/remote/test", s.remoteTest)
+	m.HandleFunc("POST /models/remote/list", s.remoteList)
 	m.HandleFunc("POST /models/remote", s.remoteSave)
 	m.HandleFunc("DELETE /models/remote/{mid}", s.remoteDelete)
 	m.HandleFunc("GET /models/removable", s.removable)
@@ -433,12 +435,7 @@ func (s *server) remoteTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "base_url et model requis"})
 		return
 	}
-	key := req.APIKey
-	if key == "" { // clé enregistrée : vers son propre base_url seulement (fuite sinon)
-		if m, ok := s.remoteDef(req.ID); ok && cleanURL(m.BaseURL) == cleanURL(req.BaseURL) {
-			key = m.APIKey
-		}
-	}
+	key := s.remoteKey(req.ID, req.BaseURL, req.APIKey)
 	body, _ := json.Marshal(map[string]any{"model": req.Model, "max_tokens": 1, "messages": []any{map[string]any{"role": "user", "content": "ping"}}})
 	hr, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, cleanURL(req.BaseURL)+"/chat/completions", bytes.NewReader(body))
 	hr.Header.Set("Content-Type", "application/json")
@@ -457,6 +454,51 @@ func (s *server) remoteTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "le modèle « " + req.Model + " » répond."})
+}
+
+// remoteKey : clé collée, sinon celle du distant id s'il vise déjà ce base_url, sinon la
+// variable du fournisseur du catalogue à cette adresse. Le client ne nomme jamais la
+// variable : une clé ne part jamais vers une autre adresse que la sienne.
+func (s *server) remoteKey(id, base, pasted string) string {
+	if pasted != "" {
+		return pasted
+	}
+	if m, ok := s.remoteDef(id); ok && m.APIKey != "" && cleanURL(m.BaseURL) == cleanURL(base) {
+		return m.APIKey
+	}
+	if p, ok := config.ProviderAt(base); ok {
+		return os.Getenv(p.KeyEnv)
+	}
+	return ""
+}
+
+// providersJSON : le catalogue, avec la présence (jamais la valeur) de chaque variable.
+func providersJSON() []map[string]any {
+	out := []map[string]any{}
+	for _, p := range config.Providers {
+		out = append(out, map[string]any{"id": p.ID, "label": p.Label, "base_url": p.BaseURL, "key_env": p.KeyEnv, "key_set": os.Getenv(p.KeyEnv) != ""})
+	}
+	return out
+}
+
+// remoteList : modèles proposés par le fournisseur, GET <base_url>/models (UI-61).
+func (s *server) remoteList(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BaseURL string `json:"base_url"`
+		ID      string `json:"id"`
+		APIKey  string `json:"api_key"`
+	}
+	json.NewDecoder(r.Body).Decode(&req)
+	if cleanURL(req.BaseURL) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "base_url requis"})
+		return
+	}
+	ids, err := llm.ListModels(cleanURL(req.BaseURL), s.remoteKey(req.ID, req.BaseURL, req.APIKey))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": append([]string{}, ids...)})
 }
 
 // remoteSave crée ou édite un distant, puis le monte sans redémarrage ; la clé ne
@@ -501,8 +543,15 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		doc = config.ParseDoc("")
 	}
+	old, _ := s.remoteDef(req.ID)
 	doc.Set("base_url", cleanURL(req.BaseURL))
 	doc.Set("model", strings.TrimSpace(req.Model))
+	// La variable de clé suit l'adresse : jamais la clé d'un fournisseur vers un autre.
+	if p, ok := config.ProviderAt(req.BaseURL); ok {
+		doc.Set("api_key_env", p.KeyEnv)
+	} else if _, was := config.ProviderAt(old.BaseURL); was {
+		doc.Set("api_key_env", "")
+	}
 	if req.APIKey != "" {
 		doc.Set("api_key", req.APIKey)
 	}

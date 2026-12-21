@@ -2,6 +2,7 @@
 import { html, useState } from '../../../vendor/preact-htm.js';
 import { call, errorOf } from '../../lib/api.js';
 import { loadModels } from '../../state/sessions.js';
+import { ProviderModels, slug } from '../ProviderModels.js';
 import { Gate, useFlash, useLoad } from './common.js';
 
 function LocalCard({ m }) {
@@ -32,10 +33,12 @@ export function LocalModels() {
 
 const EMPTY = { id: '', base_url: '', model: '', api_key: '', context: '', vision: false };
 
-function RemoteForm({ initial, editing, done }) {
+function RemoteForm({ initial, editing, done, providers }) {
   const [f, setF] = useState(initial);
   const [status, setStatus] = useState('');
   const field = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  // id déduit du modèle choisi, tant que l'utilisateur ne l'a pas écrit lui-même
+  const pick = (model) => setF({ ...f, model, id: editing || (f.id && f.id !== slug(f.model)) ? f.id : slug(model) });
   const body = () => {
     const b = { id: f.id.trim(), base_url: f.base_url.trim(), model: f.model.trim(), vision: f.vision };
     if (f.api_key) b.api_key = f.api_key;
@@ -57,11 +60,11 @@ function RemoteForm({ initial, editing, done }) {
     return done();
   };
   return html`<div class="card form">
-    <label class="field"><span>Nom affiché (id)</span><input value=${f.id} disabled=${editing} onInput=${field('id')} /></label>
-    <label class="field"><span>base_url</span><input value=${f.base_url} placeholder="https://…/v1" onInput=${field('base_url')} /></label>
+    <${ProviderModels} providers=${providers} base=${f.base_url} apiKey=${f.api_key} id=${editing ? f.id : ''} current=${f.model}
+      keyHint=${editing && initial.key_hint ? `clé actuelle ${initial.key_hint}, vide = inchangée` : ''}
+      onChange=${(x) => setF({ ...f, ...x })} onPick=${pick} />
     <label class="field"><span>Modèle côté provider</span><input value=${f.model} onInput=${field('model')} /></label>
-    <label class="field"><span>Clé API</span><input type="password" value=${f.api_key} autocomplete="off"
-      placeholder=${editing && initial.key_hint ? `clé actuelle ${initial.key_hint}, vide = inchangée` : ''} onInput=${field('api_key')} /></label>
+    <label class="field"><span>Nom affiché (id)</span><input value=${f.id} disabled=${editing} onInput=${field('id')} /></label>
     <label class="field"><span>Contexte (doc officielle)</span><input type="number" value=${f.context} onInput=${field('context')} /></label>
     <label class="check"><input type="checkbox" checked=${f.vision} onChange=${field('vision')} /> vision</label>
     <div class="row-actions"><button type="button" class="btn ghost" onClick=${test}>Tester</button>
@@ -94,6 +97,6 @@ export function RemoteModels() {
             <button type="button" class="btn-mini" onClick=${() => setConfirm(m.id)}>Supprimer</button>`}
       </div>`) : html`<p class="muted">aucun modèle distant</p>`}
       ${err ? html`<p class="error-text small">${err}</p>` : null}
-      ${form ? html`<${RemoteForm} initial=${form} editing=${!!form.editing} done=${close} />`
+      ${form ? html`<${RemoteForm} initial=${form} editing=${!!form.editing} done=${close} providers=${d.providers || []} />`
         : html`<button type="button" class="btn" onClick=${() => setForm(EMPTY)}>+ Ajouter un modèle distant</button>`}`}<//>`;
 }

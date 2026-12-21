@@ -250,6 +250,24 @@ func TestManageShowsModelIDs(t *testing.T) {
 		&& r.textContent.includes('distant, fake-model'))`, "id du distant en gras, suivi de sa description")
 }
 
+// UI-61 : « + modèle d'un fournisseur… » du sélecteur ouvre la liste des modèles du
+// fournisseur ; un clic crée le distant et l'utilise, sans passer par la configuration.
+func TestPickModelFromProvider(t *testing.T) {
+	fake := fakellm.Start()
+	defer fake.Close()
+	ctx, _ := openUI(t, fake)
+	waitJS(t, ctx, `(() => { const s = document.querySelector('.model-select'); const o = [...(s?.options || [])].find((o) => o.textContent.includes('fournisseur'));
+		if (!o) return false; s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`, "entrée « fournisseur » du sélecteur")
+	// Adresse libre : le faux serveur sert /v1/models ({"data":[{"id":"fake"}]}).
+	waitJS(t, ctx, fmt.Sprintf(`(() => { const i = document.querySelector('.provider-pick input[placeholder^="https"]'); if (!i) return false;
+		i.value = %q; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`, fake.URL), "fenêtre du fournisseur, adresse libre")
+	clickText(t, ctx, "Récupérer les modèles")
+	waitJS(t, ctx, `(() => { const b = [...document.querySelectorAll('.model-pick')].find((b) => b.textContent === 'fake'); if (!b) return false;
+		b.click(); return true; })()`, "modèle « fake » listé")
+	// L'id « fake » est déjà un autre distant (fake-model) : le nouveau prend « fake-2 ».
+	waitJS(t, ctx, `!document.querySelector('.provider-pick') && document.querySelector('.model-select')?.value === 'fake-2'`, "distant fake-2 créé et choisi")
+}
+
 // UI-57, WEB-52 : le moniteur affiche la RAM (octets) et la VRAM (Mo) en Go, une décimale.
 func TestMonitorShowsGigabytes(t *testing.T) {
 	root, bin := t.TempDir(), buildBinary(t)

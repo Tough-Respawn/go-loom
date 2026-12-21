@@ -6,6 +6,7 @@ import { addImages } from './js/components/Composer.js';
 import { Console } from './js/components/console/Console.js';
 import { Header } from './js/components/Header.js';
 import { Menu, Shortcuts, Toasts } from './js/components/Overlays.js';
+import { ProviderPick } from './js/components/ProviderModels.js';
 import { focusPane } from './js/components/Pane.js';
 import { Panes } from './js/components/Panes.js';
 import { Sidebar } from './js/components/Sidebar.js';
@@ -31,6 +32,7 @@ function App() {
     <${Menu} />
     ${S.modal === 'keys' ? html`<${Shortcuts} />` : null}
     ${S.modal === 'console' ? html`<${Console} />` : null}
+    ${S.modal === 'provider' ? html`<${ProviderPick} />` : null}
     ${S.drawer ? html`<${SkillDrawer} key=${S.drawer.name || 'new'} />` : null}
   </div>`;
 }

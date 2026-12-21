@@ -6,6 +6,7 @@ import { setModel } from '../state/sessions.js';
 import { emit, focusedTab, S } from '../state/store.js';
 
 const ORDER = { local: 0, image: 1, video: 2 };
+const PICK = '+fournisseur'; // « + » : jamais dans un id de modèle ; ouvre ProviderPick
 
 export function ModelSelect() {
   const tab = focusedTab();
@@ -15,7 +16,8 @@ export function ModelSelect() {
   const curKind = kindOf(S.models.find((m) => m.id === current));
   const change = (e) => {
     const id = e.target.value;
-    if (tab) setModel(tab, id);
+    if (id === PICK) { S.modal = 'provider'; emit(); }
+    else if (tab) setModel(tab, id);
     else { S.defaultModel = id; emit(); }
     e.target.value = current; // reflète le serveur, pas la liste (UI-55)
   };
@@ -26,6 +28,7 @@ export function ModelSelect() {
       title=${S.modelsMissing ? 'Liste complète indisponible : GET /models/config absent du serveur' : current}>
     ${current && !S.models.some((m) => m.id === current) ? html`<option value=${current}>${current}</option>` : null}
     ${group('sur cette machine', machine)}${group('distant (API)', remote)}
+    <option value=${PICK}>+ modèle d'un fournisseur…</option>
   </select>`;
 }
 
