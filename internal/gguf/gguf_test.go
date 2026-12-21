@@ -155,6 +155,29 @@ func TestReadLocalMoE(t *testing.T) { // CAL-26
 	}
 }
 
+// CAL-17 : une couche à `head_count_kv` nul (récurrente) n'a pas de cache KV, même si
+// elle porte des tenseurs attn_k et attn_v.
+func TestSummarySkipsLayersWithoutKV(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path, build([]kv{
+		{"general.architecture", 8, 0, "hybride"},
+		{"hybride.embedding_length", 4, 0, 64},
+		{"hybride.attention.head_count_kv", 9, 4, []any{0, 1}},
+	}, []tensor{
+		{"blk.0.attn_k.weight", []uint64{64, 9000}, 8, 300},
+		{"blk.0.attn_v.weight", []uint64{64, 9000}, 8, 300},
+		{"blk.1.attn_k.weight", []uint64{64, 32}, 8, 300},
+		{"blk.1.attn_v.weight", []uint64{64, 32}, 8, 300},
+	}), 0o644)
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := f.Summary(); s.KVPerToken != 64 {
+		t.Fatalf("KV par token : %d, 64 attendu (couche 1 seule)", s.KVPerToken)
+	}
+}
+
 // TestLazyTable : la table par couche (engram de qwen4exp) a sa propre famille et se
 // compte sur toutes les parties, là où Unsloth la range (dernière partie seule).
 func TestLazyTable(t *testing.T) {

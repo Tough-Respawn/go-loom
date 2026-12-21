@@ -263,6 +263,7 @@ var kvRe = regexp.MustCompile(`^blk\.(\d+)\.attn_[kv]\.weight$`)
 func (f *File) Summary() Summary {
 	m := f.Meta()
 	s := Summary{ExpertCount: m.ExpertCount, ExpertUsed: m.ExpertUsed, SWAWindow: m.SlidingWindow}
+	heads, _ := f.KV[m.Architecture+".attention.head_count_kv"].([]any)
 	var total, exp, emb uint64
 	hasOutput, unknown := false, map[uint32]bool{}
 	for _, t := range f.Tensors {
@@ -282,6 +283,9 @@ func (f *File) Summary() Summary {
 		}
 		if mm := kvRe.FindStringSubmatch(t.Name); mm != nil && m.EmbeddingLength > 0 {
 			i, _ := strconv.Atoi(mm[1])
+			if i < len(heads) && heads[i] == int64(0) {
+				continue // couche récurrente : ses attn_k et attn_v n'alimentent aucun cache KV
+			}
 			swa := false
 			if m.PatternLayers != nil {
 				swa = i < len(m.PatternLayers) && m.PatternLayers[i]
