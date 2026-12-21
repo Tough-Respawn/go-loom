@@ -6,6 +6,7 @@ import { call, errorOf } from '../lib/api.js';
 import { loadModels, setModel } from '../state/sessions.js';
 import { emit, focusedTab, S } from '../state/store.js';
 import { Icon } from '../lib/icons.js';
+import { secret } from '../lib/secret.js';
 import { Gate, useLoad } from './console/common.js';
 
 const clean = (u) => (u || '').trim().replace(/\/+$/, '');
@@ -130,7 +131,7 @@ export function ProviderModels({ base, apiKey, id, keyHint, current, onChange, o
       : html`<label class="field"><span>base_url</span><input value=${base} placeholder="https://…/v1" onInput=${(e) => onChange({ base_url: e.target.value })} /></label>`}
     ${p && !p.base_url ? html`<span class="warn small">${p.template ? 'Remplace ${…} par ta valeur.' : "Le catalogue ne donne pas d'adresse compatible OpenAI : reprends celle de la documentation du fournisseur."} Colle aussi la clé.</span>` : null}
     ${p?.doc ? html`<a class="small" href=${p.doc} target="_blank" rel="noreferrer">documentation du fournisseur</a>` : null}
-    <label class="field"><span>Clé API</span><input type="password" value=${apiKey} autocomplete="off" placeholder=${keyHint || ''}
+    <label class="field"><span>Clé API</span><input ...${secret()} value=${apiKey} placeholder=${keyHint || ''}
       onInput=${(e) => onChange({ api_key: e.target.value })} /></label>
     ${note}
     <div class="row-actions"><button type="button" class="btn ghost" onClick=${() => fetchList(base)}>Récupérer les modèles</button>

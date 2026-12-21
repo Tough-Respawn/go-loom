@@ -2,6 +2,7 @@
 // recalibration (UI-58 à UI-60, WEB-47, WEB-48).
 import { html, useEffect, useState } from '../../../vendor/preact-htm.js';
 import { call, errorOf } from '../../lib/api.js';
+import { secret } from '../../lib/secret.js';
 import { markdown } from '../../lib/render.js';
 import { loadModels } from '../../state/sessions.js';
 import { emit, focusedTab, S, toast } from '../../state/store.js';
@@ -83,7 +84,7 @@ function Wizard() {
       return html`<button type="button" class="btn ghost" disabled=${busy} onClick=${() => reply(typeof c === 'string' ? c : c.value || c.label)}>${label}</button>`;
     })}</div>` : null}
     ${snap.active !== false ? html`<div class="row-actions">
-      <input class="grow" type=${snap.secret ? 'password' : 'text'} placeholder="Ta réponse" value=${answer} disabled=${busy} autocomplete="off"
+      <input ...${secret(!!snap.secret)} class=${'grow' + (snap.secret ? ' secret' : '')} placeholder="Ta réponse" value=${answer} disabled=${busy}
         onInput=${(e) => setAnswer(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && answer.trim() && reply(answer.trim())} />
       <button type="button" class="btn" disabled=${busy || !answer.trim()} onClick=${() => reply(answer.trim())}>Continuer</button>
       <button type="button" class="btn ghost" disabled=${busy} onClick=${cancel}>${w.kind === 'add' ? 'Annuler l\'ajout' : 'Annuler'}</button></div>`

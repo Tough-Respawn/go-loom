@@ -132,10 +132,10 @@ func TestSoulPassphraseEye(t *testing.T) {
 	eye := `document.querySelector('.pass button[aria-pressed]')`
 	waitJS(t, ctx, `(() => { const e = `+eye+`; return !!e.querySelector('svg') && e.textContent.trim() === ''
 		&& e.getAttribute('aria-label') === 'Afficher la phrase de passe'
-		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'password').length === 2; })()`, "œil fermé, champs masqués")
+		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'text' && getComputedStyle(i).webkitTextSecurity === 'disc').length === 2; })()`, "œil fermé, champs masqués sans type password")
 	waitJS(t, ctx, eye+`.click() || true`, "clic sur l'œil")
 	waitJS(t, ctx, `(() => { const e = `+eye+`; return e.getAttribute('aria-label') === 'Masquer la phrase de passe'
-		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'text').length === 2; })()`, "champs révélés")
+		&& [...document.querySelectorAll('input[autocomplete=off]')].filter((i) => i.type === 'text' && getComputedStyle(i).webkitTextSecurity === 'none').length === 2; })()`, "champs révélés")
 }
 
 // UI-59 : pendant une étape occupée, tout est grisé, annulation comprise.
@@ -291,6 +291,9 @@ func TestPickModelFromCatalogue(t *testing.T) {
 			if (!o) return false; s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`, sel, text), "choix « "+text+" »")
 	}
 	choose(".model-select", "fournisseur")
+	// Un champ password ferait proposer au navigateur d'enregistrer la clé.
+	waitJS(t, ctx, `(() => { const i = document.querySelector('.provider-pick input.secret'); return !!i && getComputedStyle(i).webkitTextSecurity === 'disc'
+		&& !document.querySelector('input[type=password]'); })()`, "clé masquée sans type password")
 	choose(".provider-select", "Trous")
 	waitJS(t, ctx, `document.querySelector('.provider-pick input[placeholder^="https"]')?.value === 'https://${COMPTE}.example/v1'`, "adresse à trous éditable")
 	choose(".provider-select", "Acme")
