@@ -213,11 +213,18 @@ Plus simple : dans l'interface, « + modèle d'un fournisseur… » en bas du s�
 modèle (ou Configuration > Modèles distants). La liste des fournisseurs et de leurs
 modèles vient de [models.dev](https://models.dev), téléchargée à l'ouverture de cette
 fenêtre (seulement si elle a changé) et gardée dans `var/cache/` pour le hors-ligne. Un
-clic sur un modèle crée le distant avec son contexte, sa vision et ses prix ; « Récupérer
-les modèles » interroge le fournisseur lui-même. Une adresse libre reste possible.
+clic sur un modèle l'essaie par un court message, puis crée le distant avec son contexte,
+sa vision et ses prix. Dès que la clé est utilisable, la liste vient du fournisseur
+lui-même, et ce qu'il publie prime sur models.dev. Une adresse libre reste possible.
 
 - Clé : collée, ou lue dans la variable du fournisseur (`OPENAI_API_KEY`...) au lancement de
-  go-loom. Elle ne part que vers l'adresse affichée, et seulement sur une action de ta part.
+  go-loom.
+- Destinataire : l'adresse vient d'un catalogue tenu par des tiers, donc go-loom demande un
+  accord avant d'y envoyer une clé, une fois par clé et par adresse
+  (`var/key-approvals.json`). Il montre le domaine, le certificat (et l'entreprise si elle y
+  figure) et la date de création du domaine (registre public, via `rdap.org`). Ce sont des
+  indices : la vraie vérification est que ce domaine soit celui du site où la clé a été
+  créée. Une redirection vers un autre hôte n'est jamais suivie.
 - L'adresse est figée dans `model.toml` : un changement du catalogue n'y touche pas.
 - Quelques fournisseurs n'ont pas d'adresse compatible OpenAI au catalogue (Azure, Bedrock,
   Cerebras...) : elle est à saisir d'après leur documentation. go-loom ne parle que l'API

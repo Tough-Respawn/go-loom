@@ -58,7 +58,10 @@ type adminState struct {
 	cfg     *config.Config
 	adds    map[string]*addPanel // par session
 	catalog *catalog.Catalog     // fournisseurs de modèles distants (models.dev)
-	rebench rebenchPanel
+	// Dernière liste lue chez un fournisseur, et son adresse.
+	liveBase string
+	live     []llm.ModelInfo
+	rebench  rebenchPanel
 }
 
 type addPanel struct {
@@ -126,6 +129,8 @@ func (s *server) adminRoutes() {
 	})
 	m.HandleFunc("GET /models/providers", s.providers)
 	m.HandleFunc("GET /models/providers/{pid}", s.providerModels)
+	m.HandleFunc("GET /models/providers/{pid}/identity", s.providerIdentity)
+	m.HandleFunc("POST /models/providers/approve", s.approveKey)
 	m.HandleFunc("POST /models/remote/test", s.remoteTest)
 	m.HandleFunc("POST /models/remote/list", s.remoteList)
 	m.HandleFunc("POST /models/remote", s.remoteSave)
@@ -446,41 +451,66 @@ func (s *server) remoteTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
 		return
 	}
-	key := s.remoteKey(req.ID, req.BaseURL, req.APIKey)
-	body, _ := json.Marshal(map[string]any{"model": req.Model, "max_tokens": 1, "messages": []any{map[string]any{"role": "user", "content": "ping"}}})
-	hr, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, cleanURL(req.BaseURL)+"/chat/completions", bytes.NewReader(body))
-	hr.Header.Set("Content-Type", "application/json")
-	if key != "" {
-		hr.Header.Set("Authorization", "Bearer "+key)
+	key, confirm := s.remoteKey(req.ID, req.BaseURL, req.APIKey)
+	if confirm != nil {
+		writeConfirm(w, confirm)
+		return
 	}
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(hr)
+	// Les modèles récents d'OpenAI refusent max_tokens : un second essai avec l'autre nom.
+	status, head, err := ping(r.Context(), req.BaseURL, req.Model, key, "max_tokens", 1)
+	if err == nil && status == http.StatusBadRequest && strings.Contains(head, "max_tokens") {
+		status, head, err = ping(r.Context(), req.BaseURL, req.Model, key, "max_completion_tokens", 16)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "injoignable : " + err.Error()})
 		return
 	}
-	defer resp.Body.Close()
-	head, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-	if resp.StatusCode != http.StatusOK {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": fmt.Sprintf("HTTP %d : %s", resp.StatusCode, strings.TrimSpace(string(head)))})
+	if status != http.StatusOK {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": fmt.Sprintf("HTTP %d : %s", status, head)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "le modèle « " + req.Model + " » répond."})
 }
 
+// ping envoie un message d'essai et rend le statut et le début de la réponse.
+func ping(ctx context.Context, base, model, key, limit string, n int) (int, string, error) {
+	body, _ := json.Marshal(map[string]any{"model": model, limit: n, "messages": []any{map[string]any{"role": "user", "content": "ping"}}})
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, cleanURL(base)+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	hr.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		hr.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second, CheckRedirect: llm.KeepHost}).Do(hr)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+	return resp.StatusCode, strings.TrimSpace(string(head)), nil
+}
+
 // remoteKey : clé collée, sinon celle du distant id s'il vise déjà ce base_url, sinon la
 // variable du fournisseur du catalogue à cette adresse. Le client ne nomme jamais la
-// variable : une clé ne part jamais vers une autre adresse que la sienne.
-func (s *server) remoteKey(id, base, pasted string) string {
+// variable : une clé ne part jamais vers une autre adresse que la sienne. confirm non nil :
+// l'utilisateur doit d'abord accepter d'envoyer cette clé là.
+func (s *server) remoteKey(id, base, pasted string) (key string, confirm *keyConfirm) {
+	p, known := s.admin.catalog.At(base)
 	if pasted != "" {
-		return pasted
+		if known {
+			confirm = s.unapproved(p, true)
+		}
+		return pasted, confirm
 	}
 	if m, ok := s.remoteDef(id); ok && m.APIKey != "" && cleanURL(m.BaseURL) == cleanURL(base) {
-		return m.APIKey
+		return m.APIKey, nil
 	}
-	if p, ok := s.admin.catalog.At(base); ok {
-		return p.Key()
+	if known && p.Key() != "" {
+		return p.Key(), s.unapproved(p, false)
 	}
-	return ""
+	return "", nil
 }
 
 // checkURL refuse une adresse inutilisable, dont une adresse du catalogue aux trous non remplis.
@@ -511,7 +541,7 @@ func (s *server) providers(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, p := range c.Providers() {
 		out = append(out, map[string]any{"id": p.ID, "label": p.Label, "base_url": p.BaseURL, "template": p.Template, "doc": p.Doc,
-			"key_env": p.KeyEnv(), "key_set": p.Key() != "", "builtin": p.Builtin, "models": len(p.Models)})
+			"key_env": p.KeyEnv(), "key_set": p.Key() != "", "approved": s.unapproved(p, false) == nil, "builtin": p.Builtin, "models": len(p.Models)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": out, "warning": warning})
 }
@@ -542,12 +572,61 @@ func (s *server) remoteList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
 		return
 	}
-	ids, err := llm.ListModels(cleanURL(req.BaseURL), s.remoteKey(req.ID, req.BaseURL, req.APIKey))
+	key, confirm := s.remoteKey(req.ID, req.BaseURL, req.APIKey)
+	if confirm != nil {
+		writeConfirm(w, confirm)
+		return
+	}
+	infos, err := s.liveModels(r.Context(), req.BaseURL, key)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": append([]string{}, ids...)})
+	ids := []string{}
+	for _, m := range infos {
+		ids = append(ids, m.ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": ids, "infos": append([]llm.ModelInfo{}, infos...)})
+}
+
+// liveModels demande sa liste au fournisseur (10 s) et la garde pour l'enregistrement qui suit.
+func (s *server) liveModels(ctx context.Context, base, key string) ([]llm.ModelInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	infos, err := llm.Models(ctx, cleanURL(base), key)
+	if err == nil {
+		s.admin.mu.Lock()
+		s.admin.liveBase, s.admin.live = cleanURL(base), infos
+		s.admin.mu.Unlock()
+	}
+	return infos, err
+}
+
+// modelFacts : la fiche d'un modèle. Ce que le fournisseur publie prime sur le catalogue.
+func (s *server) modelFacts(ctx context.Context, p catalog.Provider, base, key, model string) (catalog.Model, bool) {
+	m, found := p.Model(model)
+	s.admin.mu.Lock()
+	infos, cached := s.admin.live, s.admin.liveBase == cleanURL(base)
+	s.admin.mu.Unlock()
+	if !cached {
+		infos, _ = s.liveModels(ctx, base, key)
+	}
+	for _, x := range infos {
+		if x.ID != strings.TrimSpace(model) {
+			continue
+		}
+		found = true
+		if x.Context > 0 {
+			m.Context = x.Context
+		}
+		if x.Vision != nil {
+			m.Vision = *x.Vision
+		}
+		if x.PriceIn > 0 || x.PriceOut > 0 {
+			m.PriceIn, m.PriceOut, m.PriceCached = x.PriceIn, x.PriceOut, x.PriceCached
+		}
+	}
+	return m, found
 }
 
 // remoteSave crée ou édite un distant, puis le monte sans redémarrage ; la clé ne
@@ -593,7 +672,6 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	os.MkdirAll(dir, 0o755)
 	path := filepath.Join(dir, "model.toml")
 	doc, err := config.ReadDoc(path)
 	if err != nil {
@@ -612,16 +690,30 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 			doc.Set("api_key", nil) // clé collée pour un autre fournisseur
 		}
 	}
-	if env := provider.KeyEnv(); env != "" && !doc.Has("api_key_env") {
-		doc.Set("api_key_env", env)
+	key := req.APIKey
+	if key == "" && !moved {
+		key = old.APIKey
 	}
-	// Fiche du catalogue : prix, et contexte et vision que la requête ne donne pas. Écrits à
+	if req.APIKey != "" {
+		if c := s.unapproved(provider, true); known && c != nil {
+			writeConfirm(w, c)
+			return
+		}
+	} else if env := provider.KeyEnv(); env != "" && key == "" && !doc.Has("api_key_env") && !doc.Has("api_key") {
+		if c := s.unapproved(provider, false); c != nil {
+			writeConfirm(w, c)
+			return
+		}
+		doc.Set("api_key_env", env)
+		key = provider.Key()
+	}
+	// Fiche du modèle : prix, et contexte et vision que la requête ne donne pas. Écrits à
 	// la création ou au changement de modèle, jamais par-dessus un réglage existant.
 	if !known {
 		provider, _ = s.admin.catalog.ByID(req.Provider)
 	}
 	if moved || old.Model != strings.TrimSpace(req.Model) {
-		m, found := provider.Model(req.Model)
+		m, found := s.modelFacts(r.Context(), provider, req.BaseURL, key, req.Model)
 		for _, f := range []config.Field{{Key: "price_in", Value: m.PriceIn}, {Key: "price_out", Value: m.PriceOut}, {Key: "price_cached", Value: m.PriceCached}} {
 			if f.Value == 0.0 {
 				f.Value = nil // inconnu : ne pas garder le prix du modèle précédent
@@ -647,6 +739,7 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 	if req.Vision != nil {
 		doc.Set("vision", *req.Vision)
 	}
+	os.MkdirAll(dir, 0o755)
 	if err := doc.WriteFile(path); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return

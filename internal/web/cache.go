@@ -2,10 +2,8 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -421,35 +419,10 @@ func (s *server) contextWindow(m Model) (int, string) {
 func fetchWindow(m Model) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(m.Client.BaseURL, "/")+"/models", nil)
-	if req == nil {
-		return 0
-	}
-	req.Header.Set("Authorization", "Bearer "+m.Client.APIKey)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-	var body struct {
-		Data []map[string]any `json:"data"`
-	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&body) != nil {
-		return 0
-	}
-	for _, e := range body.Data {
-		if e["id"] != m.Name {
-			continue
-		}
-		for _, k := range []string{"context_length", "context_window", "max_context_length", "max_model_len", "max_input_tokens"} {
-			if n, ok := e[k].(float64); ok && n > 0 {
-				return int(n)
-			}
-		}
-		if tp, ok := e["top_provider"].(map[string]any); ok {
-			if n, ok := tp["context_length"].(float64); ok && n > 0 {
-				return int(n)
-			}
+	list, _ := llm.Models(ctx, m.Client.BaseURL, m.Client.APIKey)
+	for _, e := range list {
+		if e.ID == m.Name {
+			return e.Context
 		}
 	}
 	return 0

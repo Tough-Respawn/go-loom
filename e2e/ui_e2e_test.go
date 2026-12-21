@@ -269,7 +269,8 @@ func TestPickModelFromProvider(t *testing.T) {
 	waitJS(t, ctx, `!document.querySelector('.provider-pick') && document.querySelector('.model-select')?.value === 'fake-2'`, "distant fake-2 créé et choisi")
 }
 
-// UI-61, WEB-49 : un fournisseur du catalogue montre ses modèles sans que sa clé parte ; un
+// UI-61, WEB-49 : un fournisseur du catalogue montre ses modèles sans que sa clé parte ; la
+// clé attend un accord (refuser ne crée rien), le modèle est essayé, puis un
 // clic crée le distant avec le contexte, la vision et les prix de la fiche. Un fournisseur
 // sans adresse la demande.
 func TestPickModelFromCatalogue(t *testing.T) {
@@ -282,6 +283,7 @@ func TestPickModelFromCatalogue(t *testing.T) {
 	}))
 	defer src.Close()
 	t.Setenv("LOOM_CATALOG_URL", src.URL)
+	t.Setenv("ACME_API_KEY", "sk-acme")
 	ctx, base := openUI(t, fake)
 	choose := func(sel, text string) {
 		t.Helper()
@@ -294,7 +296,18 @@ func TestPickModelFromCatalogue(t *testing.T) {
 	choose(".provider-select", "Acme")
 	waitJS(t, ctx, `(() => { const b = document.querySelector('.model-pick'); if (!b || !b.textContent.includes('262k ctx · vision · 0.5 / 2 $/M')) return false;
 		b.click(); return true; })()`, "modèle et fiche du catalogue")
+	waitJS(t, ctx, `!!document.querySelector('.key-confirm')?.textContent.includes('ACME_API_KEY') && document.querySelector('.key-confirm').textContent.includes('127.0.0.1')`, "confirmation : quelle clé, vers qui")
+	clickText(t, ctx, "Annuler")
+	waitJS(t, ctx, `!document.querySelector('.key-confirm') && document.querySelector('.provider-pick').textContent.includes('clé non envoyée')`, "refus : rien n'est envoyé")
+	if n := len(fake.Requests()); n != 0 {
+		t.Fatalf("%d requête(s) malgré le refus", n)
+	}
+	waitJS(t, ctx, `(document.querySelector('.model-pick').click(), true)`, "nouveau clic")
+	waitJS(t, ctx, `(() => { const b = [...document.querySelectorAll('.key-confirm button')].find((b) => b.textContent.startsWith('Envoyer') && !b.disabled); if (!b) return false; b.click(); return true; })()`, "accord")
 	waitJS(t, ctx, `!document.querySelector('.provider-pick') && document.querySelector('.model-select')?.value === 'acme-gros'`, "distant acme-gros créé et choisi")
+	if r := fake.Requests(); len(r) != 1 || r[0].Header.Get("Authorization") != "Bearer sk-acme" {
+		t.Fatalf("essai du modèle : %v", r)
+	}
 	resp, err := http.Get(base + "/models/config")
 	if err != nil {
 		t.Fatal(err)

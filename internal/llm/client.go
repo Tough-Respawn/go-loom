@@ -89,7 +89,7 @@ func (c *Client) httpClient() *http.Client {
 		if connect == 0 {
 			connect = 120 * time.Second
 		}
-		c.hc = &http.Client{Transport: calltrace.FromEnv(&http.Transport{ // copie LOOM_DUMP_REQUESTS (CTX-31)
+		c.hc = &http.Client{CheckRedirect: KeepHost, Transport: calltrace.FromEnv(&http.Transport{ // copie LOOM_DUMP_REQUESTS (CTX-31)
 			Proxy:       http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{Timeout: connect}).DialContext,
 		})}

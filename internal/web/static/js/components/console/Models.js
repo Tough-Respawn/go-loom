@@ -2,7 +2,7 @@
 import { html, useState } from '../../../vendor/preact-htm.js';
 import { call, errorOf } from '../../lib/api.js';
 import { loadModels } from '../../state/sessions.js';
-import { ProviderModels, slug } from '../ProviderModels.js';
+import { ProviderModels, sendKey, slug } from '../ProviderModels.js';
 import { Gate, useFlash, useLoad } from './common.js';
 
 function LocalCard({ m }) {
@@ -49,13 +49,13 @@ function RemoteForm({ initial, editing, done }) {
   const test = async () => {
     if (!f.base_url.trim() || !f.model.trim()) return setStatus('base_url et modèle requis');
     setStatus('test en cours…');
-    const r = await call('/models/remote/test', { method: 'POST', json: body() });
+    const r = await sendKey('/models/remote/test', body());
     return setStatus(r.data?.ok ? 'connexion OK' : 'échec : ' + (r.data?.message || errorOf(r)));
   };
   const save = async () => {
     if (!f.id.trim() || !f.base_url.trim() || !f.model.trim()) return setStatus('id, base_url et modèle requis');
     setStatus('enregistrement…');
-    const r = await call('/models/remote', { method: 'POST', json: body() });
+    const r = await sendKey('/models/remote', body());
     if (!r.ok) return setStatus(errorOf(r));
     loadModels();
     return done();

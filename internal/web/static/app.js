@@ -6,7 +6,7 @@ import { addImages } from './js/components/Composer.js';
 import { Console } from './js/components/console/Console.js';
 import { Header } from './js/components/Header.js';
 import { Menu, Shortcuts, Toasts } from './js/components/Overlays.js';
-import { ProviderPick } from './js/components/ProviderModels.js';
+import { KeyConfirm, ProviderPick } from './js/components/ProviderModels.js';
 import { focusPane } from './js/components/Pane.js';
 import { Panes } from './js/components/Panes.js';
 import { Sidebar } from './js/components/Sidebar.js';
@@ -33,6 +33,7 @@ function App() {
     ${S.modal === 'keys' ? html`<${Shortcuts} />` : null}
     ${S.modal === 'console' ? html`<${Console} />` : null}
     ${S.modal === 'provider' ? html`<${ProviderPick} />` : null}
+    ${S.keyConfirm ? html`<${KeyConfirm} key=${S.keyConfirm.base_url + S.keyConfirm.key_env} />` : null}
     ${S.drawer ? html`<${SkillDrawer} key=${S.drawer.name || 'new'} />` : null}
   </div>`;
 }
@@ -65,7 +66,8 @@ function restoreLayout() {
 // Échap ferme le calque du dessus, un seul à la fois (À ne pas reproduire : huit
 // écouteurs qui fermaient tout).
 function closeTop() {
-  if (S.menu) S.menu = null;
+  if (S.keyConfirm) S.keyConfirm.resolve(false);
+  else if (S.menu) S.menu = null;
   else if (S.modal) S.modal = null;
   else if (S.drawer) S.drawer = null;
   else if (S.popover) S.popover = null;

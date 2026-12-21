@@ -47,7 +47,7 @@ type Model struct {
 	ID          string  `json:"id"`
 	Context     int     `json:"context,omitempty"`
 	Vision      bool    `json:"vision,omitempty"`
-	Tools       bool    `json:"tools,omitempty"`
+	Tools       bool    `json:"tools"`
 	Deprecated  bool    `json:"deprecated,omitempty"` // pas proposé, mais sa fiche sert si le fournisseur le liste encore
 	PriceIn     float64 `json:"price_in,omitempty"`
 	PriceOut    float64 `json:"price_out,omitempty"`

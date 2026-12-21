@@ -29,3 +29,35 @@ func TestListModelsShapes(t *testing.T) {
 		t.Fatalf("refus : %v", err)
 	}
 }
+
+// Une redirection vers un autre hôte n'emporte ni la clé ni la conversation.
+func TestKeepHost(t *testing.T) {
+	hits := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v2/") {
+			w.Write([]byte(`{"data":[{"id":"a"}]}`))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			http.Redirect(w, r, "/v2/models", http.StatusTemporaryRedirect)
+			return
+		}
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	if ids, err := ListModels(srv.URL+"/v1", "k"); err != nil || len(ids) != 1 {
+		t.Fatalf("redirection sur le même hôte : %v %v", ids, err)
+	}
+	if _, err := ListModels(srv.URL, "k"); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Fatalf("liste : %v", err)
+	}
+	c := &Client{BaseURL: srv.URL, APIKey: "k"}
+	if _, err := c.Stream(t.Context(), Request{Model: "m", Messages: []map[string]any{{"role": "user", "content": "x"}}}, nil); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Fatalf("conversation : %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("%d requête(s) chez l'autre hôte", hits)
+	}
+}

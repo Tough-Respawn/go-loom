@@ -15,13 +15,57 @@ export const slug = (model) => model.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/
 
 const bare = (id) => id.replace(/^models\//, ''); // Google préfixe ses ids dans sa liste
 const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : `${Math.round(n / 1000)}k`);
-const facts = (m) => (m ? [m.deprecated ? 'déprécié' : '', m.context ? `${short(m.context)} ctx` : '', m.vision ? 'vision' : '', m.tools ? '' : 'sans outils',
+const facts = (m) => (m ? [m.deprecated ? 'déprécié' : '', m.context ? `${short(m.context)} ctx` : '', m.vision ? 'vision' : '', m.tools === false ? 'sans outils' : '',
   m.price_in || m.price_out ? `${m.price_in || 0} / ${m.price_out || 0} $/M` : ''].filter(Boolean).join(' · ') : '');
+
+// sendKey : requête qui peut envoyer une clé. Le serveur répond « confirm » tant que ce couple
+// clé et adresse n'a pas été accepté ; la requête est rejouée après l'accord.
+export async function sendKey(url, json) {
+  const r = await call(url, { method: 'POST', json });
+  if (!r.data?.confirm) return r;
+  const yes = await new Promise((resolve) => { S.keyConfirm = { ...r.data.confirm, resolve }; emit(); });
+  S.keyConfirm = null;
+  emit();
+  if (!yes) return { ok: false, cancelled: true, data: { message: 'clé non envoyée', error: 'clé non envoyée' } };
+  const { provider, base_url, key_env } = r.data.confirm;
+  const a = await call('/models/providers/approve', { method: 'POST', json: { provider, base_url, key_env } });
+  return a.ok ? call(url, { method: 'POST', json }) : a;
+}
+
+const YEAR = 365 * 24 * 3600 * 1000;
+const day = (d) => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+// KeyConfirm : à qui part la clé, et ce qui se vérifie de lui. La seule preuve complète est
+// chez l'utilisateur : le site où il a créé la clé.
+export function KeyConfirm() {
+  const c = S.keyConfirm;
+  const [state] = useLoad('/models/providers/' + encodeURIComponent(c.provider) + '/identity');
+  const i = state.r?.ok ? state.r.data : null;
+  const row = (good, text) => html`<li class=${good ? '' : 'warn'}>${good ? '✓' : '⚠'} ${text}</li>`;
+  const young = i?.created && Date.now() - Date.parse(i.created) < YEAR;
+  return html`<div class="overlay key-overlay"><div class="modal key-confirm" role="alertdialog" aria-modal="true" aria-label="Confirmer l'envoi de la clé">
+    <div class="modal-head"><h2>Envoyer ${c.key_env ? html`la clé <span class="mono">${c.key_env}</span>` : 'la clé collée'} à ${c.domain} ?</h2></div>
+    <div class="console-body">
+      <p>As-tu créé cette clé sur un site de <b>${c.domain}</b> ? Sinon, ou en cas de doute, annule.</p>
+      <p class="muted small mono">${c.base_url}</p>
+      ${state.loading ? html`<p class="muted small">vérification du destinataire…</p>` : null}
+      ${i ? html`<ul class="key-facts small">
+        ${i.tls ? row(true, 'Certificat HTTPS valide pour cette adresse.') : row(false, 'Certificat non vérifié : ' + i.tls_error)}
+        ${i.organization ? row(true, 'Entreprise inscrite au certificat : ' + i.organization) : row(false, "Le certificat ne nomme pas d'entreprise (courant) : il prouve le domaine, pas qui est derrière.")}
+        ${i.created ? row(!young, `Domaine créé le ${day(i.created)}${young ? " : moins d'un an, vérifie-le" : ''}.`) : row(false, 'Date de création du domaine indisponible.')}
+        ${i.doc_domain && i.doc_domain !== c.domain ? row(false, `La documentation est sur un autre domaine : ${i.doc_domain}.`) : null}
+      </ul>` : null}
+      ${state.r && !state.r.ok ? html`<p class="warn small">vérification impossible : ${errorOf(state.r)}</p>` : null}
+      <p class="muted small">Adresse donnée par models.dev, un catalogue public tenu par des tiers. Question posée une fois ; elle revient si l'adresse ou la clé change.</p>
+      <div class="row-actions"><button type="button" class="btn ghost" onClick=${() => c.resolve(false)}>Annuler</button>
+        <button type="button" class="btn" disabled=${state.loading} onClick=${() => c.resolve(true)}>Envoyer la clé à ${c.domain}</button></div>
+    </div></div></div>`;
+}
 
 // ProviderModels : fournisseur, clé, liste. base et apiKey appartiennent au parent
 // (onChange) ; onPick(id, fiche du catalogue ou undefined, id du fournisseur) au clic. La
-// liste vient du catalogue, sans clé ; « Récupérer les modèles » interroge le fournisseur.
-// La clé d'une variable ne part donc jamais vers une adresse du catalogue sans un clic.
+// liste vient du catalogue, sans clé, puis du fournisseur lui-même dès que sa clé est connue
+// et son adresse acceptée ; ce qu'il publie prime sur le catalogue.
 export function ProviderModels({ base, apiKey, id, keyHint, current, onChange, onPick }) {
   const [state] = useLoad('/models/providers');
   const providers = state.r?.data?.providers || [];
@@ -32,21 +76,24 @@ export function ProviderModels({ base, apiKey, id, keyHint, current, onChange, o
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
   const turn = useRef(0); // une réponse d'un ancien choix est ignorée
-  const fetchList = async () => {
-    if (!clean(base)) return setStatus('adresse requise');
+  const [live, setLive] = useState([]); // fiches publiées par le fournisseur
+  const fetchList = async (url) => {
+    if (!clean(url)) return setStatus('adresse requise');
     const n = ++turn.current;
     setStatus('lecture des modèles…');
-    const r = await call('/models/remote/list', { method: 'POST', json: { base_url: base, api_key: apiKey || undefined, id: id || undefined } });
+    const r = await sendKey('/models/remote/list', { base_url: url, api_key: apiKey || undefined, id: id || undefined });
     if (n !== turn.current) return undefined;
     if (!r.data?.ok) return setStatus('liste indisponible : ' + (r.data?.message || errorOf(r)));
     setList(r.data.models);
+    setLive(r.data.infos || []);
     return setStatus(`${r.data.models.length} modèle(s) chez le fournisseur`);
   };
   useEffect(() => {
     const n = ++turn.current;
-    setKnown([]); setList(null); setStatus(''); setQ('');
+    setKnown([]); setLive([]); setList(null); setStatus(''); setQ('');
     if (!p) return;
-    if (!p.models) { if (p.builtin && (p.key_set || apiKey)) fetchList(); return; } // catalogue jamais reçu
+    const auto = p.base_url && p.key_set && p.approved; // rien à demander : la réalité du fournisseur
+    if (!p.models) { if (auto) fetchList(p.base_url); return; }
     call('/models/providers/' + encodeURIComponent(p.id)).then((r) => {
       if (n !== turn.current) return;
       if (!r.ok) { setStatus(errorOf(r)); return; }
@@ -54,6 +101,7 @@ export function ProviderModels({ base, apiKey, id, keyHint, current, onChange, o
       const ids = r.data.models.filter((m) => !m.deprecated).map((m) => m.id);
       setList(ids);
       setStatus(`${ids.length} modèle(s) au catalogue`);
+      if (auto) fetchList(p.base_url);
     });
   }, [p?.id]);
   const choose = (e) => {
@@ -67,6 +115,7 @@ export function ProviderModels({ base, apiKey, id, keyHint, current, onChange, o
       : html`<span class="warn small"><span class="mono">${p.key_env}</span> absente de l'environnement de go-loom : colle une clé, ou définis la variable puis relance go-loom.</span>`;
   }
   const byID = new Map(known.map((m) => [m.id, m]));
+  for (const m of live) byID.set(bare(m.id), { ...byID.get(bare(m.id)), ...m });
   const shown = (list || []).filter((m) => m.toLowerCase().includes(q.trim().toLowerCase()));
   const options = (xs) => xs.map((x) => html`<option key=${x.id} value=${x.id} selected=${p?.id === x.id}>${x.label}</option>`);
   return html`<label class="field"><span>Fournisseur</span>
@@ -84,7 +133,7 @@ export function ProviderModels({ base, apiKey, id, keyHint, current, onChange, o
     <label class="field"><span>Clé API</span><input type="password" value=${apiKey} autocomplete="off" placeholder=${keyHint || ''}
       onInput=${(e) => onChange({ api_key: e.target.value })} /></label>
     ${note}
-    <div class="row-actions"><button type="button" class="btn ghost" onClick=${fetchList}>Récupérer les modèles</button>
+    <div class="row-actions"><button type="button" class="btn ghost" onClick=${() => fetchList(base)}>Récupérer les modèles</button>
       <span class="muted small">${status}</span></div>
     ${list?.length ? html`<input class="model-filter" placeholder="filtrer les modèles" value=${q} onInput=${(e) => setQ(e.target.value)} />
       <div class="model-list" role="listbox" aria-label="Modèles du fournisseur">
@@ -102,17 +151,28 @@ export function ProviderPick() {
   const [f, setF] = useState({ base_url: '', api_key: '' });
   const [err, setErr] = useState('');
   const shut = () => { S.modal = null; emit(); };
-  const pick = async (d, model, provider) => {
+  const [force, setForce] = useState(null); // modèle dont l'essai a échoué
+  const pick = async (d, model, provider, sure) => {
     const base = clean(f.base_url);
+    setForce(null);
     if (!base) return setErr('adresse requise');
     const remotes = d.remotes || [];
     let id = remotes.find((r) => r.base_url === base && r.model === model)?.id;
     if (!id) {
+      const key = { base_url: base, model, api_key: f.api_key || undefined };
+      if (!sure) {
+        setErr(`essai de ${model}…`);
+        const t = await sendKey('/models/remote/test', key);
+        if (!t.data?.ok) {
+          if (!t.cancelled) setForce({ model, provider });
+          return setErr(t.cancelled ? 'clé non envoyée' : `${model} ne répond pas : ${t.data?.message || errorOf(t)}`);
+        }
+      }
       const taken = (x) => remotes.some((r) => r.id === x) || S.models.some((m) => m.id === x);
       id = slug(model);
       for (let n = 2; taken(id); n++) id = `${slug(model)}-${n}`;
       setErr('enregistrement…');
-      const r = await call('/models/remote', { method: 'POST', json: { id, base_url: base, model, provider, api_key: f.api_key || undefined } });
+      const r = await sendKey('/models/remote', { id, provider, ...key });
       if (!r.ok) return setErr(errorOf(r));
       await loadModels();
     }
@@ -128,7 +188,8 @@ export function ProviderPick() {
       <div class="console-body"><${Gate} state=${state} route="GET /models/config">${(d) => html`
         <${ProviderModels} base=${f.base_url} apiKey=${f.api_key}
           onChange=${(x) => setF({ ...f, ...x })} onPick=${(m, _, provider) => pick(d, m, provider)} />
-        ${err ? html`<p class="muted small">${err}</p>` : null}`}<//></div>
+        ${err ? html`<p class=${(force ? 'warn' : 'muted') + ' small'} role="status">${err}</p>` : null}
+        ${force ? html`<div class="row-actions"><button type="button" class="btn ghost" onClick=${() => pick(d, force.model, force.provider, true)}>Ajouter quand même</button></div>` : null}`}<//></div>
     </div>
   </div>`;
 }
