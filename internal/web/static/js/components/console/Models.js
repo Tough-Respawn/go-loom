@@ -33,14 +33,15 @@ export function LocalModels() {
 
 const EMPTY = { id: '', base_url: '', model: '', api_key: '', context: '', vision: false };
 
-function RemoteForm({ initial, editing, done, providers }) {
+function RemoteForm({ initial, editing, done }) {
   const [f, setF] = useState(initial);
   const [status, setStatus] = useState('');
   const field = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   // id déduit du modèle choisi, tant que l'utilisateur ne l'a pas écrit lui-même
-  const pick = (model) => setF({ ...f, model, id: editing || (f.id && f.id !== slug(f.model)) ? f.id : slug(model) });
+  const pick = (model, info, provider) => setF({ ...f, model, provider, id: editing || (f.id && f.id !== slug(f.model)) ? f.id : slug(model),
+    ...(info ? { context: info.context || '', vision: !!info.vision } : {}) });
   const body = () => {
-    const b = { id: f.id.trim(), base_url: f.base_url.trim(), model: f.model.trim(), vision: f.vision };
+    const b = { id: f.id.trim(), base_url: f.base_url.trim(), model: f.model.trim(), vision: f.vision, provider: f.provider };
     if (f.api_key) b.api_key = f.api_key;
     if (f.context) b.context = Number(f.context);
     return b;
@@ -60,7 +61,7 @@ function RemoteForm({ initial, editing, done, providers }) {
     return done();
   };
   return html`<div class="card form">
-    <${ProviderModels} providers=${providers} base=${f.base_url} apiKey=${f.api_key} id=${editing ? f.id : ''} current=${f.model}
+    <${ProviderModels} base=${f.base_url} apiKey=${f.api_key} id=${editing ? f.id : ''} current=${f.model}
       keyHint=${editing && initial.key_hint ? `clé actuelle ${initial.key_hint}, vide = inchangée` : ''}
       onChange=${(x) => setF({ ...f, ...x })} onPick=${pick} />
     <label class="field"><span>Modèle côté provider</span><input value=${f.model} onInput=${field('model')} /></label>
@@ -97,6 +98,6 @@ export function RemoteModels() {
             <button type="button" class="btn-mini" onClick=${() => setConfirm(m.id)}>Supprimer</button>`}
       </div>`) : html`<p class="muted">aucun modèle distant</p>`}
       ${err ? html`<p class="error-text small">${err}</p>` : null}
-      ${form ? html`<${RemoteForm} initial=${form} editing=${!!form.editing} done=${close} providers=${d.providers || []} />`
+      ${form ? html`<${RemoteForm} initial=${form} editing=${!!form.editing} done=${close} />`
         : html`<button type="button" class="btn" onClick=${() => setForm(EMPTY)}>+ Ajouter un modèle distant</button>`}`}<//>`;
 }

@@ -210,11 +210,20 @@ strong = false                         # petit modèle : prompt complet de Loom
 ```
 
 Plus simple : dans l'interface, « + modèle d'un fournisseur… » en bas du sélecteur de
-modèle (ou Configuration > Modèles distants). On choisit un fournisseur du catalogue
-intégré (OpenAI, Anthropic, Google Gemini, Mistral, DeepSeek, Qwen Token Plan, Kimi, xAI,
-Groq, OpenRouter) ou une adresse libre ; go-loom lit sa liste de modèles, et un clic crée
-le distant. Sans clé collée, celle du fournisseur vient de sa variable d'environnement
-(`OPENAI_API_KEY`...), lue au lancement de go-loom et envoyée à sa seule adresse.
+modèle (ou Configuration > Modèles distants). La liste des fournisseurs et de leurs
+modèles vient de [models.dev](https://models.dev), téléchargée à l'ouverture de cette
+fenêtre (seulement si elle a changé) et gardée dans `var/cache/` pour le hors-ligne. Un
+clic sur un modèle crée le distant avec son contexte, sa vision et ses prix ; « Récupérer
+les modèles » interroge le fournisseur lui-même. Une adresse libre reste possible.
+
+- Clé : collée, ou lue dans la variable du fournisseur (`OPENAI_API_KEY`...) au lancement de
+  go-loom. Elle ne part que vers l'adresse affichée, et seulement sur une action de ta part.
+- L'adresse est figée dans `model.toml` : un changement du catalogue n'y touche pas.
+- Quelques fournisseurs n'ont pas d'adresse compatible OpenAI au catalogue (Azure, Bedrock,
+  Cerebras...) : elle est à saisir d'après leur documentation. go-loom ne parle que l'API
+  OpenAI Chat Completions.
+- `LOOM_CATALOG_URL` : autre source au même format, ou `off` pour ne rien télécharger
+  (restent OpenAI, Anthropic, Google, Mistral, xAI, Groq et l'adresse libre).
 
 Un modèle local se déclare dans `models/local/text/<id>/model.toml` (schéma complet :
 spec MOD-03) ; il est servi par `llama-server` sur

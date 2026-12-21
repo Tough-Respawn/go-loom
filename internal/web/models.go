@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/Tough-Respawn/go-loom/internal/catalog"
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/llamacpp"
 	"github.com/Tough-Respawn/go-loom/internal/llm"
@@ -54,6 +57,7 @@ type adminState struct {
 	mu      sync.Mutex
 	cfg     *config.Config
 	adds    map[string]*addPanel // par session
+	catalog *catalog.Catalog     // fournisseurs de modèles distants (models.dev)
 	rebench rebenchPanel
 }
 
@@ -91,6 +95,7 @@ func (s *server) adminRoutes() {
 	}
 	s.admin.cfg = a.Config
 	s.admin.adds = map[string]*addPanel{}
+	s.admin.catalog = &catalog.Catalog{Path: filepath.Join(a.Root, "var", "cache", "models.dev.json")}
 	m := s.mux
 	m.HandleFunc("GET /machine_state", s.machineState)
 	m.HandleFunc("POST /machine/unload", func(w http.ResponseWriter, r *http.Request) {
@@ -117,8 +122,10 @@ func (s *server) adminRoutes() {
 	m.HandleFunc("GET /models/local", s.localModels)
 	m.HandleFunc("POST /models/local/set", s.localSet)
 	m.HandleFunc("GET /models/config", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"remotes": s.remotesJSON(), "models": s.modelsJSON(), "providers": providersJSON()})
+		writeJSON(w, http.StatusOK, map[string]any{"remotes": s.remotesJSON(), "models": s.modelsJSON()})
 	})
+	m.HandleFunc("GET /models/providers", s.providers)
+	m.HandleFunc("GET /models/providers/{pid}", s.providerModels)
 	m.HandleFunc("POST /models/remote/test", s.remoteTest)
 	m.HandleFunc("POST /models/remote/list", s.remoteList)
 	m.HandleFunc("POST /models/remote", s.remoteSave)
@@ -435,6 +442,10 @@ func (s *server) remoteTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "base_url et model requis"})
 		return
 	}
+	if err := checkURL(req.BaseURL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
 	key := s.remoteKey(req.ID, req.BaseURL, req.APIKey)
 	body, _ := json.Marshal(map[string]any{"model": req.Model, "max_tokens": 1, "messages": []any{map[string]any{"role": "user", "content": "ping"}}})
 	hr, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, cleanURL(req.BaseURL)+"/chat/completions", bytes.NewReader(body))
@@ -466,19 +477,53 @@ func (s *server) remoteKey(id, base, pasted string) string {
 	if m, ok := s.remoteDef(id); ok && m.APIKey != "" && cleanURL(m.BaseURL) == cleanURL(base) {
 		return m.APIKey
 	}
-	if p, ok := config.ProviderAt(base); ok {
-		return os.Getenv(p.KeyEnv)
+	if p, ok := s.admin.catalog.At(base); ok {
+		return p.Key()
 	}
 	return ""
 }
 
-// providersJSON : le catalogue, avec la présence (jamais la valeur) de chaque variable.
-func providersJSON() []map[string]any {
-	out := []map[string]any{}
-	for _, p := range config.Providers {
-		out = append(out, map[string]any{"id": p.ID, "label": p.Label, "base_url": p.BaseURL, "key_env": p.KeyEnv, "key_set": os.Getenv(p.KeyEnv) != ""})
+// checkURL refuse une adresse inutilisable, dont une adresse du catalogue aux trous non remplis.
+func checkURL(base string) error {
+	base = cleanURL(base)
+	if strings.Contains(base, "${") {
+		return errors.New("adresse incomplète : remplacer ${...} par sa valeur")
 	}
-	return out
+	if u, err := url.Parse(base); err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("adresse invalide : http(s)://hôte/chemin attendu")
+	}
+	return nil
+}
+
+func sameHost(a, b string) bool {
+	x, errX := url.Parse(cleanURL(a))
+	y, errY := url.Parse(cleanURL(b))
+	return errX == nil && errY == nil && x.Scheme == y.Scheme && strings.EqualFold(x.Host, y.Host)
+}
+
+// providers : le catalogue, relu s'il a changé ; présence (jamais la valeur) de chaque clé.
+func (s *server) providers(w http.ResponseWriter, r *http.Request) {
+	c := s.admin.catalog
+	warning := ""
+	if err := c.Refresh(r.Context()); err != nil {
+		warning = "catalogue models.dev non mis à jour (" + err.Error() + ") : dernière copie connue"
+	}
+	out := []map[string]any{}
+	for _, p := range c.Providers() {
+		out = append(out, map[string]any{"id": p.ID, "label": p.Label, "base_url": p.BaseURL, "template": p.Template, "doc": p.Doc,
+			"key_env": p.KeyEnv(), "key_set": p.Key() != "", "builtin": p.Builtin, "models": len(p.Models)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": out, "warning": warning})
+}
+
+// providerModels : les modèles d'un fournisseur selon le catalogue, sans l'appeler ni lire sa clé.
+func (s *server) providerModels(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.admin.catalog.ByID(r.PathValue("pid"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fournisseur inconnu"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": append([]catalog.Model{}, p.Models...)})
 }
 
 // remoteList : modèles proposés par le fournisseur, GET <base_url>/models (UI-61).
@@ -491,6 +536,10 @@ func (s *server) remoteList(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&req)
 	if cleanURL(req.BaseURL) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "base_url requis"})
+		return
+	}
+	if err := checkURL(req.BaseURL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
 		return
 	}
 	ids, err := llm.ListModels(cleanURL(req.BaseURL), s.remoteKey(req.ID, req.BaseURL, req.APIKey))
@@ -512,6 +561,9 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 		Context   *int   `json:"context"`
 		MaxTokens *int   `json:"max_tokens"`
 		Vision    *bool  `json:"vision"`
+		// Provider : fournisseur du catalogue dont vient la fiche du modèle, quand l'adresse a
+		// été saisie. Ne sert jamais à choisir une clé.
+		Provider string `json:"provider"`
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	cfg := s.cfg()
@@ -524,6 +576,10 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 		return
 	case cleanURL(req.BaseURL) == "" || strings.TrimSpace(req.Model) == "":
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "base_url et model requis"})
+		return
+	}
+	if err := checkURL(req.BaseURL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	if _, isLocal := s.local(req.ID); isLocal {
@@ -544,13 +600,40 @@ func (s *server) remoteSave(w http.ResponseWriter, r *http.Request) {
 		doc = config.ParseDoc("")
 	}
 	old, _ := s.remoteDef(req.ID)
+	moved := old.BaseURL != "" && cleanURL(old.BaseURL) != cleanURL(req.BaseURL)
+	provider, known := s.admin.catalog.At(req.BaseURL)
 	doc.Set("base_url", cleanURL(req.BaseURL))
 	doc.Set("model", strings.TrimSpace(req.Model))
-	// La variable de clé suit l'adresse : jamais la clé d'un fournisseur vers un autre.
-	if p, ok := config.ProviderAt(req.BaseURL); ok {
-		doc.Set("api_key_env", p.KeyEnv)
-	} else if _, was := config.ProviderAt(old.BaseURL); was {
-		doc.Set("api_key_env", "")
+	// La variable de clé suit l'adresse : jamais la clé d'un fournisseur vers un autre. Une
+	// variable déjà écrite pour cette adresse reste.
+	if moved {
+		doc.Set("api_key_env", nil)
+		if !sameHost(old.BaseURL, req.BaseURL) {
+			doc.Set("api_key", nil) // clé collée pour un autre fournisseur
+		}
+	}
+	if env := provider.KeyEnv(); env != "" && !doc.Has("api_key_env") {
+		doc.Set("api_key_env", env)
+	}
+	// Fiche du catalogue : prix, et contexte et vision que la requête ne donne pas. Écrits à
+	// la création ou au changement de modèle, jamais par-dessus un réglage existant.
+	if !known {
+		provider, _ = s.admin.catalog.ByID(req.Provider)
+	}
+	if moved || old.Model != strings.TrimSpace(req.Model) {
+		m, found := provider.Model(req.Model)
+		for _, f := range []config.Field{{Key: "price_in", Value: m.PriceIn}, {Key: "price_out", Value: m.PriceOut}, {Key: "price_cached", Value: m.PriceCached}} {
+			if f.Value == 0.0 {
+				f.Value = nil // inconnu : ne pas garder le prix du modèle précédent
+			}
+			doc.Set(f.Key, f.Value)
+		}
+		if found && req.Context == nil && m.Context > 0 {
+			req.Context = &m.Context
+		}
+		if found && req.Vision == nil {
+			req.Vision = &m.Vision
+		}
 	}
 	if req.APIKey != "" {
 		doc.Set("api_key", req.APIKey)

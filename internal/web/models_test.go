@@ -141,30 +141,46 @@ func TestRemoteTestKeepsKeyOnItsBaseURL(t *testing.T) {
 	}
 }
 
-// UI-61 : la clé d'un fournisseur du catalogue vient de sa variable, et ne part que vers
-// son adresse ; la liste des modèles passe par GET <base_url>/models ; la variable suit
-// l'adresse à l'enregistrement.
+// UI-61, WEB-49 : la clé d'un fournisseur du catalogue vient de sa variable, et ne part que
+// vers son adresse, sur demande ; la variable, le contexte, la vision et les prix suivent le
+// modèle à l'enregistrement, sans écraser un réglage.
 func TestRemoteProviderCatalogue(t *testing.T) {
 	var auth []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api.json" {
+			fmt.Fprintf(w, `{"t": {"name": "Test", "api": "http://%s/v1", "env": ["LOOM_TEST_PROVIDER_API_KEY"], "models": {
+				"alpha": {"tool_call": true, "modalities": {"input": ["text", "image"], "output": ["text"]}, "limit": {"context": 64000}, "cost": {"input": 1.5, "output": 6}}}}}`, r.Host)
+			return
+		}
 		auth = append(auth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
 		w.Write([]byte(`{"data":[{"id":"zeta"},{"id":"alpha"}]}`))
 	}))
 	defer srv.Close()
-	saved := config.Providers
-	t.Cleanup(func() { config.Providers = saved })
-	config.Providers = []config.Provider{{ID: "t", Label: "Test", BaseURL: srv.URL + "/v1", KeyEnv: "LOOM_TEST_PROVIDER_API_KEY"}}
+	t.Setenv("LOOM_CATALOG_URL", srv.URL+"/api.json")
 	t.Setenv("LOOM_TEST_PROVIDER_API_KEY", "sk-env-5678")
 	h, root := adminServer(t, nil, nil)
 
-	cfgRec := get(h, "/models/config")
-	if strings.Contains(cfgRec.Body.String(), "sk-env-5678") {
-		t.Fatalf("valeur de la variable exposée : %s", cfgRec.Body)
+	rec := get(h, "/models/providers")
+	if strings.Contains(rec.Body.String(), "sk-env-5678") {
+		t.Fatalf("valeur de la variable exposée : %s", rec.Body)
 	}
-	var cfg struct{ Providers []map[string]any }
-	json.Unmarshal(cfgRec.Body.Bytes(), &cfg)
-	if len(cfg.Providers) != 1 || cfg.Providers[0]["key_env"] != "LOOM_TEST_PROVIDER_API_KEY" || cfg.Providers[0]["key_set"] != true {
-		t.Fatalf("catalogue : %v", cfg.Providers)
+	var got struct {
+		Providers []map[string]any
+		Warning   string
+	}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	last := got.Providers[len(got.Providers)-1]
+	if got.Warning != "" || last["id"] != "t" || last["key_env"] != "LOOM_TEST_PROVIDER_API_KEY" || last["key_set"] != true || last["models"] != 1.0 {
+		t.Fatalf("catalogue : %q %v", got.Warning, last)
+	}
+	if b := get(h, "/models/providers/t").Body.String(); !strings.Contains(b, `"id":"alpha","context":64000`) {
+		t.Fatalf("modèles du catalogue : %s", b)
+	}
+	if rec := get(h, "/models/providers/inconnu"); rec.Code != http.StatusNotFound {
+		t.Fatalf("fournisseur inconnu : %d", rec.Code)
+	}
+	if len(auth) != 0 {
+		t.Fatalf("fournisseur appelé sans demande : %q", auth)
 	}
 
 	list := decodeJSON(t, postJSON(h, "/models/remote/list", `{"base_url": "`+srv.URL+`/v1/"}`))
@@ -176,28 +192,66 @@ func TestRemoteProviderCatalogue(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer other.Close()
-	if l := decodeJSON(t, postJSON(h, "/models/remote/list", `{"base_url": "`+other.URL+`/v1", "api_key_env": "LOOM_TEST_PROVIDER_API_KEY"}`)); l["ok"] != false {
+	if l := decodeJSON(t, postJSON(h, "/models/remote/list", `{"base_url": "`+other.URL+`/v1", "provider": "t", "api_key_env": "LOOM_TEST_PROVIDER_API_KEY"}`)); l["ok"] != false {
 		t.Fatalf("liste en échec : %v", l)
 	}
 	if want := []string{"GET /v1/models Bearer sk-env-5678", "AUTRE "}; strings.Join(auth, "|") != strings.Join(want, "|") {
 		t.Fatalf("en-têtes : %q, attendu %q", auth, want)
 	}
 
-	if rec := postJSON(h, "/models/remote", `{"id": "p1", "base_url": "`+srv.URL+`/v1", "model": "alpha"}`); rec.Code != 200 {
-		t.Fatalf("création : %d %s", rec.Code, rec.Body)
+	save := func(body string) string {
+		t.Helper()
+		if rec := postJSON(h, "/models/remote", body); rec.Code != 200 {
+			t.Fatalf("enregistrement : %d %s", rec.Code, rec.Body)
+		}
+		b, _ := os.ReadFile(filepath.Join(root, "models", "remote", "p1", "model.toml"))
+		return string(b)
 	}
-	toml := filepath.Join(root, "models", "remote", "p1", "model.toml")
-	if b, _ := os.ReadFile(toml); !strings.Contains(string(b), `api_key_env = "LOOM_TEST_PROVIDER_API_KEY"`) || strings.Contains(string(b), "sk-env") {
-		t.Fatalf("model.toml : %s", b)
+	has := func(toml string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(toml, w) {
+				t.Fatalf("model.toml sans %q :\n%s", w, toml)
+			}
+		}
+	}
+	toml := save(`{"id": "p1", "base_url": "` + srv.URL + `/v1", "model": "alpha"}`)
+	has(toml, `api_key_env = "LOOM_TEST_PROVIDER_API_KEY"`, "context = 64000", "vision = true", "price_in = 1.5", "price_out = 6.0")
+	if strings.Contains(toml, "sk-env") || strings.Contains(toml, "price_cached") {
+		t.Fatalf("model.toml : %s", toml)
 	}
 	if m, _ := h.(*server).remoteDef("p1"); m.APIKey != "sk-env-5678" {
 		t.Fatalf("clé du distant monté : %q", m.APIKey)
 	}
-	if rec := postJSON(h, "/models/remote", `{"id": "p1", "base_url": "`+other.URL+`/v1", "model": "alpha"}`); rec.Code != 200 {
-		t.Fatalf("édition : %d %s", rec.Code, rec.Body)
+	// Réglage à la main gardé quand ni le modèle ni l'adresse ne changent.
+	has(save(`{"id": "p1", "base_url": "`+srv.URL+`/v1", "model": "alpha", "context": 32000}`), "context = 32000", "price_in = 1.5")
+	// Clé collée puis autre hôte : ni la clé, ni la variable, ni les prix ne suivent.
+	has(save(`{"id": "p1", "base_url": "`+srv.URL+`/v1", "model": "alpha", "api_key": "sk-collee"}`), "sk-collee")
+	toml = save(`{"id": "p1", "base_url": "` + other.URL + `/v1", "model": "alpha"}`)
+	if m, _ := h.(*server).remoteDef("p1"); m.APIKey != "" || strings.Contains(toml, "sk-collee") || strings.Contains(toml, "price_in") {
+		t.Fatalf("la clé ou le prix suit vers une autre adresse : %q\n%s", m.APIKey, toml)
 	}
-	if m, _ := h.(*server).remoteDef("p1"); m.APIKey != "" {
-		t.Fatalf("la variable du fournisseur suit le distant vers une autre adresse : %q", m.APIKey)
+	// Adresse saisie : la fiche vient du fournisseur nommé, jamais sa clé.
+	toml = save(`{"id": "p1", "base_url": "` + other.URL + `/v2", "model": "alpha", "provider": "t"}`)
+	has(toml, "price_in = 1.5")
+	if strings.Contains(toml, "api_key") {
+		t.Fatalf("clé rattachée à une adresse saisie :\n%s", toml)
+	}
+}
+
+// WEB-49 : une adresse à trous ou sans hôte est refusée avant tout appel ou écriture.
+func TestRemoteRejectsBadURL(t *testing.T) {
+	h, root := adminServer(t, nil, nil)
+	for _, u := range []string{"https://${COMPTE}.example/v1", "api.example/v1", "ftp://x/v1", "https://a b/v1"} {
+		body := `{"id": "p1", "model": "m", "base_url": "` + u + `"}`
+		for _, route := range []string{"/models/remote/test", "/models/remote/list", "/models/remote"} {
+			if rec := postJSON(h, route, body); rec.Code != http.StatusBadRequest {
+				t.Errorf("%s %s : %d %s", route, u, rec.Code, rec.Body)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "remote", "p1")); err == nil {
+		t.Error("distant écrit malgré l'adresse refusée")
 	}
 }
 
