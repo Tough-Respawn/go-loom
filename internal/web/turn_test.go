@@ -186,9 +186,14 @@ func TestWorkspaceAdoptionAndNote(t *testing.T) {
 	if u := lastUser(reqs[len(reqs)-1]).(string); u != "et ensuite" {
 		t.Fatalf("note répétée : %q", u)
 	}
-	// /fork compare le texte sans la note.
-	if r := decodeJSON(t, post(h, "/fork", url.Values{"user_index": {"1"}, "text": {"regarde " + filepath.ToSlash(other) + "."}, "session_id": {id}})); r["text"] != "regarde "+filepath.ToSlash(other)+"." {
-		t.Fatalf("fork : %v", r)
+	// /fork compare le texte sans la note, et la remplace si le dossier a changé depuis.
+	third := t.TempDir()
+	post(h, "/session/workspace", url.Values{"workspace": {third}, "session_id": {id}})
+	events(t, post(h, "/fork", url.Values{"user_index": {"1"}, "message": {"regarde " + filepath.ToSlash(other) + "."}, "session_id": {id}}))
+	reqs = fake.Requests()
+	if u := lastUser(reqs[len(reqs)-1]).(string); !strings.HasPrefix(u, "[Changement de dossier de travail : "+third+"]\n") ||
+		strings.Count(u, "[Changement de dossier") != 1 || !strings.HasSuffix(u, "\n\nregarde "+filepath.ToSlash(other)+".") {
+		t.Fatalf("note après fork : %q", u)
 	}
 }
 
@@ -435,6 +440,15 @@ func TestHandoff(t *testing.T) {
 	}
 	if focusID(h) != a {
 		t.Fatal("la cible d'un transfert ne devient pas focus")
+	}
+	// Relancé, le transfert garde son parcours et le même message (WEB-33).
+	evs = events(t, post(h, "/fork", url.Values{"user_index": {"0"}, "message": {"resume ceci"}, "session_id": {b}}))
+	if p, _ := find(evs, "text")["provenance"].([]any); len(p) != 2 {
+		t.Fatalf("parcours perdu : %v", evs)
+	}
+	reqs := fake.Requests()
+	if ms := messages(t, o, b); len(ms) != 2 || lastUser(reqs[len(reqs)-1]) != u {
+		t.Fatalf("transfert relancé : %v", ms)
 	}
 }
 

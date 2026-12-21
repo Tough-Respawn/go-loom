@@ -151,6 +151,10 @@ func TestImageModelGeneratesThroughChat(t *testing.T) { // WEB-21, MOD-41
 	if len(msgs) != 2 || msgs[0]["content"] != "un chat" || msgs[1]["content"] != want {
 		t.Fatalf("session.json : %v", msgs)
 	}
+	events(t, post(h, "/fork", url.Values{"user_index": {"0"}, "message": {"un chat"}, "session_id": {sid}}))
+	if msgs = messages(t, o, sid); len(msgs) != 2 || msgs[0]["content"] != "un chat" || userLines(t, h, sid) != "un chat" {
+		t.Fatalf("image relancée : %v", msgs)
+	}
 	if reason, _ := h.(*server).machine.state(); reason != "" {
 		t.Fatalf("verrou machine tenu après la génération : %q", reason)
 	}

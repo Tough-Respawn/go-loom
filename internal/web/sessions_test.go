@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Tough-Respawn/go-loom/internal/fakellm"
+	"github.com/Tough-Respawn/go-loom/internal/session"
 )
 
 func newSession(t *testing.T, h http.Handler, form url.Values) map[string]any {
@@ -206,7 +208,7 @@ illisible
 
 // WEB-33, MEM-09 : reset, reprise depuis un message, compaction.
 func TestResetForkCompact(t *testing.T) {
-	fake := fakellm.Start(fakellm.Reply{Text: []string{"r1"}}, fakellm.Reply{Text: []string{"r2"}}, fakellm.Reply{Text: []string{"r3"}})
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"r1"}}, fakellm.Reply{Text: []string{"r2"}}, fakellm.Reply{Text: []string{"r3"}}, fakellm.Reply{Text: []string{"r4"}}, fakellm.Reply{Text: []string{"r5"}})
 	defer fake.Close()
 	o := testOptions(t, fake)
 	h := New(o)
@@ -214,15 +216,26 @@ func TestResetForkCompact(t *testing.T) {
 	for _, m := range []string{"un", "deux", "trois"} {
 		events(t, serve(h, chatReq(url.Values{"message": {m}, "session_id": {id}})))
 	}
-	if r := decodeJSON(t, post(h, "/fork", url.Values{"user_index": {"1"}, "text": {"deux"}, "session_id": {id}})); r["text"] != "deux" {
-		t.Fatalf("fork : %v", r)
+	// Refus : ni l'historique ni le journal ne bougent.
+	wantPrefix(t, post(h, "/fork", url.Values{"user_index": {"7"}, "message": {"jamais dit"}, "session_id": {id}}), 400, "ce message a été résumé par la compaction")
+	l := h.(*server).get(id)
+	l.tryLock()
+	wantPrefix(t, post(h, "/fork", url.Values{"user_index": {"1"}, "message": {"deux"}, "session_id": {id}}), 429, "occupé : cette session génère déjà")
+	l.unlock()
+	if got := userLines(t, h, id); len(messages(t, o, id)) != 6 || got != "un deux trois" {
+		t.Fatalf("après refus : %v, journal %q", messages(t, o, id), got)
 	}
-	if ms := messages(t, o, id); len(ms) != 3 || ms[2]["content"] != "deux" {
+	// Relance en place : un seul « deux », dans l'historique comme dans le journal.
+	events(t, post(h, "/fork", url.Values{"user_index": {"1"}, "message": {"deux"}, "session_id": {id}}))
+	if ms := messages(t, o, id); len(ms) != 4 || ms[2]["content"] != "deux" || ms[3]["content"] != "r4" {
 		t.Fatalf("après fork : %v", ms)
 	}
-	wantPrefix(t, post(h, "/fork", url.Values{"user_index": {"7"}, "text": {"jamais dit"}, "session_id": {id}}), 400, "ce message a été résumé par la compaction")
-	if rec := post(h, "/fork", url.Values{"user_index": {"x"}, "text": {"un"}, "session_id": {id}}); rec.Code != 200 {
-		t.Fatalf("user_index non entier : %d", rec.Code)
+	if got := userLines(t, h, id); got != "un deux" {
+		t.Fatalf("journal après fork : %q", got)
+	}
+	events(t, post(h, "/fork", url.Values{"user_index": {"x"}, "message": {"un"}, "session_id": {id}})) // rang non entier : par contenu
+	if ms := messages(t, o, id); len(ms) != 2 || ms[1]["content"] != "r5" || userLines(t, h, id) != "un" {
+		t.Fatalf("user_index non entier : %v", ms)
 	}
 
 	// Budget mesuré sur le prompt figé réellement envoyé, pas sur le prompt de base
@@ -252,6 +265,39 @@ func TestResetForkCompact(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(o.SessionsDir, id, "timeline.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("timeline non effacée")
+	}
+}
+
+// userLines rend les messages utilisateur du journal d'affichage, séparés par une espace.
+func userLines(t *testing.T, h http.Handler, id string) string {
+	t.Helper()
+	var out []string
+	for _, e := range decodeJSON(t, get(h, "/session/"+id+"/timeline"))["events"].([]any) {
+		if ev := e.(map[string]any); ev["event"] == "user" {
+			out = append(out, fmt.Sprint(ev["data"].(map[string]any)["content"]))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// UI-27 : la bulle porte le texte tapé, le message rangé son en-tête ou la commande
+// développée.
+func TestShowsAs(t *testing.T) {
+	parts := []any{map[string]any{"type": "text", "text": "[1 image(s) jointe(s)]\nvois"}, map[string]any{"type": "image_url"}}
+	for _, c := range []struct {
+		content any
+		text    string
+		want    bool
+	}{
+		{"a", "a", true}, {"ab", "b", false}, {"ligne\nb", "b", false}, {parts, "vois", true},
+		{"[User note received mid-turn: x] note", "note", true},
+		{handoffPrompt("reçu", []session.Provenance{{}}), "reçu", true},
+		{goalPrefix + "x y\nCommence", "/goal x y", true}, {goalPrefix + "x y\nCommence", "/goal x", false},
+		{initMessage("d"), "/init", true}, {"a", "/init", false},
+	} {
+		if got := showsAs(map[string]any{"content": c.content}, c.text); got != c.want {
+			t.Errorf("showsAs(%v, %q) = %v", c.content, c.text, got)
+		}
 	}
 }
 

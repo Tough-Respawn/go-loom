@@ -373,3 +373,34 @@ func TestHandoffBubbleRendersMarkdown(t *testing.T) {
 		return !!md && md.querySelector('h2')?.textContent === 'Titre' && md.querySelector('strong')?.textContent === 'gras'
 			&& !md.textContent.includes('##') && !md.innerHTML.includes('\r'); })()`, "bulle transférée en Markdown rendu")
 }
+
+// UI-27 : « ↩ repartir » relance le modèle sur le message, sans doublon ni passage par la
+// saisie ; le fil rechargé est le même.
+func TestForkRelaunchesInPlace(t *testing.T) {
+	fake := fakellm.Start()
+	fake.Next = func(int) fakellm.Reply { return fakellm.Reply{Text: []string{"réponse"}} }
+	defer fake.Close()
+	ctx, base := openUI(t, fake)
+	const state = `(() => [...document.querySelectorAll('.user-text')].map((u) => u.textContent).join('|') + '#'
+		+ document.querySelectorAll('.user-msg .fork').length + '#' + document.querySelector('textarea').value)()`
+	send(t, ctx, "premier")
+	waitJS(t, ctx, state+` === 'premier#1#'`, "premier tour fini")
+	send(t, ctx, "second")
+	waitJS(t, ctx, state+` === 'premier|second#2#'`, "second tour fini")
+	turns := func() (n int) {
+		for _, r := range fake.Requests() {
+			if ms, _ := r.Body["messages"].([]any); len(ms) > 0 && strings.HasSuffix(fmt.Sprint(ms[len(ms)-1]), "content:premier role:user]") {
+				n++
+			}
+		}
+		return n
+	}
+	before := turns()
+	clickText(t, ctx, "↩ repartir") // le premier message
+	waitJS(t, ctx, state+` === 'premier#1#'`, "relance en place, saisie vide")
+	if got := turns(); got != before+1 {
+		t.Fatalf("le modèle devait être relancé une fois : %d puis %d", before, got)
+	}
+	reload(t, ctx, base)
+	waitJS(t, ctx, state+` === 'premier#1#' && document.body.textContent.includes('réponse')`, "fil rechargé identique")
+}
