@@ -254,6 +254,7 @@ func TestForkSkipsHarnessMessages(t *testing.T) {
 		fakellm.Reply{Text: []string{"un"}},
 		fakellm.Reply{Text: []string{"deux"}},
 		fakellm.Reply{Text: []string{"trois"}},
+		fakellm.Reply{Text: []string{"quatre"}},
 	)
 	defer fake.Close()
 	o := testOptions(t, fake)
@@ -263,10 +264,7 @@ func TestForkSkipsHarnessMessages(t *testing.T) {
 	events(t, serve(h, chatReq(url.Values{"message": {"b"}, "session_id": {id}})))
 	events(t, serve(h, chatReq(url.Values{"message": {"b"}, "session_id": {id}})))
 	// La page affiche trois messages utilisateur : « a », « b », « b ». Le deuxième.
-	rec := post(h, "/fork", url.Values{"user_index": {"1"}, "text": {"b"}, "session_id": {id}})
-	if rec.Code != 200 {
-		t.Fatalf("fork : %d %s", rec.Code, rec.Body.String())
-	}
+	events(t, post(h, "/fork", url.Values{"user_index": {"1"}, "message": {"b"}, "session_id": {id}}))
 	ms := messages(t, o, id)
 	users := 0
 	for _, m := range ms {
@@ -274,7 +272,7 @@ func TestForkSkipsHarnessMessages(t *testing.T) {
 			users++
 		}
 	}
-	if users != 2 || ms[len(ms)-1]["content"] != "b" {
+	if users != 2 || ms[len(ms)-2]["content"] != "b" || ms[len(ms)-1]["content"] != "quatre" {
 		t.Fatalf("coupe attendue après le premier « b » (2 messages utilisateur), obtenu %d : %s", users, roles(ms))
 	}
 }

@@ -215,17 +215,31 @@ func (s *server) mediaTurn(w http.ResponseWriter, r *http.Request, l *live, mess
 		l.mu.Unlock()
 		return false
 	}
+	fork, after := isFork(r), 0
+	if fork {
+		if after = l.rewind(r, message); after < 0 {
+			l.mu.Unlock()
+			plain(w, http.StatusBadRequest, summarized)
+			return true
+		}
+	}
 	private := l.s.Conv.LocalOnly
 	newTitle := ""
 	if l.s.Title == "Nouvelle session" {
 		l.s.Title = fallbackTitle(message)
 		newTitle = l.s.Title
 	}
-	l.s.Conv.Messages = append(l.s.Conv.Messages, map[string]any{"role": "user", "content": message})
+	if !fork {
+		l.s.Conv.Messages = append(l.s.Conv.Messages, map[string]any{"role": "user", "content": message})
+	}
 	s.save(l)
 	l.active = true
 	l.mu.Unlock()
-	s.store.Append(l.id, "user", map[string]any{"content": message})
+	if fork {
+		s.store.CutTimeline(l.id, after)
+	} else {
+		s.store.Append(l.id, "user", map[string]any{"content": message})
+	}
 	defer func() {
 		l.mu.Lock()
 		l.active = false

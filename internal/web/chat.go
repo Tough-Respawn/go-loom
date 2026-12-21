@@ -35,18 +35,25 @@ const (
 	queuedMsg   = "message mis en file d'attente (génération en cours) — il sera pris en compte au prochain point d'arrêt"
 	maxImages   = 6
 	maxImage    = 10 << 20
+	goalPrefix  = "Objectif à atteindre : "
+	initPrefix  = "Génère la fiche projet du dossier de travail « "
+	summarized  = "ce message a été résumé par la compaction : « repartir » n'est " +
+		"possible que depuis un message encore présent dans le contexte (les plus récents)."
 )
 
 var goalClear = map[string]bool{"clear": true, "stop": true, "off": true, "none": true, "reset": true,
 	"cancel": true, "efface": true, "annule": true}
 
-// chat joue un tour (POST /chat) ou un transfert (POST /handoff) et le diffuse en SSE
-// (WEB-09 à WEB-26).
+// isFork dit si la requête rejoue un message déjà dans l'historique (WEB-33).
+func isFork(r *http.Request) bool { return r.URL.Path == "/fork" }
+
+// chat joue un tour (POST /chat), un transfert (POST /handoff) ou la reprise depuis un
+// message (POST /fork) et le diffuse en SSE (WEB-09 à WEB-26, WEB-33).
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
-	handoff := r.URL.Path == "/handoff"
+	handoff, fork := r.URL.Path == "/handoff", isFork(r)
 	display := strings.TrimSpace(r.PostFormValue("message"))
 	limit := 5000
-	if handoff {
+	if handoff || fork { // la bulle rejouée peut être un transfert
 		limit = 100_000
 	}
 	if display == "" || utf8.RuneCountInString(display) > limit {
@@ -86,6 +93,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	if !handoff {
 		s.setFocus(l.id)
+	}
+	if !handoff && !fork {
 		if code, resp := s.uiCommand(l, message); resp != nil {
 			writeJSON(w, code, resp)
 			return
@@ -111,6 +120,10 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	if !l.tryLock() {
 		// Après STOP, le message attend la fin du tour arrêté ; sinon il devient une note.
 		if !(l.stopped() && l.lockWithin(s.o.InterruptWait)) {
+			if fork {
+				plain(w, http.StatusTooManyRequests, "occupé : cette session génère déjà")
+				return
+			}
 			if l.push(note, s.o.NotesCap) < 0 {
 				plain(w, http.StatusTooManyRequests, queueFull)
 				return
@@ -140,7 +153,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 // turn prépare le message (commandes, titre, dossier, prompt figé, images), le
 // persiste, puis diffuse la génération ; le verrou de session est tenu.
 func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, display string, note session.Note) {
-	handoff := note.Provenance != nil
+	handoff, fork := note.Provenance != nil, isFork(r)
 	l.mu.Lock()
 	c := &l.s.Conv
 	m := s.model(c.Model)
@@ -162,7 +175,15 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 		plain(w, http.StatusConflict, "Session privée : le modèle « "+m.ID+" » est distant, rien ne doit sortir de la machine. Choisis un modèle local.")
 		return
 	}
-	if !handoff {
+	after := 0
+	if fork {
+		if after = l.rewind(r, message); after < 0 {
+			l.mu.Unlock()
+			plain(w, http.StatusBadRequest, summarized)
+			return
+		}
+	}
+	if !handoff && !fork {
 		// Un ancien assistant d'interface resté dans la conversation ne capture plus rien.
 		if c.Wizard != nil {
 			c.Wizard = nil
@@ -188,7 +209,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 			}
 			c.Goal = arg
 			s.save(l)
-			message = "Objectif à atteindre : " + arg + "\n" +
+			message = goalPrefix + arg + "\n" +
 				"Commence MAINTENANT à agir pour l'atteindre, et PROUVE-le (exécute, montre " +
 				"la sortie réelle). Ne t'arrête pas tant qu'il n'est pas démontré atteint."
 		}
@@ -217,7 +238,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	}
 	provisional := l.s.Title
 	adopted := ""
-	if !handoff {
+	if !handoff && !fork {
 		if cand := detectWorkspace(message, s.o.Workspace); cand != "" && cand != l.s.Workspace && shouldAdopt(l.s.Workspace, cand) {
 			l.s.Workspace, adopted = cand, cand
 			s.save(l)
@@ -225,14 +246,18 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	}
 	system := s.systemPrompt(l, m)
 	wsNote := prompt.WorkspaceNote(c.Messages, c.FrozenPrompt, l.s.Workspace, s.conf.tune.Load().projectMax)
-	content, err := userContent(wsNote+message, r, m.Vision, filepath.Join(s.store.Dir(l.id), "uploads"))
-	if err != nil {
-		s.save(l)
-		l.mu.Unlock()
-		plain(w, http.StatusBadRequest, err.Error())
-		return
+	if fork { // le message est déjà là, avec ses images : seul le dossier a pu changer
+		renote(c.Messages, wsNote)
+	} else {
+		content, err := userContent(wsNote+message, r, m.Vision, filepath.Join(s.store.Dir(l.id), "uploads"))
+		if err != nil {
+			s.save(l)
+			l.mu.Unlock()
+			plain(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c.Messages = append(c.Messages, map[string]any{"role": "user", "content": content})
 	}
-	c.Messages = append(c.Messages, map[string]any{"role": "user", "content": content})
 	s.save(l)
 	l.active = true
 	l.mu.Unlock()
@@ -240,7 +265,13 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	if handoff {
 		userEvent = map[string]any{"content": display, "provenance": note.Provenance, "handoff_id": note.HandoffID}
 	}
-	s.store.Append(l.id, "user", userEvent)
+	if fork {
+		// Un transfert rejoué garde le parcours affiché par sa bulle (WEB-20).
+		raw, _ := json.Marshal(s.store.CutTimeline(l.id, after).Data["provenance"])
+		json.Unmarshal(raw, &note.Provenance)
+	} else {
+		s.store.Append(l.id, "user", userEvent)
+	}
 	defer func() {
 		l.mu.Lock()
 		l.active, l.cancel = false, nil
@@ -262,9 +293,7 @@ func (s *server) turn(w http.ResponseWriter, r *http.Request, l *live, message, 
 	}
 	t := &turn{s: s, l: l, m: m, write: write, group: -1, started: time.Now(), seen: map[string]bool{},
 		scratch: s.scratch(l.id)}
-	if handoff {
-		t.prov = note.Provenance
-	}
+	t.prov = note.Provenance
 	if adopted != "" {
 		write(agent.Event{Type: "workspace", Fields: map[string]any{"path": adopted}})
 	}
@@ -1043,7 +1072,7 @@ func truncRunes(s string, n int) string {
 
 // initMessage est la consigne dépliée par /init (WEB-43, `loom/web/app.py:268`).
 func initMessage(target string) string {
-	return "Génère la fiche projet du dossier de travail « " + target + " ». Explore-le " +
+	return initPrefix + target + " ». Explore-le " +
 		"avec tes outils (list_dir, find_files, read_file) — n'invente RIEN, base-toi " +
 		"seulement sur ce que tu lis vraiment. Repère : le but du projet, la " +
 		"stack/langages/frameworks, l'arborescence importante, comment l'installer / le " +

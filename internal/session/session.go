@@ -402,6 +402,29 @@ func (st *Store) Timeline(id string) []Event {
 	return out
 }
 
+// CutTimeline coupe le journal juste après l'événement `user` qui en précède after
+// autres, et rend cet événement ; compté depuis la fin, le rang survit à une compaction.
+// Introuvable : journal intact.
+func (st *Store) CutTimeline(id string, after int) Event {
+	if st.dir(id) == "" {
+		return Event{}
+	}
+	raw, _ := os.ReadFile(st.timelineFile(id))
+	for end := len(raw); end > 0; {
+		start := bytes.LastIndexByte(raw[:end-1], '\n') + 1
+		var e Event
+		if json.Unmarshal(raw[start:end], &e) == nil && e.Event == "user" {
+			if after == 0 {
+				os.Truncate(st.timelineFile(id), int64(end))
+				return e
+			}
+			after--
+		}
+		end = start
+	}
+	return Event{}
+}
+
 // HasTimeline dit si le journal contient au moins un événement.
 func (st *Store) HasTimeline(id string) bool { return len(st.Timeline(id)) > 0 }
 

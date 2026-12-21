@@ -43,7 +43,7 @@ func (s *server) routes() {
 	m.HandleFunc("POST /session/delete", s.deleteSession)
 	m.HandleFunc("POST /session/import", s.importSession)
 	m.HandleFunc("POST /reset", s.reset)
-	m.HandleFunc("POST /fork", s.fork)
+	m.HandleFunc("POST /fork", s.chat)
 	m.HandleFunc("POST /compact", s.compact)
 	m.HandleFunc("POST /tools", s.setTools)
 	m.HandleFunc("POST /thinking", s.thinking)
@@ -358,48 +358,64 @@ func (s *server) reset(w http.ResponseWriter, r *http.Request) {
 	s.index(w, r)
 }
 
-// fork tronque l'historique juste après un message utilisateur (WEB-33).
-func (s *server) fork(w http.ResponseWriter, r *http.Request) {
+// rewind tronque l'historique juste après le message affiché text, qu'un tour va rejouer
+// (WEB-33) : au rang user_index s'il y est, sinon le dernier égal. Rend le nombre de
+// messages utilisateur retirés après lui, -1 s'il n'est plus dans l'historique. l.mu tenu.
+func (l *live) rewind(r *http.Request, text string) int {
 	idx, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("user_index")))
 	if err != nil {
 		idx = -1 // entier invalide : recherche par contenu, jamais un 500
 	}
-	text := strings.TrimSpace(r.PostFormValue("text"))
-	l := s.target(r)
-	if l == nil {
-		plain(w, http.StatusNotFound, "session inconnue")
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	msgs := l.s.Conv.Messages
-	shown := func(i int) string {
-		return strings.TrimSpace(prompt.StripWorkspaceNote(prompt.TextOf(msgs[i]["content"])))
-	}
 	var users []int
 	for i, m := range msgs {
-		if m["role"] == "user" && !fromHarness(m) { // un recadrage n'est pas un message affiché
+		// Ni un recadrage ni une marque d'interruption n'est un message affiché.
+		if m["role"] == "user" && !fromHarness(m) && m["content"] != stopMarker && m["content"] != goneMarker {
 			users = append(users, i)
 		}
 	}
 	found := -1
-	if idx >= 0 && idx < len(users) && (text == "" || shown(users[idx]) == text) {
-		found = users[idx]
+	if idx >= 0 && idx < len(users) && showsAs(msgs[users[idx]], text) {
+		found = idx
 	}
-	for i := len(users) - 1; found < 0 && text != "" && i >= 0; i-- {
-		if shown(users[i]) == text {
-			found = users[i]
+	for i := len(users) - 1; found < 0 && i >= 0; i-- {
+		if showsAs(msgs[users[i]], text) {
+			found = i
 		}
 	}
 	if found < 0 {
-		plain(w, http.StatusBadRequest, "ce message a été résumé par la compaction : « repartir » n'est "+
-			"possible que depuis un message encore présent dans le contexte (les plus récents).")
+		return -1
+	}
+	l.s.Conv.Messages = slices.Clone(msgs[:users[found]+1])
+	return len(users) - 1 - found
+}
+
+// showsAs dit si la bulle du message m porte text : le message rangé a pu recevoir un
+// en-tête (dossier, images, transfert, note de mi-tour) ou développer une commande.
+func showsAs(m map[string]any, text string) bool {
+	s := strings.TrimSpace(prompt.StripWorkspaceNote(prompt.TextOf(m["content"])))
+	if s == text || strings.HasPrefix(s, "[") && (strings.HasSuffix(s, "\n"+text) || strings.HasSuffix(s, "] "+text)) {
+		return true
+	}
+	if arg, ok := strings.CutPrefix(text, "/goal "); ok {
+		return strings.HasPrefix(s, goalPrefix+strings.TrimSpace(arg)+"\n")
+	}
+	return (text == "/init" || strings.HasPrefix(text, "/init ")) && strings.HasPrefix(s, initPrefix)
+}
+
+// renote remplace la note de dossier du dernier message ; note vide : rien à changer.
+func renote(msgs []map[string]any, note string) {
+	if note == "" {
 		return
 	}
-	out := shown(found)
-	l.s.Conv.Messages = msgs[:found+1]
-	s.save(l)
-	writeJSON(w, http.StatusOK, map[string]any{"text": out})
+	m := maps.Clone(msgs[len(msgs)-1])
+	switch c := m["content"].(type) {
+	case string:
+		m["content"] = note + prompt.StripWorkspaceNote(c)
+	case []any:
+		m["content"] = append([]any{map[string]any{"type": "text", "text": note}}, c...)
+	}
+	msgs[len(msgs)-1] = m
 }
 
 // compact réduit l'historique sans appel modèle (WEB-33, CTX-11). Le budget se mesure

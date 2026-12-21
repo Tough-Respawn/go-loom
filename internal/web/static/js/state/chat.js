@@ -59,10 +59,10 @@ async function note(tab, text) {
 }
 
 // send ouvre un tour et lit son flux ; un flux continue hors écran (UI-13).
-export async function send(tab, text, { images = [], url = '/chat', extra = {}, echo = {}, refused } = {}) {
+export async function send(tab, text, { images = [], url = '/chat', extra = {}, echo = {}, refused, from } = {}) {
   const shownImages = images.map((f) => URL.createObjectURL(f));
-  const bubble = { kind: 'user', text, images: shownImages, ...echo };
-  tab.blocks.push(bubble);
+  const bubble = from || { kind: 'user', text, images: shownImages, ...echo };
+  if (!from) tab.blocks.push(bubble);
   Object.assign(tab, {
     streaming: true, startedAt: Date.now(), lastEventAt: Date.now(), firstToken: false, status: '', stopAt: 0,
     turnModel: tab.model, metrics: { sent: 0, recv: 0, tokS: null, live: true }, pin: true,
@@ -89,6 +89,10 @@ export async function send(tab, text, { images = [], url = '/chat', extra = {}, 
       const d = await res.json().catch(() => ({}));
       tab.blocks.push({ kind: 'notice', text: d.message || d.ui_action || '' });
     } else {
+      if (from) {
+        tab.blocks = tab.blocks.slice(0, tab.blocks.indexOf(from) + 1);
+        from.queued = false;
+      }
       await readSSE(res, (ev) => {
         tab.lastEventAt = Date.now();
         applyEvent(tab, ev, true);
@@ -196,18 +200,12 @@ export async function cancelAgent(tab, sa) {
   emit();
 }
 
-// fork tronque la conversation après un message et remet son texte dans la saisie (UI-27).
-export async function fork(tab, block) {
-  const users = tab.blocks.filter((b) => b.kind === 'user');
-  const r = await call('/fork', { method: 'POST', fields: { user_index: users.indexOf(block), text: block.text, session_id: tab.sid } });
-  if (!r.ok) {
-    tab.blocks.push({ kind: 'error', text: errorOf(r) });
-  } else {
-    tab.blocks = tab.blocks.slice(0, tab.blocks.indexOf(block) + 1);
-    tab.draft = r.data?.text ?? block.text;
-    tab.focusInput = true;
-  }
-  emit();
+// fork relance le modèle sur un message du fil : la même bulle sert, ce qui la suit
+// disparaît une fois le tour accepté (UI-27).
+export function fork(tab, block) {
+  if (tab.streaming) return;
+  const user_index = tab.blocks.filter((b) => b.kind === 'user').indexOf(block);
+  send(tab, block.text, { url: '/fork', extra: { user_index }, from: block });
 }
 
 // compact allège le contexte sans appel modèle (UI-53) ; rend le libellé à afficher.
