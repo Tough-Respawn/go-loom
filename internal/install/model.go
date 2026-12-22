@@ -18,6 +18,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/config"
 	"github.com/Tough-Respawn/go-loom/internal/gguf"
 	"github.com/Tough-Respawn/go-loom/internal/hf"
+	"github.com/Tough-Respawn/go-loom/internal/kv"
 )
 
 var (
@@ -67,8 +68,8 @@ func WriteModelTOML(dir, repo, filename string, sizeMB int, mmproj string) error
 
 // Finalize complète le model.toml depuis l'en-tête du GGUF téléchargé : n_layers,
 // cpu_moe pour un MoE (défaut sûr, non mesuré), cache_isolation pour une mémoire
-// récurrente. GGUF illisible : model.toml inchangé (CAL-24).
-func Finalize(dir, ggufPath string) (gguf.Meta, bool) {
+// récurrente, context calculé pour la machine. GGUF illisible : model.toml inchangé (CAL-24).
+func Finalize(dir, ggufPath string, m Machine) (gguf.Meta, bool) {
 	f, err := gguf.Open(ggufPath)
 	if err != nil {
 		return gguf.Meta{}, false
@@ -90,7 +91,57 @@ func Finalize(dir, ggufPath string) (gguf.Meta, bool) {
 	if meta.Recurrent && !d.Has("cache_isolation") {
 		d.Add([]string{"Mémoire récurrente (en-tête GGUF) : appels annexes", "sur le slot 1, la conversation garde le slot 0."}, "cache_isolation", true)
 	}
+	if ctx := contextFor(f, ggufPath, m); ctx > 0 && !d.Has("context") {
+		d.Add([]string{"context calculé depuis l'en-tête, non mesuré : /rebench l'affine."}, "context", ctx)
+	}
 	return meta, d.WriteFile(path) == nil
+}
+
+// contextFor : plus grand contexte par slot (65536, 32768, 16384) dont le cache tient à
+// côté des poids, borné par la limite du modèle (CAL-24). 0 si rien ne tient ou si la
+// machine est inconnue : [server] context s'applique.
+//
+// ponytail: un dense plus gros que la VRAM garde le repli (ses couches remplissent déjà
+// la carte) ; répartir son cache couche par couche si le repli bride un tel modèle.
+func contextFor(f *gguf.File, path string, m Machine) int {
+	meta := f.Meta()
+	for _, p := range hf.Parts(path)[1:] { // un GGUF découpé répartit ses tenseurs
+		part, err := gguf.Open(p)
+		if err != nil {
+			return 0
+		}
+		f.Tensors = append(f.Tensors, part.Tensors...)
+	}
+	w := f.Weights()
+	if w == nil {
+		return 0
+	}
+	s := f.Summary()
+	bytes := w.Total - w.Families["lazy"] // jamais sur la carte
+	free, cache := m.RAMMB-m.Margin, 2.0
+	if m.VRAMMB > 0 {
+		free = m.VRAMMB
+		if s.MoE { // cpu_moe : experts en RAM
+			bytes -= w.Families["experts"]
+		}
+		if !w.TiedOutput {
+			bytes -= w.Families["embeddings"]
+		}
+	}
+	if m.GPU {
+		cache = gpuKVBytes
+	}
+	free -= int(bytes >> 20)
+	slots := kv.Slots(m.Slots, meta.Recurrent)
+	for _, ctx := range []int{65536, 32768, 16384} {
+		if meta.ContextLength > 0 {
+			ctx = min(ctx, meta.ContextLength)
+		}
+		if reserveMB(&Analysis{Summary: s}, ctx, slots, cache, 0) <= float64(free) {
+			return ctx
+		}
+	}
+	return 0
 }
 
 // MarkUnloadable ajoute `unloadable` (première ligne de la cause, 300 caractères) :
@@ -186,6 +237,8 @@ type Job struct {
 	// Hold tient le garde-éveil pendant le téléchargement et rend sa libération
 	// (exigence go-loom de CAL-22) ; nil = rien.
 	Hold func() (release func())
+	// Machine sert au contexte calculé à la finalisation ; nil = non calculé.
+	Machine func() Machine
 
 	Message string // message de fin, pour le panneau d'ajout seulement
 	Mounted bool   // installé (ou test non concluant) : à monter au sélecteur
@@ -217,7 +270,11 @@ func (j *Job) Run(ctx context.Context) {
 		return
 	}
 	model := weightsPath(j.Dir, j.Files[0])
-	meta, _ := Finalize(j.Dir, model)
+	var m Machine
+	if j.Machine != nil {
+		m = j.Machine()
+	}
+	meta, _ := Finalize(j.Dir, model, m)
 	var loadable *bool
 	cause := "binaire llama-server introuvable"
 	if j.ServerBin != "" {

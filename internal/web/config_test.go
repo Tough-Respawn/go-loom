@@ -57,7 +57,7 @@ func TestConfigDescribe(t *testing.T) {
 		p["type"] != "int" || p["applies"] != "restart" || p["label"] == "" || p["help"] == "" {
 		t.Fatalf("server.port : %v", p)
 	}
-	if p := params["server.context"]; p["value"] != 8192.0 || p["source"] != "commun" || p["advanced"] != false {
+	if p := params["server.context"]; p["value"] != 16384.0 || p["source"] != "commun" || p["advanced"] != false {
 		t.Fatalf("server.context : %v", p)
 	}
 	if p := params["override.threads"]; p["value"] != nil || p["source"] != "defaut" {

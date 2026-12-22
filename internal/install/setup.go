@@ -555,7 +555,8 @@ func (s *Setup) stepModel(hw runtime.Hardware) {
 			if l.Mmproj != "" {
 				files = append(files, l.Mmproj)
 			}
-			s.runJob(&Job{ID: l.ID, Repo: l.Repo, Dir: l.Dir, Files: files, TotalMB: l.SizeMB, ServerBin: cfg.Server.Bin, Fetch: s.HF.Ensure})
+			s.runJob(&Job{ID: l.ID, Repo: l.Repo, Dir: l.Dir, Files: files, TotalMB: l.SizeMB, ServerBin: cfg.Server.Bin, Fetch: s.HF.Ensure,
+				Machine: func() Machine { return s.machine(hw, cfg) }})
 		}
 		return
 	}
@@ -660,6 +661,16 @@ func (s *Setup) searchRepo(text string, budget int) string {
 	}
 }
 
+// machine : ce que la recommandation et le contexte calculé savent de la machine.
+func (s *Setup) machine(hw runtime.Hardware, cfg *config.Config) Machine {
+	vram := 0
+	if hw.Discrete {
+		vram = hw.TotalMB
+	}
+	return Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU,
+		Lazy: runtime.LoadMode(cfg.Server.Bin), Evaluations: filepath.Join(s.Root, "var", "model-evaluations"), Env: EnvironmentKey(cfg.Server.Bin), MaxTokens: cfg.MaxTokens}
+}
+
 func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config) {
 	ctx := context.Background()
 	files, err := s.HF.Files(ctx, repo)
@@ -669,12 +680,7 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 		return
 	}
 	sup := SupportedFormats(cfg.Server.Bin)
-	vram := 0
-	if hw.Discrete {
-		vram = hw.TotalMB
-	}
-	m := Machine{VRAMMB: vram, RAMMB: s.RAMTotal(), Margin: 6144, Context: max(16384, cfg.Server.Context), Slots: cfg.Server.NParallel, GPU: hw.GPU,
-		Lazy: runtime.LoadMode(cfg.Server.Bin), Evaluations: filepath.Join(s.Root, "var", "model-evaluations"), Env: EnvironmentKey(cfg.Server.Bin), MaxTokens: cfg.MaxTokens}
+	m := s.machine(hw, cfg)
 	a := Analyze(ctx, s.HF, repo, files, sup)
 	qs := Recommend(repo, files, a, sup, m)
 	if len(qs) == 0 {
@@ -729,7 +735,8 @@ func (s *Setup) installRepo(repo string, hw runtime.Hardware, cfg *config.Config
 	if mmproj != "" {
 		jobFiles = append(jobFiles, mmproj)
 	}
-	if s.runJob(&Job{ID: id, Repo: repo, Dir: dir, Files: jobFiles, TotalMB: pick.SizeMB, ServerBin: cfg.Server.Bin, Fetch: s.HF.Ensure}) {
+	if s.runJob(&Job{ID: id, Repo: repo, Dir: dir, Files: jobFiles, TotalMB: pick.SizeMB, ServerBin: cfg.Server.Bin, Fetch: s.HF.Ensure,
+		Machine: func() Machine { return m }}) {
 		s.setLocal("chat", "default_model", id) // premier modèle de la machine (CAL-22)
 	}
 }

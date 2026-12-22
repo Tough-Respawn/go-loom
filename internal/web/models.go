@@ -125,6 +125,7 @@ func (s *server) adminRoutes() {
 	m.HandleFunc("GET /models/local", s.localModels)
 	m.HandleFunc("POST /models/local/set", s.localSet)
 	m.HandleFunc("GET /models/config", func(w http.ResponseWriter, r *http.Request) {
+		s.mountAdded()
 		writeJSON(w, http.StatusOK, map[string]any{"remotes": s.remotesJSON(), "models": s.modelsJSON()})
 	})
 	m.HandleFunc("GET /models/providers", s.providers)
@@ -1056,6 +1057,23 @@ func (s *server) addSnapshot(p *addPanel) (map[string]any, bool) {
 		busy, st, mounted = p.w.Status()
 	}
 	return map[string]any{"reply": p.reply, "choices": nonNil(p.choices), "active": p.active, "secret": p.secret, "busy": busy || p.busy, "status": st}, mounted
+}
+
+// mountAdded recharge le catalogue si un modèle a fini de s'installer sans page pour le
+// suivre (onglet fermé pendant le téléchargement).
+func (s *server) mountAdded() {
+	s.admin.mu.Lock()
+	added := false
+	for _, p := range s.admin.adds {
+		if p.w != nil {
+			_, _, mounted := p.w.Status()
+			added = added || mounted
+		}
+	}
+	s.admin.mu.Unlock()
+	if added {
+		s.reload()
+	}
 }
 
 func (s *server) addGet(w http.ResponseWriter, r *http.Request) {

@@ -153,6 +153,23 @@ func TestWizardBusyGreysCancel(t *testing.T) {
 		return all.length >= 3 && all.every((x) => x.disabled); })()`, "assistant entièrement grisé")
 }
 
+// UI-60 : console ouverte, la fin d'un téléchargement rafraîchit la liste des modèles.
+func TestWizardEndRefreshesModels(t *testing.T) {
+	fake := fakellm.Start(fakellm.Reply{Text: []string{"ok"}})
+	defer fake.Close()
+	ctx, _ := openUI(t, fake)
+	waitJS(t, ctx, `(() => { const orig = window.fetch; window.__busy = true; window.__lists = 0; window.fetch = (u, i) => {
+		if (String(u).includes('/models/config') && !window.__busy) window.__lists++;
+		return String(u).includes('/models/add')
+			? Promise.resolve(new Response(JSON.stringify({ active: true, busy: window.__busy, reply: 'Téléchargement', status: '10 %' }), { status: 200 }))
+			: orig(u, i); }; return true; })()`, "téléchargement simulé")
+	clickText(t, ctx, "gérer")
+	clickText(t, ctx, "+ Ajouter un modèle")
+	waitJS(t, ctx, `!!document.querySelector('.wizard')?.textContent.includes('10 %')`, "téléchargement affiché")
+	waitJS(t, ctx, `(window.__busy = false) || true`, "fin du téléchargement")
+	waitJS(t, ctx, `window.__lists > 0 && !!document.querySelector('.wizard')`, "liste relue, console ouverte")
+}
+
 // TestComposerEnterSendsFreshText : Entrée juste après la frappe (même image, avant le
 // rendu différé par requestAnimationFrame) envoie le texte saisi, pas le brouillon du
 // rendu précédent (UI-12).

@@ -600,7 +600,7 @@ func placementChanges(m config.Local, pr PlacementResult) []Change {
 // stampMarkers : débuts exacts des commentaires de groupe écrits par go-loom, par Loom
 // et par l'installation ; seuls ceux-là sont remplacés, jamais un commentaire humain.
 var stampMarkers = map[string][]string{
-	"context":         {"context calibré par go-loom (pente mesurée)", "context calibré par loom-setup (pente mesurée)"},
+	"context":         {"context calculé depuis l'en-tête, non mesuré", "context calibré par go-loom (pente mesurée)", "context calibré par loom-setup (pente mesurée)"},
 	"cache_isolation": {"cache_isolation sondé par le bench (A -> pollution -> A)", "Mémoire récurrente (en-tête GGUF) : appels annexes", "sur le slot 1, la conversation garde le slot 0."},
 	"placement":       {"placement élu par la sonde", "placement NON mesuré : experts en RAM par défaut (sûr)", "— /rebench compare avec tout-GPU et écrit l'élu."},
 	"batchs":          {"ubatch/batch élus par la sonde"},

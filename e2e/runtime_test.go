@@ -89,7 +89,7 @@ func TestBinaryServesLocalModels(t *testing.T) {
 		}
 	}
 	warn := strings.Join(before, "\n")
-	if !strings.Contains(warn, "REPLI NEUTRE") || !strings.Contains(warn, "8192") || !strings.Contains(warn, "ok") {
+	if !strings.Contains(warn, "REPLI NEUTRE") || !strings.Contains(warn, "16384") || !strings.Contains(warn, "ok") {
 		t.Fatalf("avertissement de contexte absent : %q", before)
 	}
 	if !strings.Contains(stderr.String(), "[loom] modele ignore : ko") {
