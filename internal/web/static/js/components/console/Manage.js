@@ -45,11 +45,11 @@ async function poll() {
     const r = await call(url(w) + (w.kind === 'add' ? '?session_id=' + encodeURIComponent(w.sid || '') : ''));
     if (!r.ok || !r.data) break;
     w.snap = r.data;
+    if (!r.data.busy) loadModels(); // console ouverte ou non, le sélecteur se rafraîchit
     if (!r.data.busy && S.modal !== 'console') {
       const what = w.kind === 'add' ? `Téléchargement terminé « ${w.argument || 'modèle'} » : détail dans Gérer les modèles.`
         : `Recalibration terminée « ${w.argument || 'modèle'} » : verdict dans Gérer les modèles.`;
       toast(what, { duration: 0, actions: [{ label: 'Voir', run: () => { S.modal = 'console'; S.consoleTab = 'manage'; emit(); } }, { label: 'Fermer', run: () => {} }] });
-      loadModels();
     }
     emit();
   }

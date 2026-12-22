@@ -222,6 +222,31 @@ func TestContextIrreducible(t *testing.T) {
 	}
 }
 
+// CTX-06 : une fenêtre plus petite que les consignes et les outils arrête le tour tout de
+// suite, sans compaction ; une conversation longue garde l'échelle.
+func TestWindowSmallerThanPrompt(t *testing.T) {
+	refused := fakellm.Reply{Status: 400, Body: "request (9502 tokens) exceeds the available context size (8192 tokens), try increasing it"}
+	fake := fakellm.Start(refused)
+	defer fake.Close()
+	a, _ := newAgent(t, fake)
+	a.System, a.Window, a.MaxTokens = strings.Repeat("x", 6000), 8192, 8192
+	var events []Event
+	_, reason, _ := a.Turn(context.Background(), nil, "hello !", collect(&events))
+	if reason != "context_irreducible" || len(fake.Requests()) != 1 || syntheticNames(events) != "" ||
+		!strings.Contains(lastText(events), "trop petit : 8192 tokens") {
+		t.Fatalf("reason=%q requêtes=%d synthétiques=%s texte=%q", reason, len(fake.Requests()), syntheticNames(events), lastText(events))
+	}
+
+	long := fakellm.Start(refused, text("réponse"))
+	defer long.Close()
+	a, _ = newAgent(t, long)
+	events = nil
+	_, reason, _ = a.Turn(context.Background(), []map[string]any{{"role": "user", "content": strings.Repeat("y", 5000)}, {"role": "assistant", "content": "ok"}}, "suite", collect(&events))
+	if reason != "natural" || syntheticNames(events) != "(compaction)" {
+		t.Fatalf("conversation longue : reason=%q synthétiques=%s", reason, syntheticNames(events))
+	}
+}
+
 // CTX-08 : résumé pré-tour en local, 6 derniers messages gardés.
 func TestPreTurnSummary(t *testing.T) {
 	fake := fakellm.Start(text("RESUME"), text("ok"))

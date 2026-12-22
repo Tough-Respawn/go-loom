@@ -329,7 +329,7 @@ func (w *Wizard) download(root string) string {
 	if w.d.ServerBin != nil {
 		bin = w.d.ServerBin()
 	}
-	j := &Job{ID: w.id, Repo: w.repo, Dir: dir, Files: files, TotalMB: w.pick.SizeMB, ServerBin: bin, Fetch: w.d.HF.Ensure, Hold: w.d.Hold}
+	j := &Job{ID: w.id, Repo: w.repo, Dir: dir, Files: files, TotalMB: w.pick.SizeMB, ServerBin: bin, Fetch: w.d.HF.Ensure, Hold: w.d.Hold, Machine: w.machine}
 	w.mu.Lock()
 	w.job, w.finished, w.state = j, false, "download"
 	w.mu.Unlock()

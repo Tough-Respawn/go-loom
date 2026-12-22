@@ -4,7 +4,8 @@
 [server]
 # Contexte par slot de REPLI, neutre : la vraie valeur se calibre par machine
 # (config/local.toml ou `context` du model.toml). Avertissement au démarrage (CFG-06).
-context = 8192
+# Jamais sous 16384 : consignes et outils prennent déjà environ 9500 tokens.
+context = 16384
 # Slots de base ; 2 au moins pour un modèle `cache_isolation = true` (MOD-17).
 n_parallel = 1
 # Cache KV du slot 0 (CTX-22) : save et restore à chaque tour, coupé (nuisible aux

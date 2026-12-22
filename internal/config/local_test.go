@@ -121,7 +121,7 @@ func TestServerDefaultsAndOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := c.Server
-	if s.Port != 8080 || s.Context != 8192 || s.NParallel != 1 || s.LogVerbosity != 4 || s.HeadroomMB != 640 ||
+	if s.Port != 8080 || s.Context != 16384 || s.NParallel != 1 || s.LogVerbosity != 4 || s.HeadroomMB != 640 ||
 		s.Bin != "llama-server" || s.StartTimeout != 600 || s.UBatch != 0 || s.OverrideNGL != nil || s.OverrideThreads != 0 {
 		t.Fatalf("défauts [server] : %+v", s)
 	}
@@ -177,7 +177,7 @@ func TestContextWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := c.ContextWarning()
-	if !strings.Contains(w, "REPLI NEUTRE") || !strings.Contains(w, "8192") || !strings.Contains(w, "nu") || strings.Contains(w, "calibre") {
+	if !strings.Contains(w, "REPLI NEUTRE") || !strings.Contains(w, "16384") || !strings.Contains(w, "nu") || strings.Contains(w, "calibre") {
 		t.Fatalf("avertissement : %q", w)
 	}
 

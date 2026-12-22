@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,6 +33,9 @@ const (
 		"the literal token."
 	irreducibleStop = "\n[génération interrompue : contexte irréductible même après compaction forcée — cas anormal " +
 		"(prompt système trop grand pour la fenêtre ?). Le travail déjà écrit est conservé.]"
+	tooSmallStop = "\n[génération interrompue : le contexte de ce modèle est trop petit : %d tokens, alors que les " +
+		"consignes et les outils en prennent déjà au moins %d, avant toute conversation. Augmente son contexte dans la " +
+		"configuration (32768 convient), ou choisis un autre modèle.]"
 	clipFloor = 200
 )
 
@@ -115,8 +120,11 @@ func (t *turn) preventive() {
 	if t.convo, cleared = microcompact(t.convo, t.lim.KeepRecentTools); cleared > 0 {
 		t.contextEstimate()
 	}
-	if !t.a.Remote && t.estimate() > thr { // CTX-04 : un résultat récent géant survit
+	if before := t.estimate(); !t.a.Remote && before > thr { // CTX-04 : un résultat récent géant survit
 		t.convo = forceFit(t.convo, t.a.System, max(thr*3, sys+4000))
+		if t.estimate() >= before {
+			return // rien à réduire : ni annonce ni recentrage
+		}
 		t.refocus()
 		t.synthetic("(compaction préventive)", "Contexte réduit AVANT saturation (un résultat récent trop gros pour la fenêtre). Je continue.")
 		t.contextEstimate()
@@ -415,12 +423,31 @@ func (t *turn) preTurnSummary() {
 	t.emit(Event{"status", map[string]any{"label": ""}})
 }
 
+var overflowRe = regexp.MustCompile(`request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)`)
+
+// tooSmall dit si la fenêtre annoncée par le serveur ne tient même pas les consignes et
+// les outils : compacter ne servirait à rien (CTX-06). La conversation est comptée à un
+// token par caractère, large ; avec une image, dont le coût est inconnu, jamais vrai.
+func (t *turn) tooSmall(err error) (window, fixed int, ok bool) {
+	m := overflowRe.FindStringSubmatch(err.Error())
+	if m == nil || slices.ContainsFunc(t.convo, func(c map[string]any) bool { _, parts := c["content"].([]any); return parts }) {
+		return 0, 0, false
+	}
+	need, _ := strconv.Atoi(m[1])
+	window, _ = strconv.Atoi(m[2])
+	fixed = need - totalChars("", t.convo)
+	return window, fixed, fixed >= window
+}
+
 // apiError traite une erreur d'appel : échelle de débordement de contexte (CTX-06),
 // débordement de sortie (AGT-26), sinon arrêt lisible (AGT-25).
 func (t *turn) apiError(err error) (string, bool) {
 	kind := classify(err)
 	switch kind {
 	case "context_overflow":
+		if window, fixed, ok := t.tooSmall(err); ok {
+			return t.stop(fmt.Sprintf(tooSmallStop, window, fixed), "context_irreducible"), true
+		}
 		t.contextEstimate()
 		if t.overflowRetries < t.lim.MaxOverflowRetries { // étages 1 et 2
 			t.overflowRetries++

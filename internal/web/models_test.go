@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -579,13 +580,34 @@ func TestAdminRebenchPanel(t *testing.T) { // WEB-47, CAL-49, CAL-50
 	}
 }
 
-type fakeWizard struct{ steps []string }
+type fakeWizard struct {
+	steps   []string
+	mounted atomic.Bool // téléchargement fini, signalé une fois
+}
 
 func (f *fakeWizard) Step(m string) (string, []string, bool, bool, bool) {
 	f.steps = append(f.steps, m)
 	return "Local ou distant ?", []string{"local", "distant"}, false, false, false
 }
-func (f *fakeWizard) Status() (bool, string, bool) { return false, "", false }
+func (f *fakeWizard) Status() (bool, string, bool) { return false, "", f.mounted.Swap(false) }
+
+// UI-60 : un modèle installé pendant que l'onglet était fermé apparaît à la réouverture.
+func TestFinishedDownloadMountedWithoutPanel(t *testing.T) {
+	wz := &fakeWizard{}
+	h, root := adminServer(t, nil, func(string) Wizard { return wz })
+	sid := decodeJSON(t, post(h, "/session/new", nil))["id"].(string)
+	post(h, "/models/add", map[string][]string{"session_id": {sid}, "message": {"/add-model"}})
+	dir := filepath.Join(root, "models", "remote", "nouveau")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "model.toml"), []byte("base_url = \"http://127.0.0.1:1\"\nmodel = \"n\"\n"), 0o644)
+	if strings.Contains(get(h, "/models/config").Body.String(), "nouveau") {
+		t.Fatal("modèle listé avant la fin du téléchargement")
+	}
+	wz.mounted.Store(true)
+	if body := get(h, "/models/config").Body.String(); !strings.Contains(body, "nouveau") {
+		t.Fatalf("modèle installé absent de la liste : %s", body)
+	}
+}
 
 func TestAdminAddPanel(t *testing.T) { // WEB-47
 	h, _ := adminServer(t, nil, func(string) Wizard { return &fakeWizard{} })
