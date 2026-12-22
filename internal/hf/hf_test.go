@@ -433,6 +433,9 @@ func TestParts(t *testing.T) {
 	if got := Parts("d/m-Q8_0-00001-of-00003.gguf"); strings.Join(got, ",") != "d/m-Q8_0-00001-of-00003.gguf,d/m-Q8_0-00002-of-00003.gguf,d/m-Q8_0-00003-of-00003.gguf" {
 		t.Fatalf("parties : %v", got)
 	}
+	if got := Parts("m-00001-of-00000.gguf"); len(got) != 1 || got[0] != "m-00001-of-00000.gguf" {
+		t.Fatalf("zéro partie annoncée : %v", got)
+	}
 	if got := Parts("m.gguf"); len(got) != 1 || got[0] != "m.gguf" {
 		t.Fatalf("une partie : %v", got)
 	}

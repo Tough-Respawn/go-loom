@@ -332,6 +332,9 @@ func Parts(filename string) []string {
 		return []string{filename}
 	}
 	n, _ := strconv.Atoi(filename[loc[4]:loc[5]])
+	if n < 1 { // « of-00000 » : nom fautif venu du dépôt, jamais une liste vide
+		return []string{filename}
+	}
 	out := make([]string, 0, n)
 	for i := 1; i <= n; i++ {
 		out = append(out, fmt.Sprintf("%s-%05d-of-%s%s", filename[:loc[0]], i, filename[loc[4]:loc[5]], filename[loc[5]:]))
