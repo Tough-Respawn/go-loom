@@ -36,7 +36,7 @@ func arg(args []string, flag string) string {
 	return ""
 }
 
-// fakeServer : /health 200, /tokenize 10 tokens, /completion avec des timings ; chaque
+// fakeServer : /health 200, /tokenize un token pour 4 octets, /completion avec des timings ; chaque
 // requête /completion est ajoutée à FAKE_LOG (corps JSON).
 func fakeServer() {
 	args := os.Args[1:]
@@ -55,7 +55,9 @@ func fakeServer() {
 	calls := 0
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"status":"ok"}`) })
 	http.HandleFunc("/tokenize", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"tokens":[1,2,3,4,5,6,7,8,9,10]}`)
+		var body struct{ Content string }
+		json.NewDecoder(r.Body).Decode(&body)
+		fmt.Fprintf(w, `{"tokens":[%s1]}`, strings.Repeat("1,", len(body.Content)/4))
 	})
 	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -159,6 +161,16 @@ func TestProbeRunProtocol(t *testing.T) { // CAL-38, CAL-43
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[1], `"n_predict":96`) || !strings.Contains(lines[1], `"cache_prompt":false`) || !strings.Contains(lines[0], `"n_predict":16`) {
 		t.Fatalf("requêtes /completion : %q", lines)
+	}
+	var req struct{ Prompt string }
+	json.Unmarshal([]byte(lines[1]), &req)
+	words := map[string]bool{}
+	for _, w := range strings.Fields(req.Prompt) {
+		words[w] = true
+	}
+	// Une phrase répétée gonfle le prefill d'un MoE ; 4000 tokens à 4 octets (faux serveur).
+	if len(words) < 300 || len(req.Prompt) < 15000 || len(req.Prompt) > 16000 {
+		t.Fatalf("texte de mesure : %d mots distincts, %d octets", len(words), len(req.Prompt))
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, "loom-sonde-*.log")); len(left) != 0 {
 		t.Fatalf("journal temporaire resté : %v", left)

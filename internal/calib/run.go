@@ -439,7 +439,7 @@ func Run(o Options) Outcome {
 	if n := len(res.Speeds); n > 0 {
 		tg := res.Speeds[0].TG
 		if m.MTPDraft > 0 {
-			out.Verdict = append(out.Verdict, "les autres débits sont relevés avec la tête MTP sur une phrase répétée, qu'elle devine presque toujours : un maximum.")
+			out.Verdict = append(out.Verdict, "les autres débits sont relevés avec la tête MTP hors tâche réelle : indicatifs.")
 			if out.MTP != nil && out.MTP.WithTG > 0 {
 				tg = min(tg, out.MTP.WithTG)
 			}
