@@ -58,7 +58,7 @@ func TestIndexInitToolsAndSkills(t *testing.T) {
 		m := s.(map[string]any)
 		got[m["name"].(string)] = m
 	}
-	want := map[string]string{"debugging": "loom false false", "code-review": "loom true true", "trust-boundary": "loom false false", "p:s": "plugin true false"}
+	want := map[string]string{"debugging": "loom false false", "code-review": "loom true true", "security-review": "loom false false", "trust-boundary": "loom false false", "p:s": "plugin true false"}
 	if len(got) != len(want) {
 		t.Fatalf("skills : %v", init["skills"])
 	}
@@ -71,7 +71,7 @@ func TestIndexInitToolsAndSkills(t *testing.T) {
 	if got["p:s"]["description"] != "ps" {
 		t.Fatalf("description : %v", got["p:s"])
 	}
-	if st := decodeJSON(t, get(h, "/session_state?id="+focusID(h))); strings.Join(toStrings(st["disabled_skills"]), ",") != "debugging,trust-boundary" {
+	if st := decodeJSON(t, get(h, "/session_state?id="+focusID(h))); strings.Join(toStrings(st["disabled_skills"]), ",") != "debugging,security-review,trust-boundary" {
 		t.Fatalf("disabled_skills : %v", st["disabled_skills"])
 	}
 }

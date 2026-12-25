@@ -17,7 +17,7 @@ import (
 	"github.com/Tough-Respawn/go-loom/internal/tools"
 )
 
-// builtinFS : skills livrés par Loom, portés mot pour mot (EXT-11).
+// builtinFS : skills livrés avec go-loom (EXT-11).
 //
 //go:embed builtin
 var builtinFS embed.FS

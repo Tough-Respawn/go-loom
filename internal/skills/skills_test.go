@@ -93,7 +93,7 @@ func TestStoreOriginsAndPriority(t *testing.T) {
 		return []PluginSkills{{Name: "p", Files: []string{writeSkill(t, "s", "---\ndescription: ps\n---\nb")}}}
 	}
 	all := st.All()
-	if got := names(all); got != "code-review,trust-boundary,debugging,demo,learned:appris,p:s" {
+	if got := names(all); got != "code-review,security-review,trust-boundary,debugging,demo,learned:appris,p:s" {
 		t.Fatalf("ordre : %s", got)
 	}
 	origins := map[string]string{}
@@ -255,5 +255,14 @@ func TestSourceAndSaveGlobal(t *testing.T) {
 	}
 	if err := ro.SaveGlobal(pkg, "x"); err == nil {
 		t.Fatal("écriture d'un skill embarqué acceptée")
+	}
+}
+
+// EXT-03, EXT-11 : la description d'un skill livré tient entière au catalogue.
+func TestShippedDescriptionsFitCatalog(t *testing.T) {
+	for _, s := range embedded() {
+		if n := len([]rune(s.Description)); n == 0 || n > 220 {
+			t.Errorf("%s : description de %d caractères, 220 au plus", s.Name, n)
+		}
 	}
 }

@@ -31,7 +31,10 @@ Ministral 3B lancé par go-loom, modèles distants glm-5.2 et glm-4.7-flash, nav
   tableaux et formules, cartes d'outils et de sous-agents, bloc terminal du chargement,
   onglets, « ↩ repartir » (relance le modèle sur un message, sans le doubler), console de configuration (réglages et permissions appliqués à chaud), CSP sans
   erreur ; fenêtre d'application liée (`--app`) ;
-- **extensions** : skills, plugins (marketplace git, installation), serveur MCP stdio
+- **extensions** : skills (livrés : `code-review`, `security-review`, `debugging`,
+  `trust-boundary` ; seule leur description est au prompt, le corps est chargé à la demande ;
+  `security-review` est adapté de [ECC](https://github.com/affaan-m/ECC), licence MIT), plugins
+  (marketplace git, installation), serveur MCP stdio
   (appel confirmé puis exécuté), sous-agents, workflows Starlark, `check_page` ;
 - **Âme** : export chiffré (format vérifié par un déchiffrement indépendant), import dans
   une installation vierge, réimport sans doublon ;
