@@ -1,63 +1,62 @@
 ---
 name: debugging
-description: Utilise dès qu'un bug, un échec de test, un comportement inattendu ou une page/programme qui ne marche pas apparaît — AVANT de proposer un correctif. Méthode systématique : reproduire, localiser avec les outils, trouver la cause racine, changement minimal, preuve forte, réécrire si la base est pourrie. Généraliste (web, CLI, python, script).
+description: Debugging method. Load as soon as a bug, failing test or unexpected behavior appears, BEFORE proposing a fix. Reproduce, locate, find the root cause, fix, prove.
 ---
 
-# Debug systématique
+# Systematic debugging
 
-Les correctifs au hasard font perdre du temps et créent de nouveaux bugs. On ne corrige
-JAMAIS un symptôme : on trouve la **cause racine** d'abord, avec les outils, pas en devinant.
+Random fixes waste time and create new bugs. NEVER fix a symptom: find the **root cause** first,
+with the tools, not by guessing.
 
-**Règle d'or : aucun correctif tant que la cause n'est pas localisée.**
+**Golden rule: no fix until the cause is located.**
 
-## La méthode, en 6 temps
+## The method, in 6 steps
 
-### 1. Reproduire
-Déclenche le bug de façon **fiable** avant de toucher au code :
-- une commande qui échoue → `run_shell` (lis le message d'erreur EN ENTIER : fichier, ligne, code) ;
-- une page web → `check_page` (erreurs console) puis `check_page` avec `steps` (le geste qui casse) ;
-- pas de repro fiable → rassemble plus de données, **ne devine pas**.
+### 1. Reproduce
+Trigger the bug **reliably** before touching the code:
+- a failing command → `run_shell` (read the WHOLE error message: file, line, code);
+- a web page → `check_page` (console errors), then `check_page` with `steps` (the action that breaks);
+- no reliable repro → gather more data, **do not guess**.
 
-Aucun fix sans repro.
+No fix without a repro.
 
-### 2. Localiser AVEC les outils
-Tu as des yeux et des mains — sers-t'en, ne suppose rien :
-- `read_file` : lis l'**état réel** du fichier (jamais de mémoire ou d'hypothèse sur son contenu) ;
-- `search_text` / `find_files` : retrouve la définition, les appels, le point d'entrée ;
-- `run_shell` : exécute pour **voir** l'erreur réelle, ajoute un log/print temporaire si besoin ;
-- `check_page` : **vois** la page rendue (erreurs console, éléments manquants, diagnostic de hang).
+### 2. Locate WITH the tools
+You have eyes and hands: use them, assume nothing.
+- `read_file`: read the file's **actual state** (never from memory or assumption);
+- `search_text` / `find_files`: find the definition, the callers, the entry point;
+- `run_shell`: run it to **see** the real error, add a temporary log/print if needed;
+- `check_page`: **see** the rendered page (console errors, missing elements, hang diagnosis).
 
-Remonte la donnée jusqu'à sa **source** : où la mauvaise valeur naît-elle ? qui l'a produite ?
-Corrige à la source, pas là où elle explose.
+Trace the data back to its **source**: where is the bad value born? What produced it?
+Fix it at the source, not where it blows up.
 
-### 3. Cause racine unique
-Formule **une** hypothèse vérifiable : « la grille ne s'affiche pas PARCE QUE `placeMines`
-boucle à l'infini, car les cellules valent `null` (falsy) et la condition ne place jamais de
-mine ». Pas un vague « il y a un souci de rendu ». Si plusieurs causes possibles, instrumente
-(logs aux frontières) pour trancher avant de corriger.
+### 3. One root cause
+State **one** testable hypothesis: "the grid does not show BECAUSE `placeMines` loops forever,
+since cells are `null` (falsy) and the condition never places a mine". Not a vague "there is a
+rendering issue". If several causes are possible, instrument (logs at boundaries) to decide
+before fixing.
 
-### 4. Changement minimal
-Corrige **la cause**, **une seule chose** à la fois. Pas de refactor opportuniste pendant un
-debug — ça brouille la preuve.
+### 4. Minimal change
+Fix **the cause**, **one thing** at a time. No opportunistic refactoring while debugging: it
+blurs the proof.
 
-### 5. Preuve forte
-Relance la repro et **CONSTATE** le succès, preuve runnable à l'appui :
-- `check_page` avec des `steps` et une **post-condition réelle** (un `expect` testable : la cellule
-  cliquée porte la classe `open`, etc.) — pas une suite de clics sans assertion ;
-- ou la sortie / le code de sortie d'une commande `run_shell`.
+### 5. Strong proof
+Run the repro again and **OBSERVE** success, with runnable proof:
+- `check_page` with `steps` and a **real post-condition** (a testable `expect`: the clicked cell
+  has class `open`, etc.), not a series of clicks without assertion;
+- or the output / exit code of a `run_shell` command.
 
-« Ça devrait marcher » n'est pas une preuve. Une preuve sans assertion réelle ne compte pas.
+"It should work" is not proof. Proof without a real assertion does not count.
 
-### 6. Réécris si la base est pourrie
-Si le code de départ cumule des bugs liés, n'a pas de structure cohérente, ou que chaque fix
-en révèle un autre : **repars de zéro**. Réécrire proprement est souvent plus sûr et plus
-rapide que rapiécer un code cassé en profondeur — c'est une force, pas un aveu d'échec.
-Décide-le explicitement au lieu d'empiler les rustines.
+### 6. Rewrite if the base is rotten
+If the starting code piles up related bugs, has no coherent structure, or each fix reveals
+another bug: **start over**. A clean rewrite is often safer and faster than patching deeply
+broken code. Decide it explicitly instead of stacking patches.
 
-## Garde-fous (anti-acharnement)
-- Un fix qui ne marche pas → **retour à l'étape 2 (localiser)**, surtout pas un autre patch au hasard.
-- Ne change qu'**une** chose entre deux preuves : sinon tu ne sais pas ce qui a agi.
-- Ne déclare jamais « corrigé » sans avoir **relancé la repro** et vu la preuve passer.
-- Un `check_page` qui renvoie « chargement non terminé / script bloquant » = boucle infinie
-  probable à l'init : cherche une boucle (`while`/`for`) sans condition de sortie, ou désactive
-  les scripts un par un pour bisecter.
+## Guardrails
+- A fix that does not work → **back to step 2 (locate)**, never another random patch.
+- Change only **one** thing between two proofs, or you will not know what worked.
+- Never say "fixed" without having **rerun the repro** and seen the proof pass.
+- `check_page` reports that loading did not finish or a script is blocking = probably an infinite
+  loop at init: look for a loop (`while`/`for`) with no exit condition, or disable scripts one
+  by one to bisect.

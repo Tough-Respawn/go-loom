@@ -303,7 +303,8 @@ func sessionIDFromSSE(t *testing.T, base string) string {
 // installation neuve, skill utilisateur sans `name`, catalogue au prompt, use_skill.
 func TestBinarySkills(t *testing.T) {
 	fake := fakellm.Start(
-		fakellm.Reply{Calls: []fakellm.Call{call("c1", "use_skill", `{"name":"DEBUGGING"}`), call("c2", "use_skill", `{"name":"run_shell"}`)}},
+		fakellm.Reply{Calls: []fakellm.Call{call("c1", "use_skill", `{"name":"DEBUGGING"}`), call("c2", "use_skill", `{"name":"run_shell"}`),
+			call("c3", "use_skill", `{"name":"security-review"}`)}},
 		fakellm.Reply{Text: []string{"fini"}},
 	)
 	defer fake.Close()
@@ -320,7 +321,7 @@ func TestBinarySkills(t *testing.T) {
 		t.Fatalf("flux : %s", sse)
 	}
 	system := fake.Requests()[0].Body["messages"].([]any)[0].(map[string]any)["content"].(string)
-	for _, line := range []string{"# Skills disponibles\n", "\n- code-review : ", "\n- debugging : ", "\n- trust-boundary : ", "\n- demo : démo"} {
+	for _, line := range []string{"# Skills disponibles\n", "\n- code-review : ", "\n- debugging : ", "\n- security-review : ", "\n- trust-boundary : ", "\n- demo : démo"} {
 		if !strings.Contains(system, line) {
 			t.Fatalf("%q absent du prompt système", line)
 		}
@@ -331,5 +332,10 @@ func TestBinarySkills(t *testing.T) {
 	tool := toolResults(fake)
 	if !strings.HasPrefix(tool["c1"], "Base directory for this skill: ") || !strings.Contains(tool["c2"], "est un OUTIL, pas un skill") {
 		t.Fatalf("use_skill : %q / %q", tool["c1"], tool["c2"])
+	}
+	// Le corps n'arrive que sur appel : absent du prompt système, présent dans le résultat.
+	const body = "## False positives to discard"
+	if strings.Contains(system, body) || !strings.Contains(tool["c3"], body) {
+		t.Fatalf("security-review : corps au prompt %v, résultat %q", strings.Contains(system, body), tool["c3"])
 	}
 }

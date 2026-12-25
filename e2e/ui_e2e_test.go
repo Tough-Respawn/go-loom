@@ -249,7 +249,7 @@ func TestSidebarListsToolsAndSkillsAtLoad(t *testing.T) {
 		const on = rows.filter((r) => r.querySelector('input').checked).length;
 		const skills = [...document.querySelectorAll('.skill-row input:checked')].map((i) => i.getAttribute('aria-label'));
 		return on === %d && rows.some((r) => r.textContent.includes('install_plugin'))
-			&& skills.join() === 'code-review,debugging,trust-boundary'; })()`, len(st.ActiveTools)),
+			&& skills.join() === 'code-review,debugging,security-review,trust-boundary'; })()`, len(st.ActiveTools)),
 		"outils proposés (cochés selon B) et skills listés au chargement")
 	waitJS(t, ctx, `(() => { const o = [...document.querySelectorAll('.session-open')].find((x) => x.querySelector('.session-title').textContent === 'A');
 		if (!o) return false; o.click(); return true; })()`, "ouverture de A")
